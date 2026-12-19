@@ -1,0 +1,21 @@
+[package]
+name = "zatex"
+version = "0.2.122"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Fast, low-memory LaTeX math layout over any OpenType math font"
+
+# Vendored from zeron (https://github.com/zeronsh/zeron, MIT, (c) 2026 Wing).
+# Parser + TeX layout driven entirely by the font's MATH table, emitting a flat
+# display list (glyph ids and rules). UI-free: hosts paint the glyph outlines.
+[dependencies]
+ttf-parser = "0.25.1"
+
+[features]
+# Six math faces compiled in (`zatex::bundled`), ~4 MB of read-only data;
+# a face is only parsed (and its pages touched) once something uses it.
+bundled = []
+
+[dev-dependencies]
+tiny-skia = "0.11"

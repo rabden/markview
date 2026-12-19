@@ -1,0 +1,3014 @@
+//! One window: a welcome screen, or one Markdown file in preview or edit mode.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::appearance::SettingsDialog;
+use crate::assets::Icons;
+use crate::{drafts, edits, fsio};
+use crate::edit::{MarkdownEditor, MarkdownEditorEvent};
+use crate::motion::{self, Animator, MotionTarget};
+use gpui_ce_motion::Motion;
+use crate::scrollbar::{self, ScrollbarState};
+use crate::settings::{Layout, Settings};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+
+#[path = "sidebar.rs"]
+mod sidebar;
+#[path = "outline.rs"]
+mod outline;
+#[path = "drafts_menu.rs"]
+mod drafts_menu;
+use crate::theme::Palette;
+
+/// zeron's title bar height.
+const HEADER_HEIGHT: f32 = 38.;
+/// The recents card's geometry, from zeron's session card: its width, inset
+/// from the right edge, and the least gap the reading column keeps from it.
+const RECENTS_CARD_WIDTH: f32 = 272.0;
+const RECENTS_CARD_INSET: f32 = 12.0;
+const RECENTS_CARD_GAP: f32 = 24.0;
+/// The card's inset below the header.
+const RECENTS_TOP_OFFSET: f32 = 12.0;
+/// The preview's own side gutters (48 px each side, gpui-notion's page padding).
+const PREVIEW_GUTTER: f32 = 96.0;
+
+actions!(
+    markview,
+    [Open, NewFile, Save, SaveAs, ToggleMode, ShowPreview, ShowEditor, ToggleTheme, OpenSettings, CloseWindow, Quit, ZoomIn, ZoomOut, ZoomReset, ToggleSidebar]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-o", Open, None),
+        KeyBinding::new("ctrl-n", NewFile, None),
+        KeyBinding::new("ctrl-s", Save, None),
+        KeyBinding::new("ctrl-shift-s", SaveAs, None),
+        KeyBinding::new("ctrl-e", ToggleMode, None),
+        KeyBinding::new("ctrl-shift-l", ToggleTheme, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-w", CloseWindow, None),
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-\\", ToggleSidebar, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| quit(cx));
+    cx.on_action(|_: &ZoomIn, cx| zoom(Some(1), cx));
+    cx.on_action(|_: &ZoomOut, cx| zoom(Some(-1), cx));
+    cx.on_action(|_: &ZoomReset, cx| zoom(None, cx));
+}
+
+/// gpui-notion's zoom keys, over markview's document text size: a step
+/// along the size ladder (or back to the default), in both modes, saved.
+fn zoom(step: Option<isize>, cx: &mut App) {
+    use crate::settings::{DEFAULT_MD_FONT_SIZE, MD_FONT_SIZES, nearest_size_ix};
+    let mut settings = Settings::load();
+    settings.md_font_size = match step {
+        Some(step) => {
+            let at = nearest_size_ix(&MD_FONT_SIZES, settings.md_font_size) as isize;
+            MD_FONT_SIZES[(at + step).clamp(0, MD_FONT_SIZES.len() as isize - 1) as usize]
+        }
+        None => DEFAULT_MD_FONT_SIZE,
+    };
+    settings.save();
+    let system_dark = matches!(
+        cx.window_appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
+    cx.refresh_windows();
+}
+
+/// The editor binds some of markview's keys to formatting (Ctrl+E is inline
+/// code, Ctrl+Shift+S strikethrough), and inside it those would win. Call
+/// after the editor's own bindings: markview keeps its keys, and code and
+/// strikethrough move to Ctrl+` and Ctrl+Shift+X.
+pub fn bind_editor_keys(cx: &mut App) {
+    use markview_markdown::editor::actions::{CONTEXT, ToggleCode, ToggleStrike};
+    cx.bind_keys([
+        KeyBinding::new("ctrl-e", ToggleMode, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-s", SaveAs, Some(CONTEXT)),
+        KeyBinding::new("ctrl-`", ToggleCode, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-x", ToggleStrike, Some(CONTEXT)),
+    ]);
+}
+
+/// Every open workspace and its window: to keep unsaved files before
+/// quitting, to focus the window a file is already open in, and to tell the
+/// other windows when one renames, deletes or discards something.
+struct Workspaces(Vec<(WeakEntity<Workspace>, AnyWindowHandle)>);
+impl Global for Workspaces {}
+
+/// The workspaces still open, dropping closed ones from the list.
+fn live_workspaces(cx: &mut App) -> Vec<(Entity<Workspace>, AnyWindowHandle)> {
+    let list = &mut cx.default_global::<Workspaces>().0;
+    list.retain(|(workspace, _)| workspace.upgrade().is_some());
+    list.iter().filter_map(|(workspace, handle)| Some((workspace.upgrade()?, *handle))).collect()
+}
+
+/// The window that shows `path`, other than the workspace `skip` (which may
+/// be the one being updated, and can't be read then).
+fn window_showing(path: &Path, skip: Option<EntityId>, cx: &mut App) -> Option<AnyWindowHandle> {
+    live_workspaces(cx).into_iter().find_map(|(workspace, handle)| {
+        if Some(workspace.entity_id()) == skip {
+            return None;
+        }
+        let shows = workspace.read(cx).doc.as_ref().and_then(|d| d.path.as_deref()) == Some(path);
+        shows.then_some(handle)
+    })
+}
+
+fn activate(handle: AnyWindowHandle, cx: &mut App) {
+    _ = handle.update(cx, |_, window, _| window.activate_window());
+}
+
+/// Files bigger than this are not opened: Markdown this size is a mistake.
+const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// A document's background writes (kept edits, a draft), in step with
+/// saving. Once closed, by a save or a discard, a write still queued does
+/// nothing, so a saved draft never reappears and discarded edits stay gone.
+#[derive(Default)]
+struct WriteGate(Mutex<bool>);
+
+impl WriteGate {
+    fn run(&self, write: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let closed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *closed { Ok(()) } else { write() }
+    }
+
+    /// Wait for a write under way, then refuse any later one.
+    fn close(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+}
+
+/// What a look at the open file on disk found.
+enum Disk {
+    /// There, unchanged since last seen.
+    Same,
+    Missing,
+    Changed { mtime: Option<SystemTime>, bytes: Vec<u8> },
+}
+
+fn probe_disk(path: &Path, known: Option<SystemTime>) -> Disk {
+    match std::fs::metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Disk::Missing,
+        Err(_) => Disk::Same,
+        Ok(meta) => {
+            let mtime = meta.modified().ok();
+            if mtime == known {
+                return Disk::Same;
+            }
+            match std::fs::read(path) {
+                Ok(bytes) => Disk::Changed { mtime, bytes },
+                Err(_) => Disk::Same,
+            }
+        }
+    }
+}
+
+/// Read a file to open: refuses folders and files too big to be Markdown.
+fn read_document(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        return Err(io::Error::other("it is a folder"));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(io::Error::other(format!(
+            "it is {} MB, more than markview opens",
+            meta.len() / (1024 * 1024)
+        )));
+    }
+    std::fs::read(path)
+}
+
+/// Text from a file's bytes, and whether they were not valid UTF-8 (then
+/// the text is only an approximation, and must never be written back).
+fn decode(bytes: Vec<u8>) -> (String, bool) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(err) => (String::from_utf8_lossy(err.as_bytes()).into_owned(), true),
+    }
+}
+
+/// Send a file to the desktop's Trash, where it can be restored.
+fn move_to_trash(path: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("gio").arg("trash").arg("--").arg(path).status()?;
+    if status.success() { Ok(()) } else { Err(io::Error::other(format!("gio trash failed ({status})"))) }
+}
+
+const MARKDOWN_EXTENSIONS: [&str; 4] = ["md", "markdown", "mdown", "mkd"];
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MARKDOWN_EXTENSIONS.iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
+/// What the right-click menu on a library file does.
+#[derive(Clone, Copy)]
+enum RecentAction {
+    Open,
+    Rename,
+    ShowInFolder,
+    CopyPath,
+    MoveUp,
+    MoveDown,
+    RemoveFromList,
+    DiscardChanges,
+    Delete,
+}
+
+/// A library row being dragged to a new place.
+#[derive(Clone)]
+struct LibraryDrag {
+    path: PathBuf,
+    name: SharedString,
+}
+
+/// What follows the pointer while a library row is dragged.
+struct LibraryDragPreview {
+    name: SharedString,
+}
+
+impl Render for LibraryDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx);
+        h_flex()
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface_overlay)
+            .shadow_md()
+            .text_size(px(12.5))
+            .text_color(p.text)
+            .child(Icon::new(Icons::FileText).size(px(14.)).text_color(p.text_muted))
+            .child(self.name.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Preview,
+    Edit,
+}
+
+struct Doc {
+    /// `None` until a new file is first saved.
+    path: Option<PathBuf>,
+    /// A new file's draft, which markview keeps until it is saved to disk.
+    draft: Option<String>,
+    /// The file's content the edits here were made on: as last read or
+    /// written, or the base of edits kept from an earlier session.
+    saved: String,
+    /// The current content.
+    text: String,
+    mtime: Option<SystemTime>,
+    /// The file is not UTF-8. It is shown, but never edited or saved, so
+    /// its bytes stay exactly as they are.
+    read_only: bool,
+    /// The file on disk no longer matches `saved`: another program changed
+    /// it while there are edits here. Saving asks before replacing it.
+    conflict: bool,
+    /// The file was deleted or moved away while open.
+    missing: bool,
+    gate: Arc<WriteGate>,
+}
+
+impl Doc {
+    fn new(path: Option<PathBuf>, draft: Option<String>, saved: String, text: String) -> Self {
+        let mtime = path.as_deref().and_then(mtime);
+        Self {
+            path,
+            draft,
+            saved,
+            text,
+            mtime,
+            read_only: false,
+            conflict: false,
+            missing: false,
+            gate: Arc::new(WriteGate::default()),
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.text != self.saved || (self.path.is_none() && !self.text.trim().is_empty())
+    }
+
+    fn name(&self) -> String {
+        match &self.path {
+            Some(path) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Untitled.md".into()),
+            None => drafts::file_name(&self.text),
+        }
+    }
+
+    /// Write a new file's draft, or a file's unsaved edits, now. Nothing
+    /// is ever lost by leaving a document, so nothing asks to save, unless
+    /// this fails.
+    fn keep_draft(&self) -> io::Result<()> {
+        match (&self.path, &self.draft) {
+            _ if self.read_only => Ok(()),
+            (None, Some(id)) => self.gate.run(|| drafts::save(id, &self.text)),
+            (Some(path), _) => self.gate.run(|| edits::keep(path, &self.saved, &self.text)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What the window shows next, once the current document is dealt with.
+enum Next {
+    File(PathBuf),
+    New,
+    Draft(String),
+}
+
+/// A file's name as the library lists it: without a Markdown extension.
+fn library_name(path: &Path) -> String {
+    let markdown = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["md", "markdown", "mdown", "mkd"].iter().any(|m| e.eq_ignore_ascii_case(m)));
+    let name = if markdown { path.file_stem() } else { path.file_name() };
+    name.map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// A library row's box, the same for drafts and files: a fixed height that
+/// a long list never squeezes, and the accent wash on the open one. The
+/// hover wash is drawn under it by the list's hover layer (`crate::hover`),
+/// so it is relatively placed and carries no hover style of its own.
+pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(30.0))
+        .px(px(8.0))
+        .gap(px(9.0))
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .when(current, |this| this.bg(p.accent_wash))
+}
+
+/// A small heading inside the library: "Drafts", "Files".
+fn library_section(label: &'static str, p: &Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(8.0))
+        .pt(px(10.0))
+        .pb(px(4.0))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text_faint)
+        .child(label)
+}
+
+/// A name to save as gets `.md` unless it already ends in a Markdown or
+/// text extension (`notes.v2` becomes `notes.v2.md`).
+fn with_md_extension(path: PathBuf) -> PathBuf {
+    let keeps = is_markdown(&path) || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    if keeps {
+        return path;
+    }
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".md");
+    path.with_file_name(name)
+}
+
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ if path == "~" => dirs::home_dir().unwrap_or_default(),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+pub struct Workspace {
+    doc: Option<Doc>,
+    mode: Mode,
+    /// The open file's one view, in Preview and in Edit alike: switching
+    /// modes only turns its editing on or off.
+    editor: Option<Entity<MarkdownEditor>>,
+    _editor_subscription: Option<Subscription>,
+    focus_handle: FocusHandle,
+    /// The library, in the reader's order (see `Settings::library`).
+    library: Vec<PathBuf>,
+    /// Where a library row being dragged would land: the row under the
+    /// pointer, and whether it drops below that row.
+    library_drop: Option<(usize, bool)>,
+    /// The recents card, zeron's session card adapted: on a wide window it
+    /// docks at the right edge and stays until toggled; on a narrow one it
+    /// floats over the document as a popup that a press elsewhere dismisses.
+    recents_open: bool,
+    recents_overlay: bool,
+    /// Whether the card showed at the toggle's last press, so the click that
+    /// follows a dismissing press closes rather than reopens.
+    recents_pressed_open: Option<bool>,
+    /// The last painted shown state and fit — what the toggle reads.
+    recents_shown: bool,
+    recents_fits: bool,
+    /// The card's gpui-motion history: reveal opacity plus the entry offset
+    /// (slides from the right when docked, drops from above when floating).
+    recents_motion: Animator,
+    /// The body's entrance, replayed when another document opens: the new
+    /// content fades in and settles, as zeron's panes do. Switching modes
+    /// does not replay it; the document stays as it is.
+    body_motion: Animator,
+    /// The dialog scrim's fade, in step with gpui-kit's dialog entrance.
+    scrim_motion: Animator,
+    /// The right-click menu on a recent file: the file, the menu, and the
+    /// subscription that clears it on dismiss; and where it opened.
+    recent_menu: Option<(PathBuf, Entity<PopupMenu>, Subscription)>,
+    recent_menu_at: Point<Pixels>,
+    /// The recents list's scroller and its floating scrollbar.
+    recents_scroll: ScrollHandle,
+    recents_rail: ScrollbarState,
+    _watcher: Task<()>,
+    /// Why the unsaved changes could not be kept, shown until a write works.
+    keep_error: Option<String>,
+    /// Set once the user agreed to close although the changes couldn't be
+    /// kept.
+    closing_anyway: bool,
+    /// The sidebar layout's sidebar: shown or folded, its spring, and the
+    /// outline it lists with the text it was taken from.
+    sidebar_open: bool,
+    /// A press in the sidebar's empty top row, waiting to become a drag.
+    sidebar_drag: bool,
+    sidebar_motion: Animator,
+    /// markview: the sidebar is opening or folding this frame. The document
+    /// is then held at the width it will end at, so its text wraps once
+    /// rather than on every frame of the spring (see `render`).
+    sidebar_animating: bool,
+    outline: Vec<outline::OutlineEntry>,
+    /// The text the outline was taken from.
+    outline_source: String,
+    /// Typing holds the outline back until it pauses; reading the whole
+    /// file again on every key was most of a keystroke's work.
+    outline_held: bool,
+    outline_hold: Task<()>,
+    /// The pointer is over the outline rail, which shows its list.
+    outline_hover: bool,
+    /// The outline list's entrance, 0 (the dashes) to 1 (the list open).
+    outline_reveal: markview_markdown::spring::Spring,
+    /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit).
+    mode_thumb: std::cell::RefCell<markview_markdown::spring::Spring>,
+    /// When the welcome screen came up, for its staggered entrance.
+    welcome_since: Option<std::time::Instant>,
+    /// The library's and the outline's rows, kept drawn so that a hover
+    /// redraws one wash rather than the window (see `crate::hover`).
+    library_list: crate::hover::HoverList,
+    outline_list: crate::hover::HoverList,
+    /// Redraws on the views' scrolling, so the outline rail follows.
+    _scroll_observers: Vec<Subscription>,
+    /// The pending write of a new file's draft, a moment after typing stops.
+    draft_write: Task<()>,
+    /// New files markview keeps, newest first: id, title and when changed.
+    drafts: Vec<drafts_menu::DraftEntry>,
+    /// The drafts menu: the menu, its dismiss subscription, and where.
+    drafts_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    drafts_menu_at: Point<Pixels>,
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+pub enum Opening {
+    Welcome,
+    File(PathBuf),
+    New,
+    /// The welcome screen with the Appearance dialog already open.
+    Settings,
+}
+
+/// Open a window with a workspace in it.
+pub fn open_window(opening: Opening, cx: &mut App) {
+    // A file already open in a window is shown there, never twice.
+    if let Opening::File(path) = &opening {
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if let Some(handle) = window_showing(&path, None, cx) {
+            activate(handle, cx);
+            return;
+        }
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(size(px(980.), px(760.)), cx)),
+        window_min_size: Some(size(px(420.), px(320.))),
+        app_id: Some("markview".into()),
+        ..TitleBar::window_options()
+    };
+    let result = gpui_kit::open_window(options, cx, |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(window, cx));
+        workspace.update(cx, |this, cx| match opening {
+            Opening::Welcome => {}
+            Opening::File(path) => this.open_path(path, window, cx),
+            Opening::New => this.new_file(window, cx),
+            // The dialog opens once the window's root is in place.
+            Opening::Settings => {
+                let this = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    _ = this.update(cx, |this, cx| this.open_settings(window, cx));
+                });
+            }
+        });
+        workspace
+    });
+    match result {
+        Ok((window, workspace)) => {
+            cx.default_global::<Workspaces>().0.push((workspace.downgrade(), window.into()));
+            _ = window.update(cx, |_, window, cx| {
+                // Every text in the window, dialogs and menus included, takes
+                // its emoji from the bundled face.
+                if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+                    root.update(cx, |root, _| {
+                        root.text_style().font_fallbacks = Some(markview_markdown::theme::font_fallbacks());
+                    });
+                }
+                window.activate_window();
+                let handle = workspace.read(cx).focus_handle.clone();
+                window.focus(&handle, cx);
+                let weak = workspace.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
+                });
+                if let Some(backup) = crate::settings::take_recovered() {
+                    window.push_notification(
+                        markview_markdown::toast::warning(format!(
+                            "Your settings file couldn't be read, so markview started with the defaults. The old file is kept as {}",
+                            backup.display()
+                        )),
+                        cx,
+                    );
+                }
+            });
+        }
+        Err(err) => eprintln!("markview: could not open a window: {err:#}"),
+    }
+}
+
+impl Default for Workspaces {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+fn quit(cx: &mut App) {
+    // New files' drafts and files' unsaved edits are kept; write the latest
+    // of each before going. One that can't be kept stops the quit and asks.
+    for (workspace, handle) in live_workspaces(cx) {
+        let result = workspace.read(cx).doc.as_ref().map_or(Ok(()), Doc::keep_draft);
+        if let Err(err) = result {
+            _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                workspace.update(cx, |this, cx| this.ask_quit_anyway(err, window, cx));
+            });
+            return;
+        }
+    }
+    cx.quit();
+}
+
+impl Workspace {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // A look at the open file every 800 ms. The look itself (a stat, and
+        // a read when it changed) runs off the UI thread, so a slow or
+        // sleeping drive never freezes the window.
+        let watcher = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(800)).await;
+                let Ok(watched) = this.update(cx, |this, _| this.watched()) else { break };
+                let Some((path, known)) = watched else { continue };
+                let probe_path = path.clone();
+                let disk = cx.background_executor().spawn(async move { probe_disk(&probe_path, known) }).await;
+                if this.update_in(cx, |this, window, cx| this.apply_disk(&path, disk, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let settings = Settings::load();
+        Self {
+            doc: None,
+            mode: Mode::Preview,
+            editor: None,
+            _editor_subscription: None,
+            focus_handle: cx.focus_handle(),
+            library: settings.library_files(),
+            library_drop: None,
+            recents_open: false,
+            recents_overlay: false,
+            recents_pressed_open: None,
+            recents_shown: false,
+            recents_fits: false,
+            recents_motion: Animator::new(),
+            body_motion: Animator::new(),
+            scrim_motion: Animator::new(),
+            recent_menu: None,
+            recent_menu_at: Point::default(),
+            recents_scroll: ScrollHandle::new(),
+            recents_rail: ScrollbarState::default(),
+            _watcher: watcher,
+            keep_error: None,
+            closing_anyway: false,
+            sidebar_open: settings.sidebar_open,
+            sidebar_drag: false,
+            sidebar_motion: Animator::new(),
+            sidebar_animating: false,
+            outline: Vec::new(),
+            outline_source: String::new(),
+            outline_held: false,
+            outline_hold: Task::ready(()),
+            outline_hover: false,
+            outline_reveal: markview_markdown::spring::Spring::with(0.0, 620.0, 0.86),
+            mode_thumb: std::cell::RefCell::new(markview_markdown::spring::Spring::with(0.0, 520.0, 0.8)),
+            welcome_since: None,
+            library_list: crate::hover::HoverList::new(px(6.0)),
+            outline_list: crate::hover::HoverList::new(px(6.0)),
+            _scroll_observers: Vec::new(),
+            draft_write: Task::ready(()),
+            drafts: drafts_menu::entries(),
+            drafts_menu: None,
+            drafts_menu_at: Point::default(),
+        }
+    }
+
+    fn update_title(&self, window: &mut Window) {
+        let title = match &self.doc {
+            Some(doc) => format!("{}{} — markview", if doc.is_dirty() { "• " } else { "" }, doc.name()),
+            None => "markview".to_string(),
+        };
+        window.set_window_title(&title);
+    }
+
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.canonicalize().unwrap_or(path);
+        match read_document(&path) {
+            Ok(bytes) => {
+                let (disk, read_only) = decode(bytes);
+                // Edits left unsaved last time come back, over the file.
+                let kept = if read_only { None } else { edits::load(&path) };
+                let kept = match kept {
+                    // Kept "edits" that match the file are no edits.
+                    Some(kept) if kept.text == disk => {
+                        edits::forget(&path);
+                        None
+                    }
+                    other => other,
+                };
+                let mut doc = match &kept {
+                    // The edits keep the text they were made on as their
+                    // base, so saving still sees that the file changed.
+                    Some(kept) => Doc::new(Some(path.clone()), None, kept.base.clone(), kept.text.clone()),
+                    None => Doc::new(Some(path.clone()), None, disk.clone(), disk.clone()),
+                };
+                doc.conflict = kept.as_ref().is_some_and(|kept| kept.base != disk);
+                doc.read_only = read_only;
+                let note = match (&kept, read_only) {
+                    (_, true) => Some(
+                        "This file isn't UTF-8 text, so markview shows it read-only and never writes to it.",
+                    ),
+                    (Some(_), _) if !doc.conflict => {
+                        Some("Your unsaved changes are back. Save to write them to the file.")
+                    }
+                    _ => None,
+                };
+                if let Some(note) = note {
+                    // On the next frame: the window may still be opening.
+                    window.on_next_frame(move |window, cx| window.push_notification(markview_markdown::toast::info(note), cx));
+                }
+                self.doc = Some(doc);
+                self.mode = Mode::Preview;
+                self.load_view(window, cx);
+                self.body_motion = Animator::new();
+                let mut settings = Settings::load();
+                settings.add_to_library(&path);
+                settings.save();
+                self.library = settings.library_files();
+            }
+            Err(err) => {
+                window.push_notification(
+                    markview_markdown::toast::error(format!("Could not open {}: {err}", path.display())),
+                    cx,
+                );
+            }
+        }
+        self.update_title(window);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_untitled(drafts::new_id(), String::new(), window, cx);
+    }
+
+    /// Open a draft markview kept, in Edit mode where it was left.
+    fn open_draft(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        match drafts::load(&id) {
+            Some(text) => self.open_untitled(id, text, window, cx),
+            None => window.push_notification(markview_markdown::toast::info("That draft is no longer there"), cx),
+        }
+    }
+
+    fn open_untitled(&mut self, id: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc = Some(Doc::new(None, Some(id), String::new(), text));
+        self.body_motion = Animator::new();
+        self.mode = Mode::Edit;
+        self.load_view(window, cx);
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |editor, cx| {
+                let text = String::new();
+                editor.scroll_to_source(&text, 0, px(0.), window, cx);
+                editor.focus(window, cx);
+            });
+        }
+        self.update_title(window);
+        cx.notify();
+    }
+
+    /// Show `next` in this window. The document here is put away first: a
+    /// new file's draft, or a file's unsaved edits, is written to be picked
+    /// up again later.
+    fn show(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        if let Next::File(path) = &next {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            // Open in another window: show that window instead.
+            if let Some(handle) = window_showing(&path, Some(cx.entity_id()), cx) {
+                cx.defer(move |cx| activate(handle, cx));
+                return;
+            }
+            if self.doc.as_ref().and_then(|d| d.path.as_ref()) == Some(&path) {
+                return;
+            }
+        }
+        if let Next::Draft(id) = &next
+            && self.current_draft() == Some(id.as_str())
+        {
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else {
+            return self.show_now(next, window, cx);
+        };
+        if let Err(err) = doc.keep_draft() {
+            // Leaving would lose the changes: stay, and say why.
+            self.keep_error = Some(err.to_string());
+            window.push_notification(
+                markview_markdown::toast::error(format!("Couldn't keep your unsaved changes ({err}). Save them before opening something else.")),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        self.draft_write = Task::ready(());
+        self.show_now(next, window, cx);
+    }
+
+    fn show_now(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        match next {
+            Next::File(path) => self.open_path(path, window, cx),
+            Next::New => self.new_file(window, cx),
+            Next::Draft(id) => self.open_draft(id, window, cx),
+        }
+        self.refresh_drafts(cx);
+    }
+
+    /// Write the draft a moment after the last change, so typing stays
+    /// smooth and a crash loses at most that moment.
+    fn schedule_draft_write(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        if doc.read_only {
+            return;
+        }
+        let gate = doc.gate.clone();
+        if let Some(path) = doc.path.clone() {
+            let (base, text) = (doc.saved.clone(), doc.text.clone());
+            self.draft_write = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { gate.run(|| edits::keep(&path, &base, &text)) })
+                    .await;
+                _ = this.update(cx, |this, cx| this.note_kept(result, cx));
+            });
+            return;
+        }
+        let (None, Some(id)) = (&doc.path, doc.draft.clone()) else { return };
+        let text = doc.text.clone();
+        self.draft_write = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let result = cx.background_executor().spawn(async move { gate.run(|| drafts::save(&id, &text)) }).await;
+            _ = this.update(cx, |this, cx| {
+                this.note_kept(result, cx);
+                this.refresh_drafts(cx);
+            });
+        });
+    }
+
+    /// Show, until a later write works, that the changes are not kept.
+    fn note_kept(&mut self, result: io::Result<()>, cx: &mut Context<Self>) {
+        let error = result.err().map(|err| err.to_string());
+        if self.keep_error != error {
+            self.keep_error = error;
+            cx.notify();
+        }
+    }
+
+    /// Build the open document's view, in the current mode.
+    fn load_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        let base = self.base_dir();
+        let editable = self.mode == Mode::Edit;
+        let editor = cx.new(|cx| MarkdownEditor::new(&text, base.as_deref(), editable, window, cx));
+        let subscription = cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+            MarkdownEditorEvent::Changed => {
+                let text = editor.read(cx).to_markdown(cx);
+                if let Some(doc) = this.doc.as_mut() {
+                    doc.text = text;
+                }
+                this.schedule_draft_write(cx);
+                this.hold_outline(cx);
+                this.update_title(window);
+                cx.notify();
+            }
+            MarkdownEditorEvent::OpenLink(url) => this.follow_link(url, window, cx),
+        });
+        self._scroll_observers = vec![cx.observe(&editor, |_, _, cx| cx.notify())];
+        self.editor = Some(editor);
+        self._editor_subscription = Some(subscription);
+    }
+
+    /// Switch between reading and editing. The document's one view stays
+    /// as it is, in place and at its scroll position; only its editing
+    /// tools hide or show.
+    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doc.is_none() || self.mode == mode {
+            return;
+        }
+        if mode == Mode::Edit && self.doc.as_ref().is_some_and(|d| d.read_only) {
+            window.push_notification(
+                markview_markdown::toast::info("This file isn't UTF-8 text. markview keeps it read-only so its bytes stay exactly as they are."),
+                cx,
+            );
+            return;
+        }
+        self.mode = mode;
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |editor, cx| {
+                editor.set_editable(mode == Mode::Edit, window, cx);
+                editor.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The open file and the modification time last seen, for the watcher.
+    fn watched(&self) -> Option<(PathBuf, Option<SystemTime>)> {
+        let doc = self.doc.as_ref()?;
+        Some((doc.path.clone()?, doc.mtime))
+    }
+
+    /// Act on what the watcher found: reload a clean file that changed,
+    /// flag a conflict when there are edits here, notice a deleted file.
+    fn apply_disk(&mut self, path: &Path, disk: Disk, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.path.as_deref() == Some(path)) else { return };
+        match disk {
+            Disk::Same => {
+                if doc.missing {
+                    doc.missing = false;
+                    cx.notify();
+                }
+                return;
+            }
+            Disk::Missing => {
+                if !doc.missing {
+                    doc.missing = true;
+                    cx.notify();
+                }
+                return;
+            }
+            Disk::Changed { mtime, bytes } => {
+                doc.missing = false;
+                doc.mtime = mtime;
+                let (text, read_only) = decode(bytes);
+                if text == doc.saved && !read_only {
+                    doc.conflict = false;
+                } else if text == doc.text && !read_only {
+                    // Saved elsewhere with the same content as here.
+                    doc.saved = text;
+                    doc.conflict = false;
+                    doc.gate.close();
+                    doc.gate = Arc::new(WriteGate::default());
+                    edits::forget(path);
+                } else if !doc.is_dirty() {
+                    doc.saved = text.clone();
+                    doc.text = text.clone();
+                    doc.read_only = read_only;
+                    if read_only && self.mode == Mode::Edit {
+                        self.set_mode(Mode::Preview, window, cx);
+                    }
+                    if let Some(editor) = self.editor.clone() {
+                        editor.update(cx, |editor, cx| editor.reload(&text, window, cx));
+                    }
+                } else {
+                    // Edits here, and other changes on disk: keep both, and
+                    // let saving ask (see `save`).
+                    doc.conflict = true;
+                }
+            }
+        }
+        self.update_title(window);
+        cx.notify();
+    }
+
+    fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        match (&doc.path, save_as) {
+            (Some(path), false) => {
+                if doc.read_only {
+                    window.push_notification(
+                        markview_markdown::toast::warning("This file isn't UTF-8 text, so markview never writes to it. Use Save as for a copy."),
+                        cx,
+                    );
+                    return;
+                }
+                let path = path.clone();
+                // Never replace what another program wrote without asking.
+                match std::fs::read(&path) {
+                    Ok(bytes) if bytes != doc.saved.as_bytes() => self.confirm_overwrite(path, window, cx),
+                    _ => self.write_to(path, window, cx),
+                }
+            }
+            _ => {
+                let dir = doc
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .or_else(dirs::document_dir)
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let name = doc.name();
+                let answer = cx.prompt_for_new_path(&dir, Some(&name));
+                let suggested = dir.join(&name);
+                cx.spawn_in(window, async move |this, cx| {
+                    let picked = match answer.await {
+                        Ok(Ok(picked)) => picked,
+                        // No file chooser portal: ask in the window instead.
+                        _ => {
+                            _ = this.update_in(cx, |this, window, cx| {
+                                this.ask_path("Save as", suggested, window, cx, |this, path, window, cx| {
+                                    let path = with_md_extension(path);
+                                    // Typed by hand, nothing asked about an
+                                    // existing file yet.
+                                    if path.exists() {
+                                        this.confirm_replace(path, window, cx);
+                                    } else {
+                                        this.write_to(path, window, cx);
+                                    }
+                                });
+                            });
+                            return;
+                        }
+                    };
+                    if let Some(path) = picked {
+                        _ = this.update_in(cx, |this, window, cx| this.write_to(with_md_extension(path), window, cx));
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The file changed on disk since the edits here began: ask before
+    /// replacing those other changes.
+    fn confirm_overwrite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = library_name(&path);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("{name} changed on disk"),
+            Some("Another program changed the file since you started editing. Saving replaces its changes with yours. Save as keeps both."),
+            &["Replace", "Save as…", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            _ = this.update_in(cx, |this, window, cx| match choice {
+                Ok(0) => this.write_to(path, window, cx),
+                Ok(1) => this.save(true, window, cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Save as onto a file that exists, typed by hand: ask first.
+    fn confirm_replace(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Replace {name}?"),
+            Some("A file with that name already exists in that folder."),
+            &["Replace", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                _ = this.update_in(cx, |this, window, cx| this.write_to(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn write_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let old_dir = self.base_dir();
+        let Some(doc) = self.doc.as_mut() else { return };
+        // Written beside the file and renamed over it: a crash or a full
+        // disk mid-save leaves the old file whole, never an empty one.
+        match fsio::write_atomic(&path, doc.text.as_bytes()) {
+            Ok(()) => {
+                let path = path.canonicalize().unwrap_or(path);
+                // Saved, the kept edits or the draft have done their job:
+                // let a write under way finish, refuse any later one.
+                doc.gate.close();
+                doc.gate = Arc::new(WriteGate::default());
+                self.draft_write = Task::ready(());
+                self.keep_error = None;
+                doc.saved = doc.text.clone();
+                doc.mtime = mtime(&path);
+                doc.conflict = false;
+                doc.missing = false;
+                doc.read_only = false;
+                if let Some(old) = doc.path.as_ref() {
+                    edits::forget(old);
+                }
+                edits::forget(&path);
+                doc.path = Some(path.clone());
+                if let Some(id) = doc.draft.take() {
+                    drafts::remove(&id);
+                    self.drafts.retain(|d| d.id != id);
+                    // A window that still shows the draft closes it.
+                    self.in_other_windows(cx, move |this, window, cx| {
+                        if this.current_draft() == Some(id.as_str()) {
+                            this.close_doc(window, cx);
+                        }
+                        this.refresh_drafts(cx);
+                    });
+                }
+                let mut settings = Settings::load();
+                settings.add_to_library(&path);
+                settings.save();
+                self.library = settings.library_files();
+                self.refresh_library_everywhere(cx);
+                // Pictures and links resolve from the file's folder: a
+                // draft saved for the first time, or a file saved into
+                // another folder, needs its view built for the new one.
+                if old_dir != self.base_dir() {
+                    self.load_view(window, cx);
+                }
+            }
+            Err(err) => {
+                window.push_notification(markview_markdown::toast::error(format!("Could not save {}: {err}", path.display())), cx);
+            }
+        }
+        self.update_title(window);
+        cx.notify();
+    }
+
+    /// Run `update` on every other window's workspace, once this one is
+    /// done updating.
+    fn in_other_windows(
+        &self,
+        cx: &mut Context<Self>,
+        update: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        let me = cx.entity_id();
+        let update = Rc::new(update);
+        cx.defer(move |cx| {
+            for (workspace, handle) in live_workspaces(cx) {
+                if workspace.entity_id() == me {
+                    continue;
+                }
+                let update = update.clone();
+                _ = handle.update(cx, |_, window, cx| workspace.update(cx, |this, cx| update(this, window, cx)));
+            }
+        });
+    }
+
+    /// Every other window lists the library as it now is.
+    fn refresh_library_everywhere(&self, cx: &mut Context<Self>) {
+        self.in_other_windows(cx, |this, _, cx| {
+            this.library = Settings::load().library_files();
+            cx.notify();
+        });
+    }
+
+    /// Show the welcome screen instead of the document.
+    fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc.as_ref() {
+            doc.gate.close();
+        }
+        self.draft_write = Task::ready(());
+        self.doc = None;
+        self.editor = None;
+        self._editor_subscription = None;
+        self.keep_error = None;
+        self.mode = Mode::Preview;
+        self.update_title(window);
+        cx.notify();
+    }
+
+    /// Show the file as it is on disk, dropping the edits here.
+    fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(path) = doc.path.clone() else { return };
+        let Ok(bytes) = read_document(&path) else {
+            window.push_notification(markview_markdown::toast::error(format!("Could not read {}", path.display())), cx);
+            return;
+        };
+        let (text, read_only) = decode(bytes);
+        doc.gate.close();
+        doc.gate = Arc::new(WriteGate::default());
+        self.draft_write = Task::ready(());
+        edits::forget(&path);
+        doc.saved = text.clone();
+        doc.text = text.clone();
+        doc.read_only = read_only;
+        doc.conflict = false;
+        doc.missing = false;
+        doc.mtime = mtime(&path);
+        self.keep_error = None;
+        if read_only && self.mode == Mode::Edit {
+            self.set_mode(Mode::Preview, window, cx);
+        }
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |editor, cx| editor.reload(&text, window, cx));
+        }
+        self.update_title(window);
+        cx.notify();
+    }
+
+    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            match answer.await {
+                Ok(Ok(Some(paths))) => {
+                    _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.show(Next::File(path), window, cx);
+                        }
+                    });
+                }
+                Ok(Ok(None)) => {}
+                // No file chooser portal: ask in the window instead.
+                _ => {
+                    _ = this.update_in(cx, |this, window, cx| {
+                        let start = std::env::current_dir().unwrap_or_default().join("");
+                        this.ask_path("Open Markdown file", start, window, cx, |this, path, window, cx| {
+                            this.show(Next::File(path), window, cx)
+                        });
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Ask for a path in a dialog, for systems without a file chooser portal.
+    fn ask_path(
+        &mut self,
+        title: &'static str,
+        initial: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.ask_text(
+            title,
+            "No file chooser is available on this system. Type the file's path.",
+            title,
+            initial.display().to_string(),
+            window,
+            cx,
+            move |this, text, window, cx| done(this, expand_home(&text), window, cx),
+        );
+    }
+
+    /// A one-line text dialog: `message` above the field, `action` on the
+    /// confirm button. Enter confirms; an empty answer does nothing.
+    fn ask_text(
+        &mut self,
+        title: &'static str,
+        message: &'static str,
+        action: &'static str,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        let this = cx.entity().downgrade();
+        let done = std::rc::Rc::new(done);
+        let confirm = {
+            let input = input.clone();
+            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                let text = input.read(cx).value().trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                window.close_dialog(cx);
+                let done = done.clone();
+                let this = this.clone();
+                // The dialog closes first; act on the window once it has.
+                window.defer(cx, move |window, cx| {
+                    _ = this.update(cx, |this, cx| done(this, text, window, cx));
+                });
+            })
+        };
+        let enter = confirm.clone();
+        cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                enter(window, cx);
+            }
+        })
+        .detach();
+        let focused = std::cell::Cell::new(false);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if !focused.replace(true) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let confirm = confirm.clone();
+            dialog
+                .title(title)
+                .w(px(520.))
+                .overlay(false)
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(message),
+                        )
+                        .child(Input::new(&input)),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("text-cancel").outline().label("Cancel").on_click(
+                            |_, window, cx| window.close_dialog(cx),
+                        ))
+                        .child(
+                            Button::new("text-ok")
+                                .primary()
+                                .label(action)
+                                .on_click(move |_, window, cx| confirm(window, cx)),
+                        ),
+                )
+        });
+    }
+
+    /// Whether the library lists anything: files or drafts.
+    fn has_library(&self) -> bool {
+        !self.library.is_empty() || !self.drafts.is_empty()
+    }
+
+    /// The right-click menu for a recent file, at the pointer.
+    fn open_recent_menu(&mut self, path: PathBuf, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let menu_path = path.clone();
+        let ix = self.library.iter().position(|p| p == &path);
+        let first = ix == Some(0);
+        let last = ix.is_some_and(|ix| ix + 1 == self.library.len());
+        let open_here = self.doc.as_ref().filter(|d| d.path.as_ref() == Some(&path));
+        let changed = open_here.map_or_else(|| edits::has(&path), Doc::is_dirty);
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let item = |label: &'static str, action: RecentAction| {
+                let this = this.clone();
+                let path = menu_path.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let this = this.clone();
+                    let path = path.clone();
+                    window.defer(cx, move |window, cx| {
+                        _ = this.update(cx, |this, cx| this.recent_action(action, path, window, cx));
+                    });
+                })
+            };
+            menu.item(item("Open", RecentAction::Open))
+                .item(item("Rename…", RecentAction::Rename))
+                .item(item("Show in folder", RecentAction::ShowInFolder))
+                .item(item("Copy path", RecentAction::CopyPath))
+                .separator()
+                .item(item("Move up", RecentAction::MoveUp).disabled(first))
+                .item(item("Move down", RecentAction::MoveDown).disabled(last))
+                .separator()
+                .item(item("Discard unsaved changes…", RecentAction::DiscardChanges).disabled(!changed))
+                .item(item("Remove from library", RecentAction::RemoveFromList))
+                .item(item("Delete file…", RecentAction::Delete))
+        });
+        let dismiss = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.recent_menu = None;
+            cx.notify();
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.recent_menu = Some((path, menu, dismiss));
+        self.recent_menu_at = at;
+        cx.notify();
+    }
+
+    /// The open right-click menu, placed at the pointer and kept on screen.
+    fn render_recent_menu(&self) -> Option<AnyElement> {
+        let (_, menu, _) = self.recent_menu.as_ref()?;
+        Some(
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(self.recent_menu_at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().occlude().child(menu.clone())),
+            )
+            .with_priority(20)
+            .into_any_element(),
+        )
+    }
+
+    fn recent_action(&mut self, action: RecentAction, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            RecentAction::Open => self.open_recent(path, window, cx),
+            RecentAction::Rename => {
+                let initial = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let from = path.clone();
+                self.ask_text(
+                    "Rename file",
+                    "Type the new name, without a folder.",
+                    "Rename",
+                    initial,
+                    window,
+                    cx,
+                    move |this, name, window, cx| this.finish_rename(from.clone(), name, window, cx),
+                );
+            }
+            RecentAction::ShowInFolder => {
+                if let Some(dir) = path.parent() {
+                    cx.open_with_system(dir);
+                }
+            }
+            RecentAction::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                window.push_notification(markview_markdown::toast::done("File path copied"), cx);
+            }
+            RecentAction::MoveUp => self.step_in_library(&path, true, cx),
+            RecentAction::MoveDown => self.step_in_library(&path, false, cx),
+            RecentAction::RemoveFromList => self.forget_recent(&path, cx),
+            RecentAction::DiscardChanges => self.confirm_discard_changes(path, window, cx),
+            RecentAction::Delete => self.confirm_delete(path, window, cx),
+        }
+    }
+
+    /// Rename a file on disk and follow it everywhere it is listed: the
+    /// library, its kept edits, and any window that shows it.
+    fn finish_rename(&mut self, from: PathBuf, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if name.contains('/') || name == "." || name == ".." {
+            window.push_notification(markview_markdown::toast::warning("Type a name without a folder"), cx);
+            return;
+        }
+        let to = from.with_file_name(&name);
+        if to == from {
+            return;
+        }
+        // A hard link fails when the name is taken, so an existing file is
+        // never replaced, even one that appeared a moment ago.
+        let result = match std::fs::hard_link(&from, &to) {
+            Ok(()) => std::fs::remove_file(&from),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                window.push_notification(markview_markdown::toast::warning(format!("{name} already exists in that folder")), cx);
+                return;
+            }
+            // File systems without hard links.
+            Err(_) if to.exists() => {
+                window.push_notification(markview_markdown::toast::warning(format!("{name} already exists in that folder")), cx);
+                return;
+            }
+            Err(_) => std::fs::rename(&from, &to),
+        };
+        if let Err(err) = result {
+            window.push_notification(markview_markdown::toast::error(format!("Could not rename: {err}")), cx);
+            return;
+        }
+        edits::rename(&from, &to);
+        let mut settings = Settings::load();
+        settings.rename_in_library(&from, &to);
+        settings.save();
+        self.library = settings.library_files();
+        self.refresh_library_everywhere(cx);
+        let follow = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            if let Some(doc) = this.doc.as_mut()
+                && doc.path.as_deref() == Some(from.as_path())
+            {
+                doc.path = Some(to.clone());
+                doc.mtime = mtime(&to);
+                doc.missing = false;
+                this.update_title(window);
+                cx.notify();
+            }
+        };
+        follow(self, window, cx);
+        self.in_other_windows(cx, follow);
+    }
+
+    /// Throw away a file's unsaved edits, after asking: the file reads as
+    /// it is on disk again.
+    fn confirm_discard_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Discard unsaved changes to {}?", library_name(&path)),
+            Some("The file stays as it is on disk. The changes can't be restored."),
+            &["Discard", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            _ = this.update_in(cx, |this, window, cx| {
+                edits::forget(&path);
+                // Every window showing the file shows it as on disk again,
+                // and none writes the discarded edits back.
+                let discard = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    if this.doc.as_ref().and_then(|d| d.path.as_ref()) == Some(&path) {
+                        this.reload_from_disk(window, cx);
+                    }
+                };
+                discard(this, window, cx);
+                this.in_other_windows(cx, discard);
+            });
+        })
+        .detach();
+    }
+
+    /// Move a file to the Trash, after asking.
+    fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Move {name} to the Trash?"),
+            Some("You can restore it from the Trash. Its unsaved changes in markview are dropped."),
+            &["Move to Trash", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                _ = this.update_in(cx, |this, window, cx| this.delete_file(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn delete_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = move_to_trash(&path) {
+            window.push_notification(markview_markdown::toast::error(format!("Could not move it to the Trash: {err}")), cx);
+            return;
+        }
+        edits::forget(&path);
+        self.forget_recent(&path, cx);
+        // A window showing it closes it: its edits went with the file.
+        let close = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            if this.doc.as_ref().and_then(|d| d.path.as_ref()) == Some(&path) {
+                this.close_doc(window, cx);
+            }
+        };
+        close(self, window, cx);
+        self.in_other_windows(cx, close);
+    }
+
+    /// Move a library file one place up or down, saving the change.
+    fn step_in_library(&mut self, path: &Path, up: bool, cx: &mut Context<Self>) {
+        let mut settings = Settings::load();
+        if settings.step_in_library(path, up) {
+            settings.save();
+            self.library = settings.library_files();
+            cx.notify();
+        }
+    }
+
+    /// Drop a dragged library row where the drop line shows.
+    fn drop_in_library(&mut self, drag: &LibraryDrag, cx: &mut Context<Self>) {
+        if let Some((ix, after)) = self.library_drop.take()
+            && let Some(target) = self.library.get(ix).cloned()
+        {
+            let mut settings = Settings::load();
+            settings.move_in_library(&drag.path, &target, after);
+            settings.save();
+            self.library = settings.library_files();
+        }
+        cx.notify();
+    }
+
+    /// The library (drafts, then files) for the card (`in_card`) or the
+    /// sidebar, filling the box it scrolls in. The rows are a hover-cheap
+    /// list: built again only when what they show changes, with the hover
+    /// wash drawn on a layer under them (see `crate::hover`).
+    fn library_list(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.doc.as_ref().and_then(|d| d.path.clone());
+        let drop = self.library_drop.filter(|_| cx.has_active_drag());
+        let key = crate::hover::key((
+            in_card,
+            &self.library,
+            &current,
+            self.drafts.iter().map(|d| (d.id.as_str(), d.title.as_str())).collect::<Vec<_>>(),
+            self.current_draft(),
+            drop,
+        ));
+        let rows = self.library_list.rows(key, StyleRefinement::default().size_full(), cx, move |this, _, cx| {
+            this.library_rows(in_card, cx)
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(self.library_list.layer_element(cx))
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// The library's rows, built inside its hover-cheap list.
+    fn library_rows(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::of(cx).clone();
+        let current = self.doc.as_ref().and_then(|d| d.path.clone());
+        let mut rows: Vec<Stateful<Div>> = self
+            .draft_rows(cx)
+            .into_iter()
+            .map(|row| {
+                row.on_click(cx.listener(move |this, _, _, _| {
+                    if in_card && !this.recents_fits {
+                        this.recents_overlay = false;
+                    }
+                }))
+            })
+            .collect();
+        rows.extend(self.library.clone().into_iter().enumerate().map(|(i, path)| {
+            self.library_row(i, &path, Some(&path) == current.as_ref(), cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_recent(path.clone(), window, cx);
+                    // Choosing from the popup dismisses it; the docked card
+                    // and the sidebar stay for browsing.
+                    if in_card && !this.recents_fits {
+                        this.recents_overlay = false;
+                    }
+                }))
+        }));
+        let drafts = self.drafts.len();
+        let mut rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| self.library_list.row(ix, row, cx).into_any_element())
+            .collect();
+        // With drafts listed, the two kinds get a heading each.
+        if drafts > 0 {
+            rows.insert(drafts, library_section("Files", &p).into_any_element());
+            rows.insert(0, library_section("Drafts", &p).mt(px(-6.)).into_any_element());
+        }
+        let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
+        if in_card {
+            list("recents-list")
+                .track_scroll(&self.recents_scroll)
+                .px(px(6.))
+                .pb(px(6.))
+                .children(rows)
+                .into_any_element()
+        } else {
+            list("sidebar-library")
+                .px(px(8.))
+                .pb(px(8.))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(14.))
+                        .pb(px(4.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_faint)
+                        .child("Library"),
+                )
+                .children(rows)
+                .into_any_element()
+        }
+    }
+
+    /// One library row, the same in the sidebar and the library card: the
+    /// file's name only, a right-click menu, and a drag handle on the whole
+    /// row. A thin accent line shows where a dragged row would land.
+    fn library_row(
+        &self,
+        ix: usize,
+        path: &Path,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = Palette::of(cx).clone();
+        let name: SharedString = library_name(path).into();
+        let line = |below: bool| {
+            div()
+                .absolute()
+                .left(px(4.))
+                .right(px(4.))
+                .h(px(2.))
+                .rounded_full()
+                .bg(p.accent)
+                .map(|el| if below { el.bottom(px(-1.5)) } else { el.top(px(-1.5)) })
+        };
+        let drop_line = self
+            .library_drop
+            .filter(|(at, _)| *at == ix && cx.has_active_drag())
+            .map(|(_, below)| line(below));
+        library_row_shell(("library-file", ix).into(), current, &p)
+            .child(
+                Icon::new(Icons::FileText)
+                    .flex_none()
+                    .size(px(15.0))
+                    .text_color(if current { p.accent } else { p.text_muted }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(relative(0.7))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(p.text)
+                    .when(current, |this| this.font_weight(FontWeight::MEDIUM))
+                    .child(name.clone()),
+            )
+            .children(drop_line)
+            .on_drag(LibraryDrag { path: path.to_path_buf(), name: name.clone() }, |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| LibraryDragPreview { name: drag.name.clone() })
+            })
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<LibraryDrag>, _, cx| {
+                let bounds = event.bounds;
+                let y = event.event.position.y;
+                if y < bounds.top() || y >= bounds.bottom() {
+                    return;
+                }
+                let below = y > bounds.center().y;
+                if this.library_drop != Some((ix, below)) {
+                    this.library_drop = Some((ix, below));
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, drag: &LibraryDrag, _, cx| this.drop_in_library(drag, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let path = path.to_path_buf();
+                    move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_recent_menu(path.clone(), event.position, window, cx)
+                    }
+                }),
+            )
+    }
+
+    /// Take a file off the library, saving the change.
+    fn forget_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let mut settings = Settings::load();
+        settings.remove_from_library(path);
+        settings.save();
+        self.library = settings.library_files();
+        self.refresh_library_everywhere(cx);
+        cx.notify();
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing_anyway {
+            return true;
+        }
+        // A new file's draft and a file's unsaved edits are kept, so closing
+        // never loses anything and never asks, unless they can't be kept.
+        let result = self.doc.as_ref().map_or(Ok(()), Doc::keep_draft);
+        self.draft_write = Task::ready(());
+        match result {
+            Ok(()) => true,
+            Err(err) => {
+                self.ask_close_anyway(err, window, cx);
+                false
+            }
+        }
+    }
+
+    /// The changes can't be kept (a full disk, a read-only home): closing
+    /// would lose them, so this is the one time markview asks.
+    fn ask_close_anyway(&mut self, err: io::Error, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_error = Some(err.to_string());
+        let answer = window.prompt(
+            PromptLevel::Critical,
+            "Your unsaved changes can't be kept",
+            Some(&format!("markview couldn't write them to its data folder ({err}). Closing now loses them.")),
+            &["Save as…", "Close anyway", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            _ = this.update_in(cx, |this, window, cx| match choice {
+                Ok(0) => this.save(true, window, cx),
+                Ok(1) => {
+                    this.closing_anyway = true;
+                    window.remove_window();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// As `ask_close_anyway`, for Quit.
+    fn ask_quit_anyway(&mut self, err: io::Error, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_error = Some(err.to_string());
+        let answer = window.prompt(
+            PromptLevel::Critical,
+            "Your unsaved changes can't be kept",
+            Some(&format!("markview couldn't write them to its data folder ({err}). Quitting now loses them.")),
+            &["Save as…", "Quit anyway", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            _ = this.update_in(cx, |this, window, cx| match choice {
+                Ok(0) => this.save(true, window, cx),
+                Ok(1) => cx.quit(),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// A link clicked in the document. Web and mail links open in their
+    /// apps, Markdown files here; other local files only after asking, and
+    /// any other kind of link not at all.
+    fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let base = self.base_dir();
+        match link_target(url, base.as_deref()) {
+            Link::Web => cx.open_url(url),
+            Link::Markdown(path) => self.show(Next::File(path), window, cx),
+            Link::Open(path) => cx.open_with_system(&path),
+            Link::Ask(path) => self.confirm_open_file(path, window, cx),
+            Link::Missing(path) => {
+                window.push_notification(markview_markdown::toast::error(format!("Link target not found: {}", path.display())), cx)
+            }
+            Link::Ignored => window.push_notification(markview_markdown::toast::info("markview doesn't open this kind of link"), cx),
+            Link::None => {}
+        }
+    }
+
+    /// A link to a local file that could be a program: show it in its
+    /// folder rather than run it.
+    fn confirm_open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Show {name} in its folder?"),
+            Some("This link points to a file markview can't show, which could be a program. markview opens its folder rather than the file."),
+            &["Show in folder", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await == Ok(0)
+                && let Some(dir) = path.parent().map(Path::to_path_buf)
+            {
+                _ = cx.update(|_, cx| cx.open_with_system(&dir));
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = !Palette::of(cx).dark;
+        let mut settings = Settings::load();
+        settings.dark = Some(dark);
+        settings.save();
+        let system_dark = matches!(
+            cx.window_appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
+        window.refresh();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            SettingsDialog::open(window, cx);
+            // The scrim rides this view's render; refresh so it appears with
+            // the dialog rather than on the next unrelated redraw.
+            window.refresh();
+            cx.notify();
+        }
+    }
+
+    fn base_dir(&self) -> Option<PathBuf> {
+        self.doc.as_ref()?.path.as_ref()?.parent().map(Path::to_path_buf)
+    }
+
+    /// A small square icon button in zeron's chrome style, on gpui-kit's
+    /// `Button`: ghost variant, icon-only, tooltip with optional keybinding,
+    /// and the toggled treatment for controls whose panel is open.
+    fn icon_button(
+        id: &'static str,
+        icon: Icons,
+        tooltip: &'static str,
+        action: Option<Box<dyn Action>>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        toggled: bool,
+    ) -> impl IntoElement {
+        let button = Button::new(id).ghost().icon(icon).toggled(toggled);
+        let button = match &action {
+            Some(action) => button.tooltip_with_action(tooltip, action.as_ref(), None),
+            None => button.tooltip(tooltip),
+        };
+        // A press on the button stays with it: the title bar under it would
+        // otherwise turn the slightest jitter into a window move, and the
+        // compositor's move grab swallows the click.
+        div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button.on_click(on_click))
+    }
+
+    /// Whether a header this wide has room for the tabs' names.
+    pub(super) fn roomy(width: Pixels) -> bool {
+        width >= px(820.)
+    }
+
+    /// The Preview / Edit switch, an Apple segmented control like the ones
+    /// in Settings: a recessed track and a raised thumb that springs between
+    /// the two halves. Each half's icon and name blend from muted to full
+    /// strength by how much of the thumb is under them, so the colour moves
+    /// with the thumb rather than jumping at the end; the chosen icon takes
+    /// the accent. Icons with their names when the header has room, icons
+    /// alone when it is narrow (the name then lives in the tooltip).
+    pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const HEIGHT: f32 = 28.0;
+        const INSET: f32 = 2.0;
+        const RADIUS: f32 = 8.0;
+        const TEXT: f32 = 13.0;
+        const ICON: f32 = 14.0;
+        const GAP: f32 = 6.0;
+        const PAD_X: f32 = 11.0;
+        const SQUARE: f32 = 32.0;
+
+        let p = Palette::of(cx).clone();
+        let selected = if self.mode == Mode::Edit { 1usize } else { 0 };
+        let at = {
+            let mut spring = self.mode_thumb.borrow_mut();
+            let at = spring.step(selected as f32, p.reduce_motion);
+            if spring.moving() {
+                window.request_animation_frame();
+                cx.notify();
+            }
+            at
+        };
+
+        let tabs: [(Icons, &'static str); 2] = [(Icons::Eye, "Preview"), (Icons::Pencil, "Edit")];
+        // Both halves as wide as the wider one, measured in the medium face
+        // the chosen half is drawn in, so the thumb never changes size.
+        let segment = if labeled {
+            let font = Font { family: p.font_sans.clone(), weight: FontWeight::MEDIUM, ..Font::default() };
+            let widest = tabs
+                .iter()
+                .map(|(_, label)| {
+                    let run = TextRun {
+                        len: label.len(),
+                        font: font.clone(),
+                        color: p.text,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(*label), px(TEXT), &[run], None)
+                        .width
+                        .as_f32()
+                })
+                .fold(0.0_f32, f32::max);
+            (ICON + GAP + widest + PAD_X * 2.0).ceil()
+        } else {
+            SQUARE
+        };
+        let inner_h = HEIGHT - INSET * 2.0;
+
+        let track_bg = p.ink(if p.dark { 0.08 } else { 0.055 });
+        let thumb_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.15) } else { white() };
+        let thumb_border = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { hsla(0.0, 0.0, 0.0, 0.05) };
+        let thumb_shadow = vec![
+            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.10 }))
+                .blur_radius(px(2.5)),
+            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.20 } else { 0.06 }))
+                .blur_radius(px(8.0))
+                .spread_radius(px(-2.0)),
+        ];
+
+        let thumb = div()
+            .absolute()
+            .top(px(INSET))
+            .left(px(INSET + at * segment))
+            .w(px(segment))
+            .h(px(inner_h))
+            .rounded(px(RADIUS - INSET))
+            .bg(thumb_bg)
+            .border_1()
+            .border_color(thumb_border)
+            .shadow(thumb_shadow);
+
+        let halves = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
+            let chosen = ix == selected;
+            // How much of the thumb sits under this half, 0 to 1.
+            let under = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
+            let ink = crate::select::mix(p.text_muted, p.text, under);
+            let icon_ink = crate::select::mix(p.text_muted, p.accent, under);
+            let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
+            div()
+                .id(("mode-tab", ix))
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(if chosen { accesskit::Toggled::True } else { accesskit::Toggled::False })
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(GAP))
+                .w(px(segment))
+                .h(px(inner_h))
+                .flex_none()
+                .rounded(px(RADIUS - INSET))
+                .text_size(px(TEXT))
+                .font_weight(if under > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .text_color(ink)
+                .when(!chosen, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.text_color(p.text))
+                        .active(|style| style.bg(p.ink(0.05)))
+                })
+                .child(Icon::new(icon).size(px(ICON)).text_color(icon_ink))
+                .when(labeled, |el| el.child(label))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(label)
+                        .action(&ToggleMode, None)
+                        .build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+        });
+
+        h_flex()
+            .id("mode-tabs")
+            .role(Role::RadioGroup)
+            .aria_label("Mode")
+            .relative()
+            .flex_none()
+            .h(px(HEIGHT))
+            .w(px(segment * 2.0 + INSET * 2.0))
+            .rounded(px(RADIUS))
+            .bg(track_bg)
+            // A press anywhere on the track stays with it, as on the icon
+            // buttons, so the title bar does not start a window move.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(thumb)
+            // After the thumb, so the labels paint over it as it slides.
+            .child(h_flex().absolute().top(px(INSET)).left(px(INSET)).children(halves))
+            .into_any_element()
+    }
+
+    /// Open a recent file in this window.
+    fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Next::File(path), window, cx);
+    }
+
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx).clone();
+        let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
+        let mode_tabs = self.mode_tabs(Self::roomy(window.viewport_size().width), window, cx);
+        TitleBar::new()
+            .h(px(HEADER_HEIGHT))
+            .pl(px(10.))
+            .bg(p.bg)
+            .border_b_0()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .h_full()
+                    .pr(px(6.))
+                    .gap(px(8.))
+                    .justify_between()
+                    // Left: open, new and save.
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(Self::icon_button(
+                                "header-open",
+                                Icons::FolderOpen,
+                                "Open Markdown file",
+                                Some(Box::new(Open)),
+                                cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
+                                false,
+                            ))
+                            .child(Self::icon_button(
+                                "header-new",
+                                Icons::FilePlus,
+                                "New Markdown file",
+                                Some(Box::new(NewFile)),
+                                cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx)),
+                                false,
+                            ))
+                            .when(dirty, |this| {
+                                this.child(Self::icon_button(
+                                    "header-save",
+                                    Icons::Save,
+                                    "Save",
+                                    Some(Box::new(Save)),
+                                    cx.listener(|this, _, window, cx| this.save(false, window, cx)),
+                                    false,
+                                ))
+                            })
+                    )
+                    // Center: the file name, truncated to the room between
+                    // the two groups. Hover shows the full path; clicking
+                    // copies it and confirms with a toast.
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(7.))
+                            .map(|this| match &self.doc {
+                                Some(doc) => {
+                                    // The name carries the tooltip and the
+                                    // copy-to-clipboard click; the untitled
+                                    // draft only says so.
+                                    let filename = match doc.path.clone() {
+                                        Some(path) => {
+                                            let shown = path.display().to_string();
+                                            let in_tooltip = shown.clone();
+                                            div()
+                                                .id("header-filename")
+                                                .max_w_full()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text)
+                                                .cursor_pointer()
+                                                .child(doc.name())
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(in_tooltip.clone()).build(window, cx)
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(shown.clone()));
+                                                    window.push_notification(markview_markdown::toast::done("File path copied"), cx);
+                                                })
+                                                .into_any_element()
+                                        }
+                                        None => div()
+                                            .id("header-filename")
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child(doc.name())
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new("Kept in markview as a draft. Save to make it a file.").build(window, cx)
+                                            })
+                                            .into_any_element(),
+                                    };
+                                    this
+                                        .when(dirty, |this| {
+                                            this.child(
+                                                div()
+                                                    .id("dirty")
+                                                    .size(px(7.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(p.accent)
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new("Unsaved changes").build(window, cx)
+                                                    }),
+                                            )
+                                        })
+                                        .child(filename)
+                                }
+                                None => this.child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child("markview"),
+                                ),
+                            }),
+                    )
+                    // Right: the Preview / Edit switch, recents and
+                    // settings.
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.))
+                            .when(self.doc.is_some(), |this| {
+                                this.child(h_flex().mr(px(6.)).child(mode_tabs))
+                            })
+                            .when(self.has_library(), |this| {
+                                this.child(
+                                    div()
+                                        .id("header-recent-host")
+                                        // Note what the press found, so the
+                                        // click that follows the popup's
+                                        // press-dismissal closes rather than
+                                        // reopens (zeron's note-press).
+                                        // Capture phase: the button keeps
+                                        // its press to itself.
+                                        .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                                            this.recents_pressed_open = Some(this.recents_shown);
+                                        }))
+                                        .child(Self::icon_button(
+                                            "header-recent",
+                                            Icons::Library,
+                                            if self.recents_shown {
+                                                "Hide library"
+                                            } else {
+                                                "Show library"
+                                            },
+                                            None,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.toggle_recents(cx)
+                                            }),
+                                            self.recents_shown,
+                                        )),
+                                )
+                            })
+                            .child(Self::icon_button(
+                                "header-settings",
+                                Icons::Settings,
+                                "Settings",
+                                Some(Box::new(OpenSettings)),
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                                false,
+                            )),
+                    ),
+            )
+    }
+
+    /// The recents panel on the right, opened and closed through one
+    /// gpui-motion spring: the column's width and the panel's fade share the
+    /// same declaration, so an interruption mid-flight keeps its velocity.
+    /// The recents card: zeron's session card, adapted.
+    ///
+    /// While the reading column clears it, the card docks at the window's
+    /// right edge and stays until toggled — the column shifts left just
+    /// enough to keep its clearance, and the reveal slides in from the right.
+    /// Once clearing it would narrow the column, the card floats over the
+    /// document instead: it drops in from just above, a press elsewhere
+    /// dismisses it, and widening the window again converts it back to
+    /// docked. Returns the card and the right room the body should reserve.
+    fn render_recents(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, f32) {
+        let paddings = window_paddings(window);
+        let body_width =
+            f32::from(window.viewport_size().width - paddings.left - paddings.right);
+        let column = Palette::of(cx).content_width;
+        let reserve = recents_reserve(body_width, column);
+        let fits = reserve.is_some();
+        // Widening the window past the fit transforms an open popup into the
+        // docked sheet; narrowing hides a docked card (it returns on toggle).
+        if fits && self.recents_overlay {
+            self.recents_overlay = false;
+            self.recents_open = true;
+        }
+        self.recents_fits = fits;
+        let shown = self.has_library() && if fits {
+            self.recents_open
+        } else {
+            self.recents_overlay
+        };
+        self.recents_shown = shown;
+
+        let reduced = motion::reduced_motion(cx);
+        // Docked slides in from the right; floating drops in from above.
+        // zeron's geometry: the offsets ride the reveal's ease.
+        let declaration = if fits {
+            Motion::new(MotionTarget::default().x(0.0).opacity(1.0))
+                .initial(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
+                .exit(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
+        } else {
+            Motion::new(MotionTarget::default().y(0.0).opacity(1.0))
+                .initial(MotionTarget::default().y(-6.0).opacity(0.0))
+                .exit(MotionTarget::default().y(-6.0).opacity(0.0))
+        }
+        .present(shown)
+        .transition(motion::spring());
+        let frame = self.recents_motion.sample(declaration, reduced);
+        if !frame.is_mounted() {
+            return (None, 0.0);
+        }
+        if frame.is_animating() {
+            window.request_animation_frame();
+            cx.notify();
+        }
+        let reveal = frame.target().alpha();
+        let dx = frame.target().x_px();
+        let dy = frame.target().y_px();
+        let reserve_px = if fits {
+            reserve.unwrap_or(0.0) * reveal
+        } else {
+            0.0
+        };
+
+        let p = Palette::of(cx).clone();
+        let list = self.library_list(true, cx);
+        let card = div()
+            .id("recents-card")
+            .absolute()
+            .top(px(RECENTS_TOP_OFFSET + dy))
+            .right(px(RECENTS_CARD_INSET - dx))
+            .bottom(px(RECENTS_CARD_INSET))
+            .w(px(RECENTS_CARD_WIDTH))
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface_overlay)
+            // The surface every floating panel shares (menus, the outline
+            // list): a hairline and a soft two-layer shadow.
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.10 })).blur_radius(px(24.)),
+                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.06 })).blur_radius(px(3.)),
+            ])
+            .opacity(reveal)
+            .occlude()
+            // Over the document it is a popup: a press elsewhere dismisses
+            // it. Docked, it stays until toggled.
+            .when(!fits, |card| {
+                card.on_mouse_down_out(
+                    cx.listener(|this, _, _, cx| this.close_recents_overlay(cx)),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(40.0))
+                    // The title lines up with the rows' icons.
+                    .pl(px(14.))
+                    .pr(px(6.))
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("Library"),
+                    )
+                    .child(Self::icon_button(
+                        "recents-close",
+                        Icons::X,
+                        if fits { "Hide library" } else { "Close" },
+                        None,
+                        cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .id("recents-scroll-area")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.recents_rail.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(list)
+                    .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
+            );
+
+        (Some(card.into_any_element()), reserve_px)
+    }
+
+    /// The toggle: show what the press did not find shown. Reading the
+    /// pressed-open note keeps a click that follows the popup's
+    /// press-dismissal from reopening the card.
+    fn toggle_recents(&mut self, cx: &mut Context<Self>) {
+        let show = !self
+            .recents_pressed_open
+            .take()
+            .unwrap_or(self.recents_shown);
+        if self.recents_fits {
+            self.recents_open = show;
+        } else {
+            self.recents_overlay = show;
+        }
+        cx.notify();
+    }
+
+    /// Dismiss the card floating over the document; one docked stays put.
+    fn close_recents_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.recents_overlay {
+            self.recents_overlay = false;
+            cx.notify();
+        }
+    }
+
+    fn render_welcome(&self, progress: impl Fn(usize) -> f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx).clone();
+        // A part rises 8px into place while it fades up; the margins give
+        // the space back, so the rest of the layout never moves.
+        let settle = |part: usize, el: Div| {
+            let t = progress(part);
+            let d = 8. * (1. - t);
+            el.opacity(t).mt(px(d)).mb(px(-d))
+        };
+        // The actions are gpui-kit buttons (primary / secondary variants);
+        // the shortcut chips are its `Kbd`.
+        let key = |stroke: &'static str, label: &'static str| {
+            h_flex()
+                .gap(px(6.))
+                .child(Kbd::new(
+                    gpui_kit::Keystroke::parse(stroke).unwrap_or_else(|_| gpui_kit::Keystroke::parse("ctrl-o").unwrap()),
+                ))
+                .child(div().text_size(px(12.5)).text_color(p.text_faint).child(label))
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(28.))
+            .p(px(32.))
+            .pb(px(64.))
+            .child(settle(
+                0,
+                v_flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(52.))
+                            .rounded(px(14.))
+                            .bg(p.accent_wash)
+                            .border_1()
+                            .border_color(p.accent.opacity(0.16))
+                            .shadow(vec![BoxShadow::new(px(0.), px(2.), p.accent.opacity(0.14)).blur_radius(px(8.))])
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(Icons::BookOpenText).size(px(26.)).text_color(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("markview"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(p.text_muted)
+                            .child("Read Markdown cleanly. Edit it like a Notion page."),
+                    ),
+            ))
+            .child(settle(
+                1,
+                h_flex()
+                    .gap(px(10.))
+                    .child(
+                        Button::new("welcome-open")
+                            .primary()
+                            .label("Open Markdown file")
+                            .icon(Icons::FolderOpen)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                    )
+                    .child(
+                        Button::new("welcome-new")
+                            .secondary()
+                            .label("New file")
+                            .icon(Icons::FilePlus)
+                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                    ),
+            ))
+            .child(settle(
+                2,
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(16.))
+                    .child(key("ctrl-o", "open"))
+                    .child(key("ctrl-n", "new"))
+                    .child(key("ctrl-e", "preview / edit"))
+                    .child(key("ctrl-s", "save")),
+            ))
+            .children(self.render_welcome_drafts(cx).map(|drafts| settle(3, div().child(drafts))))
+            .when(!self.library.is_empty(), |this| {
+                let hover = p.element_hover;
+                this.child(settle(
+                    3,
+                    v_flex()
+                        .w(px(440.))
+                        .max_w_full()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .pb(px(4.))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_faint)
+                                .child("Library"),
+                        )
+                        .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
+                            let name = library_name(&path);
+                            let dir = path.parent().map(short_dir).unwrap_or_default();
+                            let group = SharedString::from(format!("welcome-recent-{i}"));
+                            h_flex()
+                                .id(("recent", i))
+                                .group(group.clone())
+                                .h(px(34.))
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .rounded(px(8.))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover))
+                                .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
+                                .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .w(px(0.))
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_faint)
+                                        .child(dir),
+                                )
+                                // An arrow shows the row opens, under the
+                                // pointer only.
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .opacity(0.)
+                                        .group_hover(group, |style| style.opacity(1.))
+                                        .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_recent(path.clone(), window, cx)
+                                }))
+                        })),
+                ))
+            })
+    }
+
+    fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(window, cx);
+    }
+
+    fn on_new(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Next::New, window, cx);
+    }
+
+    fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(false, window, cx);
+    }
+
+    fn on_save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(true, window, cx);
+    }
+
+    fn on_toggle_mode(&mut self, _: &ToggleMode, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if self.mode == Mode::Edit { Mode::Preview } else { Mode::Edit };
+        self.set_mode(mode, window, cx);
+    }
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(window, cx);
+    }
+
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
+    fn on_close(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+}
+
+impl Workspace {
+    /// A strip under the header for what needs the reader until it is
+    /// dealt with: changes that can't be kept, a file another program
+    /// changed under the edits, a file deleted while open, a read-only file.
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let doc = self.doc.as_ref()?;
+        let p = Palette::of(cx).clone();
+        let name = doc.name();
+        let button = |id: &'static str, label: &'static str| Button::new(id).small().outline().label(label);
+        // The tone follows the toasts' (same icons, same colours): changes
+        // at risk are an error, a file that moved under the edits a warning,
+        // a read-only file a note.
+        let (icon, tone) = if self.keep_error.is_some() {
+            (gpui_kit::component::IconName::CircleX, p.danger)
+        } else if doc.missing || doc.conflict {
+            (gpui_kit::component::IconName::TriangleAlert, p.warning)
+        } else {
+            (gpui_kit::component::IconName::Info, p.accent)
+        };
+        let (message, actions): (String, Vec<AnyElement>) = if let Some(err) = &self.keep_error {
+            (
+                format!("Your unsaved changes can't be kept ({err}). Save them to be safe."),
+                vec![
+                    button("banner-save-as", "Save as…")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx)))
+                        .into_any_element(),
+                ],
+            )
+        } else if doc.missing {
+            (
+                format!("{name} was deleted or moved. Saving writes it again."),
+                vec![
+                    button("banner-save-as", "Save as…")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx)))
+                        .into_any_element(),
+                    button("banner-close", "Close file")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_doc(window, cx)))
+                        .into_any_element(),
+                ],
+            )
+        } else if doc.conflict {
+            let path = doc.path.clone()?;
+            (
+                format!("{name} changed on disk while you were editing it. Saving will ask before replacing it."),
+                vec![
+                    button("banner-save-as", "Save as…")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx)))
+                        .into_any_element(),
+                    button("banner-reload", "Use the file on disk…")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_discard_changes(path.clone(), window, cx)
+                        }))
+                        .into_any_element(),
+                ],
+            )
+        } else if doc.read_only {
+            ("This file isn't UTF-8 text, so markview shows it read-only and never writes to it.".into(), Vec::new())
+        } else {
+            return None;
+        };
+        Some(
+            h_flex()
+                .id("doc-banner")
+                .flex_none()
+                .w_full()
+                .min_h(px(40.))
+                .pl(px(14.))
+                .pr(px(8.))
+                .py(px(6.))
+                .gap(px(10.))
+                .items_center()
+                .bg(tone.opacity(if p.dark { 0.14 } else { 0.08 }))
+                .border_b_1()
+                .border_color(tone.opacity(if p.dark { 0.28 } else { 0.18 }))
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .child(Icon::new(icon).size(px(15.)).text_color(tone))
+                .child(div().flex_1().min_w_0().child(message))
+                .children(actions)
+                .into_any_element(),
+        )
+    }
+}
+
+/// zeron's `session_card_reserve`: the room the body holds free on its right
+/// so the centered reading column clears the docked card — none while the
+/// column already clears it, else just enough to shift it left. `None` once
+/// that would narrow the column below its configured width: the card no
+/// longer fits beside it.
+fn recents_reserve(main: f32, column: f32) -> Option<f32> {
+    let card_left = main - RECENTS_CARD_WIDTH - RECENTS_CARD_INSET;
+    let reserve = (main + column - 2.0 * (card_left - RECENTS_CARD_GAP)).max(0.0);
+    (main - reserve - PREVIEW_GUTTER >= column - 0.5).then_some(reserve)
+}
+
+/// The per-side inset of the window's content from its bounds: zero under
+/// server-side decorations, the client frame's shadow margin under
+/// client-side ones (gpui-kit keeps this private; this mirrors it).
+fn window_paddings(window: &Window) -> gpui_kit::Edges<Pixels> {
+    let shadow = window.client_inset().unwrap_or(px(20.0));
+    match window.window_decorations() {
+        gpui_kit::Decorations::Server => gpui_kit::Edges::all(px(0.0)),
+        gpui_kit::Decorations::Client { tiling } => {
+            let mut edges = gpui_kit::Edges::all(shadow);
+            if tiling.top {
+                edges.top = px(0.0);
+            }
+            if tiling.bottom {
+                edges.bottom = px(0.0);
+            }
+            if tiling.left {
+                edges.left = px(0.0);
+            }
+            if tiling.right {
+                edges.right = px(0.0);
+            }
+            edges
+        }
+    }
+}
+
+/// Where a link in a document leads.
+#[derive(Debug, PartialEq)]
+enum Link {
+    /// http, https or mailto: the browser or mail app.
+    Web,
+    /// A Markdown file: opens in markview.
+    Markdown(PathBuf),
+    /// A folder, a picture or a document: its default app is safe.
+    Open(PathBuf),
+    /// Another local file, possibly a program: never opened directly.
+    Ask(PathBuf),
+    Missing(PathBuf),
+    /// Any other scheme (ssh:, vscode:, javascript:, custom handlers).
+    Ignored,
+    /// A place in this document; the view handles it.
+    None,
+}
+
+/// File types whose default app only shows them.
+const SAFE_EXTENSIONS: [&str; 16] = [
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "pdf", "txt", "csv", "tsv", "json", "log", "mp4", "webm",
+];
+
+fn has_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn link_target(url: &str, base: Option<&Path>) -> Link {
+    use std::os::unix::ffi::OsStringExt as _;
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+        return Link::Web;
+    }
+    if url.starts_with('#') || url.is_empty() {
+        return Link::None;
+    }
+    let local = if lower.starts_with("file://") {
+        let rest = &url["file://".len()..];
+        rest.strip_prefix("localhost").unwrap_or(rest)
+    } else if has_scheme(url) {
+        return Link::Ignored;
+    } else {
+        url
+    };
+    // `notes%20v2.md?plain=1#usage` is the file `notes v2.md`.
+    let target = local.split(['?', '#']).next().unwrap_or(local);
+    let path = PathBuf::from(std::ffi::OsString::from_vec(crate::percent_decode(target.as_bytes())));
+    let full = match base {
+        Some(base) if path.is_relative() => base.join(&path),
+        _ => path,
+    };
+    let Ok(meta) = std::fs::metadata(&full) else { return Link::Missing(full) };
+    if meta.is_dir() {
+        return Link::Open(full);
+    }
+    if is_markdown(&full) {
+        return Link::Markdown(full);
+    }
+    let safe = full
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SAFE_EXTENSIONS.iter().any(|s| e.eq_ignore_ascii_case(s)));
+    if safe { Link::Open(full) } else { Link::Ask(full) }
+}
+
+/// `dir` with the home folder shown as `~`.
+fn short_dir(dir: &Path) -> String {
+    let dir = dir.display().to_string();
+    match dirs::home_dir() {
+        Some(home) if dir.starts_with(&*home.to_string_lossy()) => {
+            format!("~{}", &dir[home.to_string_lossy().len()..])
+        }
+        _ => dir,
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_stats::tick();
+        let p = Palette::of(cx).clone();
+        let body: AnyElement = match (&self.doc, &self.editor) {
+            // markview: a cached view. The workspace redraws on its own for
+            // the library card, the header, the dialog scrim and the sidebar;
+            // when the document has not changed and sits where it sat, GPUI
+            // reuses its last frame instead of laying all of it out again.
+            (Some(_), Some(editor)) => div()
+                .size_full()
+                .child(editor.clone().cached(StyleRefinement::default().size_full()))
+                .into_any_element(),
+            _ => {
+                // The welcome screen settles in, its parts one after another
+                // (icon and title, the buttons, the shortcuts, the lists).
+                let since = *self.welcome_since.get_or_insert_with(std::time::Instant::now);
+                let elapsed = since.elapsed().as_secs_f32();
+                if elapsed < WELCOME_STAGGER * 4. + WELCOME_RISE && !p.reduce_motion {
+                    window.request_animation_frame();
+                    cx.notify();
+                }
+                let reduce = p.reduce_motion;
+                self.render_welcome(move |part| welcome_progress(elapsed, part, reduce), cx).into_any_element()
+            }
+        };
+        if self.doc.is_some() {
+            self.welcome_since = None;
+        }
+        let sidebar_layout = p.layout == Layout::Sidebar;
+        // The sidebar lists recent files itself; the card is the top bar's.
+        let (recents, reserve) = if sidebar_layout {
+            (None, 0.0)
+        } else {
+            self.render_recents(window, cx)
+        };
+        let sidebar = if sidebar_layout {
+            self.render_sidebar(window, cx)
+        } else {
+            None
+        };
+        let body_width = window.viewport_size().width
+            - if sidebar_layout && self.sidebar_open { px(sidebar::SIDEBAR_WIDTH) } else { px(0.) };
+        // markview: while the sidebar springs open or shut, the document is
+        // laid out at the width it ends at, centred in the room it has now
+        // and clipped to it. Following the room frame by frame rewrapped and
+        // re-shaped every line in view on every frame; this way the text
+        // wraps once, when the spring starts, and only slides after that.
+        let body = if sidebar_layout && self.sidebar_animating && self.editor.is_some() {
+            let paddings = window_paddings(window);
+            let settled = (body_width - paddings.left - paddings.right).max(px(0.));
+            div()
+                .size_full()
+                .flex()
+                .justify_center()
+                .overflow_hidden()
+                .child(div().flex_none().h_full().w(settled).child(body))
+                .into_any_element()
+        } else {
+            body
+        };
+        let rail = self.render_outline_rail(body_width, reserve, window, cx);
+        // What covers the body's right edge, which wide tables stay clear
+        // of: the outline rail in the sidebar layout, or the docked recents
+        // card where it reaches past the body's reserve. A card on its way
+        // out no longer counts: its spring takes a second or more to come
+        // to rest after it has faded, and the tables would wait for that.
+        let obstacle = if sidebar_layout {
+            if rail.is_some() { outline::RAIL_RIGHT_EXTENT } else { 0.0 }
+        } else if recents.is_some() && self.recents_fits && self.recents_shown {
+            (RECENTS_CARD_WIDTH + RECENTS_CARD_INSET + RECENTS_CARD_GAP - reserve).max(0.0)
+        } else {
+            0.0
+        };
+        // markview: the document is a cached view, and a view told of a
+        // change while the window draws is not drawn again for it. The new
+        // edge goes over once this frame is done, and draws the next.
+        if let Some(editor) = self.editor.clone()
+            && editor.read(cx).right_obstacle(cx) != obstacle
+        {
+            cx.defer(move |cx| editor.update(cx, |editor, cx| editor.set_right_obstacle(obstacle, cx)));
+        }
+        let header = if sidebar_layout {
+            self.render_sidebar_header(window, cx).into_any_element()
+        } else {
+            self.render_header(window, cx).into_any_element()
+        };
+
+        let reduced = motion::reduced_motion(cx);
+        let entrance = self.body_motion.sample(motion::enter(0), reduced);
+        let body = motion::apply_settle(div().size_full(), entrance).child(body);
+        let scrim = self.scrim_motion.sample(
+            Motion::new(MotionTarget::default().opacity(1.0))
+                .initial(MotionTarget::default().opacity(0.0))
+                .exit(MotionTarget::default().opacity(0.0))
+                .present(window.has_active_dialog(cx))
+                .transition(motion::fade()),
+            reduced,
+        );
+        if entrance.is_animating() || scrim.is_animating() {
+            window.request_animation_frame();
+            cx.notify();
+        }
+
+        h_flex()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_new))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_save_as))
+            .on_action(cx.listener(Self::on_toggle_mode))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .children(self.render_recent_menu())
+            .children(self.render_drafts_menu())
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                // Markdown or plain text only: a picture or a program
+                // dropped here is not a document to open.
+                let text = |p: &&PathBuf| {
+                    is_markdown(p) || p.extension().is_none_or(|e| e.eq_ignore_ascii_case("txt"))
+                };
+                match paths.paths().iter().find(text) {
+                    Some(path) => this.show(Next::File(path.clone()), window, cx),
+                    None if !paths.paths().is_empty() => {
+                        window.push_notification(markview_markdown::toast::info("markview opens Markdown and text files"), cx)
+                    }
+                    None => {}
+                }
+            }))
+            .size_full()
+            .items_start()
+            .bg(p.surface)
+            .text_color(p.text)
+            .font_family(p.font_sans.clone())
+            .children(sidebar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(p.bg)
+                    .child(header)
+                    .children(self.render_banner(cx))
+                    // The body host carries the docked card's reserve as
+                    // right padding — the reading column shifts left by it,
+                    // while the absolutely placed card anchors to the
+                    // padding box and keeps the window's right edge.
+                    .child(
+                        div()
+                            .id("body-host")
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .pr(px(reserve))
+                            .child(body)
+                            .children(rail)
+                            .children(recents),
+                    ),
+            )
+            // markview's own dialog scrim. gpui-kit's backdrop paints across
+            // the whole window surface — which, under client-side
+            // decorations, includes the shadow margin outside the visible
+            // window — so its dialogs run `overlay(false)` and the dimming
+            // comes from here, where it is clipped to the real content.
+            .when(scrim.is_mounted(), |this| {
+                let open = window.has_active_dialog(cx);
+                this.relative().child(
+                    div()
+                        .id("dialog-scrim")
+                        .absolute()
+                        .inset_0()
+                        .opacity(scrim.target().alpha())
+                        .bg(hsla(
+                            0.0,
+                            0.0,
+                            0.0,
+                            if p.dark { 0.55 } else { 0.25 },
+                        ))
+                        // While it fades out, clicks go through.
+                        .when(open, |scrim| {
+                            scrim.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.close_dialog(cx);
+                                window.refresh();
+                            })
+                        }),
+                )
+            })
+    }
+}
+
+/// The recents panel's floating scrollbar, over its tracked scroll handle.
+impl scrollbar::ScrollRailHost for Workspace {
+    fn rail_bar(&mut self) -> &mut ScrollbarState {
+        &mut self.recents_rail
+    }
+
+    fn rail_scroll(&self) -> Option<ScrollHandle> {
+        Some(self.recents_scroll.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: gpui's prelude brings its own `test` attribute.
+    use super::{Link, WriteGate, decode, link_target, with_md_extension};
+    use std::path::PathBuf;
+
+    #[test]
+    fn links_open_only_what_is_safe() {
+        let dir = std::env::temp_dir().join(format!("markview-links-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["my notes.md", "run.sh", "logo.png"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let base = Some(dir.as_path());
+        assert_eq!(link_target("https://example.com", base), Link::Web);
+        assert_eq!(link_target("MAILTO:a@b.c", base), Link::Web);
+        assert_eq!(link_target("#usage", base), Link::None);
+        assert_eq!(link_target("my%20notes.md?plain=1#usage", base), Link::Markdown(dir.join("my notes.md")));
+        assert_eq!(link_target("run.sh", base), Link::Ask(dir.join("run.sh")));
+        assert_eq!(link_target("logo.png", base), Link::Open(dir.join("logo.png")));
+        assert_eq!(link_target("missing.md", base), Link::Missing(dir.join("missing.md")));
+        assert_eq!(link_target("ssh://host", base), Link::Ignored);
+        assert_eq!(link_target("javascript:alert(1)", base), Link::Ignored);
+        let uri = format!("file://{}/my%20notes.md", dir.display());
+        assert_eq!(link_target(&uri, None), Link::Markdown(dir.join("my notes.md")));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_names_get_a_markdown_extension() {
+        assert_eq!(with_md_extension("notes".into()), PathBuf::from("notes.md"));
+        assert_eq!(with_md_extension("notes.v2".into()), PathBuf::from("notes.v2.md"));
+        assert_eq!(with_md_extension("a.MD".into()), PathBuf::from("a.MD"));
+        assert_eq!(with_md_extension("a.txt".into()), PathBuf::from("a.txt"));
+    }
+
+    #[test]
+    fn a_closed_gate_refuses_later_writes() {
+        let gate = WriteGate::default();
+        let mut wrote = 0;
+        gate.run(|| { wrote += 1; Ok(()) }).unwrap();
+        gate.close();
+        gate.run(|| { wrote += 1; Ok(()) }).unwrap();
+        assert_eq!(wrote, 1);
+    }
+
+    #[test]
+    fn non_utf8_files_are_flagged() {
+        assert_eq!(decode(b"plain".to_vec()), ("plain".to_string(), false));
+        assert!(decode(b"caf\xe9".to_vec()).1);
+    }
+}
+
+/// The welcome screen's entrance: each part starts this long after the one
+/// before, and takes this long to settle.
+const WELCOME_STAGGER: f32 = 0.06;
+const WELCOME_RISE: f32 = 0.38;
+
+/// How far part `part` of the welcome screen has settled, `elapsed` seconds
+/// after it came up (eased out, 0 to 1).
+fn welcome_progress(elapsed: f32, part: usize, reduce: bool) -> f32 {
+    if reduce {
+        return 1.;
+    }
+    let t = ((elapsed - part as f32 * WELCOME_STAGGER) / WELCOME_RISE).clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}

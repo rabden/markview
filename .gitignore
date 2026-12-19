@@ -1,0 +1,6 @@
+/target
+dist/
+packaging/linux/appimagetool
+packaging/linux/runtime-x86_64
+*.orig
+*.rej

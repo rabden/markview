@@ -1,0 +1,236 @@
+//! markview: a quick Markdown viewer with a Notion-style editor.
+//!
+//! `markview FILE...` opens each file in its own window, `markview --new`
+//! starts a new file, and `markview` alone shows the welcome screen.
+
+mod appearance;
+mod assets;
+mod drafts;
+mod edits;
+mod frame_stats;
+mod fsio;
+mod hover;
+mod instance;
+#[allow(dead_code)] // vendored from zeron; not every helper is used yet
+mod motion;
+mod select;
+mod settings;
+mod stepper;
+mod theme;
+mod web;
+mod workspace;
+
+use std::path::PathBuf;
+
+// markview's Markdown: the parser, the look and the one document view
+// both modes show.
+use markview_markdown::{edit, scrollbar};
+
+use workspace::Opening;
+
+const USAGE: &str = "Usage: markview [--new] [--settings] [--] [FILE...]
+
+Opens Markdown files in preview mode. Ctrl+E switches to the editor.
+A markview that is already running opens them instead.
+
+Options:
+  -n, --new      start a new Markdown file
+  -s, --settings start on the welcome screen with the Appearance dialog open
+  -h, --help     show this help
+  -V, --version  show the version
+  --             everything after is a file, even if it starts with -";
+
+fn main() {
+    let openings = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Args::Open(openings)) => openings,
+        Ok(Args::Help) => {
+            println!("{USAGE}");
+            return;
+        }
+        Ok(Args::Version) => {
+            println!("markview {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Err(flag) => {
+            eprintln!("markview: unknown option {flag}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    // Relative paths mean the folder markview was started in; a running
+    // markview elsewhere must get them whole.
+    let openings: Vec<Opening> = openings
+        .into_iter()
+        .map(|opening| match opening {
+            Opening::File(path) if path.is_relative() => Opening::File(
+                std::env::current_dir().map(|dir| dir.join(&path)).unwrap_or(path),
+            ),
+            other => other,
+        })
+        .collect();
+
+    // One markview for the whole desktop: a second start hands its files
+    // to the first, so a file is never open in two places at once.
+    let listener = match instance::hand_over(&openings) {
+        instance::HandOver::Done => return,
+        instance::HandOver::Serve(listener) => listener,
+    };
+
+    gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        // Remote images (badges, logos) load like a browser's.
+        cx.set_http_client(web::ImageFetcher::new());
+        theme::load_fonts(cx);
+        workspace::bind_keys(cx);
+        appearance::init(cx);
+        select::init(cx);
+        stepper::init(cx);
+        let settings = settings::Settings::load();
+        let system_dark = matches!(
+            cx.window_appearance(),
+            gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
+        );
+        // The editor first, so applying the appearance can dress it too.
+        markview_markdown::editor::init(cx);
+        // Markdown has nowhere to keep comments, mentions or text colors.
+        markview_markdown::editor::Features {
+            comments: false,
+            mentions: false,
+            text_colors: false,
+            // `<mark>` keeps a highlight but not its colour.
+            highlight_colors: false,
+        }
+        .set(cx);
+        edit::blocks::init(cx);
+        workspace::bind_editor_keys(cx);
+        theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        // Kept edits of files gone for a month go; an unplugged drive's stay
+        // until then.
+        cx.background_executor()
+            .spawn(async { edits::prune(std::time::Duration::from_secs(30 * 24 * 3600)) })
+            .detach();
+        for opening in openings {
+            workspace::open_window(opening, cx);
+        }
+        if let Some(listener) = listener {
+            instance::serve(listener, cx);
+        }
+    });
+}
+
+enum Args {
+    Open(Vec<Opening>),
+    Help,
+    Version,
+}
+
+/// The command line: options, then files. Anything after `--` is a file. An
+/// unknown option is an error rather than a file name.
+fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Args, String> {
+    let mut openings = Vec::new();
+    let mut files_only = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if !files_only {
+            match text.as_ref() {
+                "-h" | "--help" => return Ok(Args::Help),
+                "-V" | "--version" => return Ok(Args::Version),
+                "-n" | "--new" => {
+                    openings.push(Opening::New);
+                    continue;
+                }
+                "-s" | "--settings" => {
+                    openings.push(Opening::Settings);
+                    continue;
+                }
+                "--" => {
+                    files_only = true;
+                    continue;
+                }
+                flag if flag.starts_with('-') && flag != "-" => return Err(flag.to_string()),
+                _ => {}
+            }
+        }
+        // File managers pass file:// URIs for %U.
+        let path = file_uri_path(&arg).unwrap_or_else(|| PathBuf::from(&arg));
+        openings.push(Opening::File(path));
+    }
+    if openings.is_empty() {
+        openings.push(Opening::Welcome);
+    }
+    Ok(Args::Open(openings))
+}
+
+/// The path of a `file://` URI (`file:///a/b`, `file://localhost/a/b`),
+/// percent-decoded byte by byte so names in any encoding come through.
+fn file_uri_path(arg: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let rest = arg.as_bytes().strip_prefix(b"file://")?;
+    let rest = rest.strip_prefix(b"localhost").unwrap_or(rest);
+    if !rest.starts_with(b"/") {
+        // A file on another host: not something markview can open.
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(percent_decode(rest))))
+}
+
+/// `%XX` escapes to their bytes; anything else as it is.
+pub fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(hi << 4 | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn files(args: &[&str]) -> Vec<PathBuf> {
+        match parse_args(args.iter().map(OsString::from)).unwrap() {
+            Args::Open(openings) => openings
+                .into_iter()
+                .filter_map(|o| match o {
+                    Opening::File(path) => Some(path),
+                    _ => None,
+                })
+                .collect(),
+            _ => panic!("not an open"),
+        }
+    }
+
+    #[test]
+    fn file_uris_decode_byte_by_byte() {
+        assert_eq!(files(&["file:///tmp/my%20notes.md"]), [PathBuf::from("/tmp/my notes.md")]);
+        assert_eq!(files(&["file://localhost/tmp/a.md"]), [PathBuf::from("/tmp/a.md")]);
+        // A multi-byte character right after % used to panic.
+        assert_eq!(files(&["file:///tmp/%\u{20ac}.md"]), [PathBuf::from("/tmp/%\u{20ac}.md")]);
+        assert_eq!(files(&["file:///tmp/caf%C3%A9.md"]), [PathBuf::from("/tmp/caf\u{e9}.md")]);
+        assert_eq!(percent_decode(b"100%"), b"100%");
+    }
+
+    #[test]
+    fn options_end_at_double_dash_and_unknown_ones_are_errors() {
+        assert_eq!(files(&["--", "-n", "--settings"]), [PathBuf::from("-n"), PathBuf::from("--settings")]);
+        assert!(matches!(parse_args([OsString::from("--frobnicate")]), Err(flag) if flag == "--frobnicate"));
+        assert_eq!(files(&["a.md", "--", "b.md"]), [PathBuf::from("a.md"), PathBuf::from("b.md")]);
+    }
+}

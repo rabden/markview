@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata, so software centres (GNOME Software, Discover) can
+     list markview. build-packages.sh fills in @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>markview</id>
+  <name>markview</name>
+  <summary>Quick Markdown viewer and Notion-style editor</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Opens Markdown files in a read-only preview and switches to a block
+      editor with Ctrl+E. Renders tables, LaTeX math, Mermaid diagrams and
+      image grids, and saves plain Markdown that reads the same on GitHub.
+    </p>
+  </description>
+  <launchable type="desktop-id">markview.desktop</launchable>
+  <provides>
+    <binary>markview</binary>
+    <mediatype>text/markdown</mediatype>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

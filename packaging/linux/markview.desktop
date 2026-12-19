@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=markview
+GenericName=Markdown Viewer
+Comment=A quick Markdown viewer and Notion-style editor
+Exec=markview %F
+Icon=markview
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+StartupWMClass=markview
+Keywords=markdown;md;preview;editor;
+Actions=new;
+
+[Desktop Action new]
+Name=New Markdown file
+Exec=markview --new

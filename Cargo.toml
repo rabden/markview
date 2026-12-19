@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/markview", "crates/markview-markdown", "crates/zatex"]
+exclude = ["vendor"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+# GPUI is slow unoptimized; keep our own crate quick to rebuild.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Full debug info for GPUI and friends runs the target folder past 20 GB.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[patch.crates-io]
+# GPUI Kit's base layer, patched so a read-only input shows no caret. See
+# vendor/gpui-base/MARKVIEW.md.
+gpui-base = { path = "vendor/gpui-base" }
+# GPUI Kit's components, patched so a toast can draw its own card. See
+# vendor/gpui-component/MARKVIEW.md.
+gpui-component = { path = "vendor/gpui-component" }
