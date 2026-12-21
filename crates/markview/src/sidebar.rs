@@ -7,7 +7,7 @@
 //! A child module of `workspace`, so it reaches the workspace's own state.
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -23,6 +23,156 @@ pub(super) const SIDEBAR_WIDTH: f32 = 260.0;
 /// Below this content width (excluding client-side shadow paddings), the
 /// sidebar floats over the document as a drawer so the main pane stays usable.
 const SIDEBAR_DOCK_MIN_WIDTH: f32 = 880.0;
+
+/// 32×32 circular M3 Expressive icon button for sidebar topbar chrome.
+fn topbar_icon_button(
+    id: &'static str,
+    icon: Icons,
+    tooltip_text: &'static str,
+    action: Option<Box<dyn Action>>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    p: &Palette,
+) -> impl IntoElement {
+    let hover = p.element_hover;
+    let active = p.element_active;
+    let fg = p.text_muted;
+    let fg_hover = p.text;
+    let action = std::rc::Rc::new(action);
+    h_flex()
+        .id(id)
+        .flex_none()
+        .w(px(32.))
+        .h(px(32.))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .text_color(fg)
+        .hover(move |style| style.bg(hover).text_color(fg_hover))
+        .active(move |style| style.bg(active).text_color(fg_hover))
+        .tooltip(move |window, cx| {
+            let mut tip = Tooltip::new(tooltip_text);
+            if let Some(act) = action.as_deref() {
+                tip = tip.action(act, None);
+            }
+            tip.build(window, cx)
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(Icon::new(icon).size(px(16.5)))
+}
+
+#[derive(Clone, Copy)]
+enum WindowControlKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+impl WindowControlKind {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Minimize => "window-minimize",
+            Self::Maximize => "window-maximize",
+            Self::Restore => "window-restore",
+            Self::Close => "window-close",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Minimize => IconName::WindowMinimize,
+            Self::Maximize => IconName::WindowMaximize,
+            Self::Restore => IconName::WindowRestore,
+            Self::Close => IconName::WindowClose,
+        }
+    }
+
+    fn area(self) -> WindowControlArea {
+        match self {
+            Self::Minimize => WindowControlArea::Min,
+            Self::Maximize | Self::Restore => WindowControlArea::Max,
+            Self::Close => WindowControlArea::Close,
+        }
+    }
+}
+
+/// 32×32 circular M3 Expressive window control button for Linux CSD & Windows.
+fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoElement {
+    let is_windows = cfg!(target_os = "windows");
+    let is_linux = cfg!(target_os = "linux");
+    let is_close = matches!(kind, WindowControlKind::Close);
+    let fg = p.text_muted;
+    let hover_bg = if is_close { p.danger.opacity(0.16) } else { p.element_hover };
+    let hover_fg = if is_close { p.danger } else { p.text };
+    let active_bg = if is_close { p.danger.opacity(0.24) } else { p.element_active };
+
+    h_flex()
+        .id(kind.id())
+        .flex_none()
+        .w(px(32.))
+        .h(px(32.))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .text_color(fg)
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+        .active(move |style| style.bg(active_bg).text_color(hover_fg))
+        .when(is_windows, |el| el.window_control_area(kind.area()))
+        .when(is_linux, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match kind {
+                    WindowControlKind::Minimize => window.minimize_window(),
+                    WindowControlKind::Maximize | WindowControlKind::Restore => window.zoom_window(),
+                    WindowControlKind::Close => window.remove_window(),
+                }
+            })
+        })
+        .child(Icon::new(kind.icon()).size(px(15.5)))
+}
+
+/// Platform-appropriate window controls inside the 44px sheet header.
+/// Preserves native traffic lights on macOS and avoids duplicating server-side
+/// decorations on Linux.
+fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
+    if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return None;
+    }
+
+    let supported = window.window_controls();
+    Some(
+        h_flex()
+            .id("sidebar-window-controls")
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .when(supported.minimize, |el| {
+                el.child(window_control_button(WindowControlKind::Minimize, p))
+            })
+            .when(supported.maximize, |el| {
+                let kind = if window.is_maximized() {
+                    WindowControlKind::Restore
+                } else {
+                    WindowControlKind::Maximize
+                };
+                el.child(window_control_button(kind, p))
+            })
+            .child(window_control_button(WindowControlKind::Close, p))
+            .into_any_element(),
+    )
+}
 
 /// Per-frame snapshot of the sidebar animation, sampled once before layout so
 /// the sidebar, header, main pane, and outline rail stay strictly in sync.
@@ -162,13 +312,12 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
-            .child(Self::icon_button(
+            .child(topbar_icon_button(
                 "sidebar-hide",
                 Icons::PanelLeftClose,
                 "Hide sidebar",
                 Some(Box::new(ToggleSidebar)),
                 cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-                false,
                 &p,
             ));
 
@@ -441,33 +590,77 @@ impl Workspace {
         let header_border = p.border.opacity(0.55 * elev_t);
         let name_hover = p.element_hover;
 
-        TitleBar::new()
+        let window_controls = render_window_controls(window, &p);
+        let pad_right = if window_controls.is_some() { 6.0 } else { 14.0 };
+        let is_web = cfg!(target_family = "wasm");
+        let is_linux = cfg!(target_os = "linux");
+        let is_macos = cfg!(target_os = "macos");
+        let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+
+        h_flex()
+            .id("sidebar-header")
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(px(HEADER_HEIGHT))
             .pl(px(pad_left))
+            .pr(px(pad_right))
+            .gap(px(10.))
+            .items_center()
+            .justify_between()
             .rounded_t(px(RADIUS_SHEET))
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)
+            .when(!is_web, |el| el.window_control_area(WindowControlArea::Drag))
+            .when(is_linux && is_client_decorated, |el| {
+                el.on_mouse_down(MouseButton::Right, |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
+            })
+            .on_mouse_down_out(cx.listener(|this, _, _, _| this.sidebar_drag = false))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        this.sidebar_drag = false;
+                        if is_linux {
+                            window.zoom_window();
+                        } else if is_macos {
+                            window.titlebar_double_click();
+                        }
+                    } else {
+                        this.sidebar_drag = event.click_count == 1;
+                    }
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.sidebar_drag = false))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+                if this.sidebar_drag && event.pressed_button == Some(MouseButton::Left) {
+                    this.sidebar_drag = false;
+                    window.start_window_move();
+                }
+            }))
             .child(
                 h_flex()
-                    .w_full()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .h_full()
-                    .pr(px(14.))
                     .gap(px(10.))
+                    .items_center()
                     .when(show_toggle_t > 0.01, |this| {
                         this.child(
                             div()
                                 .flex_none()
                                 .opacity(show_toggle_t)
-                                .child(Self::icon_button(
+                                .child(topbar_icon_button(
                                     "sidebar-show",
                                     Icons::PanelLeftOpen,
                                     "Show sidebar",
                                     Some(Box::new(ToggleSidebar)),
                                     cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-                                    false,
                                     &p,
                                 )),
                         )
@@ -628,18 +821,18 @@ impl Workspace {
                                     div()
                                         .flex_none()
                                         .opacity(show_toggle_t)
-                                        .child(Self::icon_button(
+                                        .child(topbar_icon_button(
                                             "sidebar-header-settings",
                                             Icons::Settings,
                                             "Settings",
                                             Some(Box::new(OpenSettings)),
                                             cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                                            false,
                                             &p,
                                         )),
                                 )
                             }),
                     ),
             )
+            .children(window_controls)
     }
 }

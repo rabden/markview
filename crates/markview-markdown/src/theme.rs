@@ -527,8 +527,8 @@ pub fn apply(a: &Appearance, cx: &mut App) {
         theme.mono_font_family = p.font_mono.clone();
         theme.font_size = px(a.ui_font_size);
         theme.mono_font_size = px(a.code_font_size);
-        theme.radius = px(RADIUS_CONTROL);
-        theme.radius_lg = px(RADIUS_CARD);
+        theme.radius = px(14.0);
+        theme.radius_lg = px(20.0);
         theme.shadow = false;
         crate::toast::configure(theme);
         let c = &mut theme.colors;
@@ -538,11 +538,20 @@ pub fn apply(a: &Appearance, cx: &mut App) {
         c.muted_foreground = p.text_muted;
         c.border = p.border;
         c.input = p.border_strong;
-        c.ring = p.accent_luminous;
+        // PopupMenu paints its gliding hover/active plate with `theme.ring`
+        // and mixes hovered text toward white (`mix(popover_foreground, white, lit)`).
+        // Replace `accent_luminous` (harsh sky-blue `#7cb3ff` on Zeron dark) with
+        // a calm M3 Expressive tonal fill that keeps white menu text legible in
+        // both appearances (`secondary_container` alone is L=0.92 in light mode).
+        c.ring = if p.dark {
+            mix(p.secondary_container, p.accent, 0.28)
+        } else {
+            p.accent
+        };
         c.caret = p.caret;
         c.selection = p.selection;
-        c.accent = p.element_hover;
-        c.accent_foreground = p.text;
+        c.accent = p.secondary_container;
+        c.accent_foreground = p.on_secondary_container;
         c.primary = p.solid;
         c.primary_hover = p.solid.opacity(0.9);
         c.primary_active = p.solid.opacity(0.8);
@@ -558,9 +567,9 @@ pub fn apply(a: &Appearance, cx: &mut App) {
         c.popover = p.surface_overlay;
         c.popover_foreground = p.text;
         c.list = p.surface_overlay;
-        c.list_hover = p.element_hover;
-        c.list_active = p.element_active;
-        c.list_active_border = p.border_strong;
+        c.list_hover = p.secondary_container;
+        c.list_active = p.primary_container;
+        c.list_active_border = p.floating_border();
         c.sidebar = p.surface;
         c.sidebar_foreground = p.text;
         c.sidebar_border = p.border;

@@ -1309,8 +1309,9 @@ impl PopupMenu {
         // white as the plate arrives and back as it leaves, so a label is
         // never white on the bare surface while the plate glides.
         let lit = self.lit(ix);
-        let ink = mix(cx.theme().popover_foreground, gpui::white(), lit);
-        let hint = mix(cx.theme().muted_foreground, gpui::white().opacity(0.82), lit);
+        let active_ink = cx.theme().accent_foreground;
+        let ink = mix(cx.theme().popover_foreground, active_ink, lit);
+        let hint = mix(cx.theme().muted_foreground, active_ink.opacity(0.82), lit);
         const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Pixels = px(8.);
 
@@ -1633,14 +1634,14 @@ impl Render for PopupMenu {
                     .right_0()
                     .top(px(plate_y))
                     .h(px(plate_h))
-                    .rounded(px(MENU_RADIUS - MENU_PAD + 1.))
-                    .bg(cx.theme().ring.opacity(plate_alpha.clamp(0., 1.))),
+                    .rounded(px(MENU_RADIUS - MENU_PAD))
+                    .bg(cx.theme().accent.opacity(plate_alpha.clamp(0., 1.))),
             );
 
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: px(MENU_RADIUS - MENU_PAD + 1.),
+            radius: px(MENU_RADIUS - MENU_PAD),
         };
 
         v_flex()
@@ -1807,8 +1808,8 @@ mod tests {
 }
 
 /// markview: the menu's corner radius and inner padding.
-const MENU_RADIUS: f32 = 10.;
-const MENU_PAD: f32 = 5.;
+const MENU_RADIUS: f32 = 16.;
+const MENU_PAD: f32 = 6.;
 
 /// markview: a small damped spring, stepped by wall-clock time each frame.
 struct MenuSpring {

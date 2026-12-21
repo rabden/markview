@@ -24,8 +24,8 @@ const RAIL_ROOM: f32 = 64.0;
 /// The rail's distance from the body's edge.
 const RAIL_INSET: f32 = 20.0;
 /// How far into the body, from its right edge, the rail reaches when it
-/// sits there (its inset, padding and 24px track+ticks canvas).
-pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 24.0;
+/// sits there (its inset, padding and longest dash).
+pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 16.0;
 /// Width of the list that opens on hover.
 const PANEL_WIDTH: f32 = 240.0;
 /// One heading's row in that list, and the list's inner padding.
@@ -180,13 +180,13 @@ impl Workspace {
         } else {
             // The dashes close up to fit a long outline into the same height
             // as the list; past that, the rail shows the run of dashes
-            // around the current section. One canvas paints the track,
-            // accent progress fill, and depth-stepped ticks.
+            // around the current section. One canvas paints them all: as
+            // elements, the run (up to ~100) was laid out and painted again
+            // with every frame the window drew.
             let room = f32::from(window.viewport_size().height) * 0.7 - 16.;
             let count = self.outline.len() as f32;
-            let gap = ((room - count * 2.5) / count.max(1.)).clamp(4., 10.);
-            let step = 2.5 + gap;
-            let fits = (room / step).floor().max(1.) as usize;
+            let gap = ((room - count * 2.) / count.max(1.)).clamp(3., 9.);
+            let fits = (room / (2. + gap)).floor().max(1.) as usize;
             let shown = if self.outline.len() > fits {
                 let centre = active.unwrap_or(0);
                 let start = centre.saturating_sub(fits / 2).min(self.outline.len() - fits);
@@ -195,96 +195,34 @@ impl Workspace {
                 0..self.outline.len()
             };
             let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
-            let active_in_shown = active.and_then(|ix| {
-                if shown.contains(&ix) {
-                    Some(ix - shown.start)
-                } else if ix >= shown.end && !shown.is_empty() {
-                    Some(shown.len() - 1)
-                } else {
-                    None
-                }
-            });
-            let dashes: Vec<(f32, f32, Hsla, f32)> = self.outline[shown.clone()]
+            let dashes: Vec<(f32, Hsla)> = self.outline[shown.clone()]
                 .iter()
                 .enumerate()
                 .map(|(i, entry)| {
-                    let is_active = Some(shown.start + i) == active;
-                    let rel_depth = entry.level.saturating_sub(min_level);
-                    let (width, thickness, alpha) = if is_active {
-                        (20., 3.5, 1.0)
-                    } else {
-                        match rel_depth {
-                            0 => (20., 2.5, 0.65),
-                            1 => (14., 2.0, 0.48),
-                            _ => (9., 2.0, 0.36),
-                        }
+                    let width = match entry.level.saturating_sub(min_level) {
+                        0 => 16.,
+                        1 => 12.,
+                        _ => 8.,
                     };
-                    let color = if is_active { p.accent } else { p.text_muted.opacity(alpha) };
-                    let radius = thickness * 0.5;
-                    (width, thickness, color, radius)
+                    let color = if Some(shown.start + i) == active { p.text } else { p.text_faint.opacity(0.45) };
+                    (width, color)
                 })
                 .collect();
-            let height = 16. + dashes.len() as f32 * 2.5 + dashes.len().saturating_sub(1) as f32 * gap;
-            let track_color = p.border.opacity(0.70);
-            let fill_color = p.accent;
-            let tick_count = dashes.len();
+            let height = 16. + dashes.len() as f32 * 2. + dashes.len().saturating_sub(1) as f32 * gap;
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    if tick_count == 0 {
-                        return;
-                    }
-                    let rail_w = 2.0_f32;
-                    let rail_gap = 2.0_f32;
-                    let rail_x = if on_right {
-                        bounds.right() - px(rail_w)
-                    } else {
-                        bounds.left()
-                    };
-                    let first_cy = 8. + 1.25;
-                    let last_cy = 8. + (tick_count - 1) as f32 * step + 1.25;
-                    let track_h = (last_cy - first_cy).max(0.);
-                    if track_h > 0. {
+                    for (i, (width, color)) in dashes.iter().enumerate() {
+                        let x = if on_right { bounds.right() - px(*width) } else { bounds.left() };
+                        let y = bounds.top() + px(8. + i as f32 * (2. + gap));
                         window.paint_quad(
-                            fill(
-                                Bounds::new(point(rail_x, bounds.top() + px(first_cy)), size(px(rail_w), px(track_h))),
-                                track_color,
-                            )
-                            .corner_radii(px(1.0)),
-                        );
-                        if let Some(act_i) = active_in_shown {
-                            let act_cy = 8. + act_i as f32 * step + 1.25;
-                            let fill_h = (act_cy - first_cy).max(0.);
-                            if fill_h > 0. {
-                                window.paint_quad(
-                                    fill(
-                                        Bounds::new(
-                                            point(rail_x, bounds.top() + px(first_cy)),
-                                            size(px(rail_w), px(fill_h)),
-                                        ),
-                                        fill_color,
-                                    )
-                                    .corner_radii(px(1.0)),
-                                );
-                            }
-                        }
-                    }
-                    for (i, (width, thickness, color, radius)) in dashes.iter().enumerate() {
-                        let x = if on_right {
-                            bounds.right() - px(rail_w + rail_gap + *width)
-                        } else {
-                            bounds.left() + px(rail_w + rail_gap)
-                        };
-                        let cy = 8. + i as f32 * step + 1.25;
-                        let y = bounds.top() + px(cy - thickness * 0.5);
-                        window.paint_quad(
-                            fill(Bounds::new(point(x, y), size(px(*width), px(*thickness))), *color)
-                                .corner_radii(px(*radius)),
+                            fill(Bounds::new(point(x, y), size(px(*width), px(2.))), *color)
+                                .corner_radii(px(1.)),
                         );
                     }
                 },
             )
-            .w(px(24.))
+            .w(px(16.))
             .h(px(height))
             .opacity(1.0 - reveal_alpha)
             .into_any_element()
@@ -332,6 +270,7 @@ impl Workspace {
         let active = self.active_outline_entry(cx);
         let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
         let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
+        let hover = p.element_hover;
         let rows: Vec<_> = self
             .outline
             .iter()
@@ -339,12 +278,12 @@ impl Workspace {
             .map(|(nth, entry)| {
                 let current = Some(nth) == active;
                 let d = depth(entry);
-                let (font_size, weight, base_color) = if d < 0.5 {
-                    (13.0, FontWeight::SEMIBOLD, p.text)
+                let (font_size, weight) = if d < 0.5 {
+                    (13.0, FontWeight::SEMIBOLD)
                 } else if d < 1.5 {
-                    (12.5, FontWeight::MEDIUM, p.text_muted)
+                    (12.5, FontWeight::MEDIUM)
                 } else {
-                    (12.0, FontWeight::NORMAL, p.text_faint)
+                    (12.0, FontWeight::NORMAL)
                 };
                 div()
                     .id(("outline-entry", nth))
@@ -359,8 +298,9 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(font_size))
                     .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
-                    .text_color(if current { p.on_secondary_container } else { base_color })
+                    .text_color(if current { p.on_secondary_container } else { p.text })
                     .when(current, |this| this.bg(p.secondary_container))
+                    .when(!current, |this| this.hover(move |s| s.bg(hover)))
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))
             })

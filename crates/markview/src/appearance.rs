@@ -958,15 +958,16 @@ impl SettingsDialog {
                 .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(if chosen { p.on_secondary_container } else { p.text_muted })
                 .when(!chosen, |el| {
-                    let base = if p.dark { p.ink(0.07) } else { p.surface_raised };
-                    let hover_bg = composite_over(base, p.element_hover);
-                    let active_bg = composite_over(base, p.element_active);
+                    let hover_bg = if p.dark { p.ink(0.14) } else { p.ink(0.08) };
+                    let active_bg = if p.dark { p.ink(0.20) } else { p.ink(0.13) };
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(move |style| style.bg(active_bg).rounded(px(RADIUS_CONTROL)))
+                        .active(move |style| style.bg(active_bg).text_color(p.text).rounded(px(RADIUS_CONTROL)))
                 })
                 .when(chosen, |el| {
+                    let hover_bg = p.secondary_container.opacity(0.9);
                     el.cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
                         .active(|style| style.opacity(0.86).rounded(px(RADIUS_CONTROL)))
                 })
                 .when(seg_focused && self.keyboard_nav, |el| {
@@ -1592,7 +1593,8 @@ impl SettingsDialog {
                     .child(
                         Input::new(&self.shortcut_input)
                             .id("shortcut-filter")
-                            .appearance(false),
+                            .appearance(false)
+                            .text_size(px(14.0)),
                     ),
             )
             .when(has_query, |el| {
@@ -1865,6 +1867,8 @@ impl SettingsDialog {
     }
 }
 
+const SETTINGS_RAIL_INSET: f32 = 20.0;
+
 impl scrollbar::ScrollRailHost for SettingsDialog {
     fn rail_bar(&mut self) -> &mut ScrollbarState {
         &mut self.rail
@@ -1872,6 +1876,38 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
 
     fn rail_scroll(&self) -> Option<ScrollHandle> {
         Some(self.scroll.clone())
+    }
+
+    fn rail_metrics(&mut self) -> Option<scrollbar::Metrics> {
+        let scroll = self.rail_scroll()?;
+        self.rail_bar().note_scroll(&scroll);
+        let bounds = scroll.bounds();
+        let viewport = (f32::from(bounds.size.height) - SETTINGS_RAIL_INSET * 2.0).max(0.0);
+        let max_scroll = f32::from(scroll.max_offset().y).max(0.0);
+        let current_scroll = (-f32::from(scroll.offset().y)).clamp(0.0, max_scroll);
+        scrollbar::Metrics::from_viewport(viewport, max_scroll, current_scroll)
+    }
+
+    fn rail_press(&mut self, pointer_y: Pixels) -> bool {
+        let Some(metrics) = self.rail_metrics() else {
+            return false;
+        };
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_INSET);
+        self.rail_bar().begin_press(&metrics, track_top, pointer_y);
+        self.rail_drag_to(pointer_y)
+    }
+
+    fn rail_drag_to(&mut self, pointer_y: Pixels) -> bool {
+        let Some(metrics) = self.rail_metrics() else {
+            return false;
+        };
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_INSET);
+        let Some(fraction) = self.rail_bar().drag_target(&metrics, track_top, pointer_y) else {
+            return false;
+        };
+        let offset = self.scroll.offset();
+        self.scroll.set_offset(point(offset.x, px(-fraction * metrics.max_scroll)));
+        true
     }
 }
 
@@ -1945,19 +1981,27 @@ impl Render for SettingsDialog {
         let height = dialog_size(window).1;
 
         let close_button = div()
+            .id("settings-close")
+            .role(Role::Button)
+            .aria_label("Close settings")
             .absolute()
-            .top(px(16.0))
-            .right(px(18.0))
-            .child(
-                Button::new("settings-close")
-                    .icon(Icon::new(Icons::X))
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .accessibility_label("Close settings")
-                    .tooltip("Close (Esc)")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            );
+            .top(px(14.0))
+            .right(px(16.0))
+            .w(px(36.0))
+            .h(px(36.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(p.text_muted)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
+            .active(move |style| style.bg(p.element_active).text_color(p.text))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
+            })
+            .child(Icon::new(Icons::X).size(px(17.0)))
+            .on_click(|_, window, cx| window.close_dialog(cx));
 
         // Clicks inside the dialog hide focus rings; a press of Tab, an
         // arrow key and the like brings them back (see `_keystrokes`). A click that leaves focus
@@ -2023,31 +2067,13 @@ impl Render for SettingsDialog {
                     .min_w_0()
                     .h_full()
                     .rounded_r(px(RADIUS_DIALOG))
+                    .overflow_hidden()
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if this.rail.set_list_hovered(*hovered) {
                             cx.notify();
                         }
                     }))
                     .child(motion::apply_settle(div().size_full(), frame).child(content))
-                    .when(
-                        self.scroll.max_offset().y > px(0.0)
-                            && -self.scroll.offset().y < self.scroll.max_offset().y - px(2.0),
-                        |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .h(px(32.0))
-                                    .bg(gpui_kit::linear_gradient(
-                                        180.0,
-                                        gpui_kit::linear_color_stop(p.bg.opacity(0.0), 0.0),
-                                        gpui_kit::linear_color_stop(p.bg, 1.0),
-                                    )),
-                            )
-                        },
-                    )
                     .when(content_focused, |el| {
                         el.child(
                             div()
@@ -2059,7 +2085,15 @@ impl Render for SettingsDialog {
                         )
                     })
                     .child(close_button)
-                    .children(scrollbar::rail(self, "settings-scrollbar", &p, cx)),
+                    .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
+                        div()
+                            .absolute()
+                            .top(px(SETTINGS_RAIL_INSET))
+                            .bottom(px(SETTINGS_RAIL_INSET))
+                            .right(px(6.0))
+                            .w(px(scrollbar::HIT_WIDTH))
+                            .child(rail)
+                    })),
             )
     }
 }
@@ -2122,20 +2156,6 @@ fn focus_ring_rounded<E: Styled + ParentElement>(element: E, p: &Palette, radius
             .border_2()
             .border_color(p.accent),
     )
-}
-
-/// Alpha-composite a translucent wash over an opaque base fill.
-fn composite_over(base: Hsla, top: Hsla) -> Hsla {
-    let b = Rgba::from(base);
-    let t = Rgba::from(top);
-    let a = t.a;
-    Rgba {
-        r: b.r * (1.0 - a) + t.r * a,
-        g: b.g * (1.0 - a) + t.g * a,
-        b: b.b * (1.0 - a) + t.b * a,
-        a: 1.0,
-    }
-    .into()
 }
 
 /// A setting: title and help on the left, the control on the right.

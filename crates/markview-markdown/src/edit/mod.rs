@@ -226,23 +226,6 @@ impl Render for MarkdownEditor {
         self.scroll = self.editor.read(cx).page_scroll_handle();
         let theme = crate::theme::Palette::of(cx).clone();
         let rail = scrollbar::rail(self, "editor-scrollbar", &theme, cx);
-        let max_scroll = f32::from(self.scroll.max_offset().y);
-        let progress_bar = (!self.editable && max_scroll > 0.0).then(|| {
-            let ratio = (self.scroll_offset_y() / max_scroll).clamp(0.0, 1.0);
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(2.0))
-                .bg(theme.accent.opacity(0.10))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(ratio))
-                        .bg(theme.accent_luminous),
-                )
-        });
         div()
             .id("markdown-editor")
             .size_full()
@@ -253,7 +236,6 @@ impl Render for MarkdownEditor {
                 }
             }))
             .child(self.editor.clone())
-            .children(progress_bar)
             .children(rail)
     }
 }

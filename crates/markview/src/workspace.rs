@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -2087,9 +2088,8 @@ impl Workspace {
         self.doc.as_ref()?.path.as_ref()?.parent().map(Path::to_path_buf)
     }
 
-    /// A small square icon button in zeron's chrome style, on gpui-kit's
-    /// `Button`: ghost variant, icon-only, tooltip with optional keybinding,
-    /// and the toggled treatment for controls whose panel is open.
+    /// A 32x32 circular M3 Expressive icon button with 16.5px icon, tooltip
+    /// with optional keybinding, and toggled tonal container styling.
     fn icon_button(
         id: &'static str,
         icon: Icons,
@@ -2099,25 +2099,44 @@ impl Workspace {
         toggled: bool,
         p: &Palette,
     ) -> impl IntoElement {
-        let button = Button::new(id)
-            .ghost()
-            .icon(icon)
-            .toggled(toggled)
-            .selected(toggled)
-            .rounded(px(RADIUS_PILL))
-            .when(toggled, |b| b.text_color(p.on_secondary_container));
-        let button = match &action {
-            Some(action) => button.tooltip_with_action(tooltip, action.as_ref(), None),
-            None => button.tooltip(tooltip),
+        let fg = if toggled {
+            p.on_secondary_container
+        } else {
+            p.text_muted
         };
+        let hover_bg = p.element_hover;
+        let hover_fg = p.text;
+        let active_bg = p.ink(if p.dark { 0.12 } else { 0.08 });
         // A press on the button stays with it: the title bar under it would
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
         div()
-            .rounded(px(RADIUS_PILL))
+            .id(id)
+            .flex()
+            .flex_none()
+            .w(px(32.))
+            .h(px(32.))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .text_color(fg)
             .when(toggled, |el| el.bg(p.secondary_container))
+            .when(!toggled, |el| {
+                el.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+                    .active(move |style| style.bg(active_bg).text_color(hover_fg))
+            })
+            .child(Icon::new(icon).size(px(16.5)))
+            .tooltip(move |window, cx| {
+                let tip = Tooltip::new(tooltip);
+                let tip = match &action {
+                    Some(a) => tip.action(a.as_ref(), None),
+                    None => tip,
+                };
+                tip.build(window, cx)
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button.on_click(on_click))
+            .on_click(on_click)
     }
 
     /// Whether a header this wide has room for the tabs' names.
@@ -2262,7 +2281,116 @@ impl Workspace {
         self.show(Next::File(path), window, cx);
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Platform-styled 32x32 circular M3 Expressive window controls (Minimize,
+    /// Maximize/Restore, Close) for Linux and Windows. macOS keeps its native
+    /// traffic lights on the left.
+    fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
+        if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return None;
+        }
+
+        let is_linux = cfg!(target_os = "linux");
+        let is_windows = cfg!(target_os = "windows");
+        let supported = window.window_controls();
+        let hover_bg = p.element_hover;
+        let hover_fg = p.text;
+        let active_bg = p.ink(if p.dark { 0.12 } else { 0.08 });
+        let close_hover_bg = p.danger.opacity(0.16);
+        let close_active_bg = p.danger.opacity(0.24);
+        let close_fg = p.danger;
+        let rest_fg = p.text_muted;
+
+        let make_btn = move |id: &'static str,
+                             icon: gpui_kit::component::IconName,
+                             icon_size: f32,
+                             area: WindowControlArea,
+                             is_close: bool| {
+            let h_bg = if is_close { close_hover_bg } else { hover_bg };
+            let a_bg = if is_close { close_active_bg } else { active_bg };
+            let h_fg = if is_close { close_fg } else { hover_fg };
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .w(px(32.))
+                .h(px(32.))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_color(rest_fg)
+                .hover(move |style| style.bg(h_bg).text_color(h_fg))
+                .active(move |style| style.bg(a_bg).text_color(h_fg))
+                .when(is_windows, |el| el.window_control_area(area))
+                .when(is_linux, |el| {
+                    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            WindowControlArea::Drag => {}
+                        }
+                    })
+                })
+                .child(Icon::new(icon).size(px(icon_size)))
+        };
+
+        let max_icon = if window.is_maximized() {
+            gpui_kit::component::IconName::WindowRestore
+        } else {
+            gpui_kit::component::IconName::WindowMaximize
+        };
+
+        Some(
+            h_flex()
+                .id("window-controls")
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .ml(px(6.))
+                .when(supported.minimize, |el| {
+                    el.child(make_btn(
+                        "window-minimize",
+                        gpui_kit::component::IconName::WindowMinimize,
+                        15.0,
+                        WindowControlArea::Min,
+                        false,
+                    ))
+                })
+                .when(supported.maximize, |el| {
+                    el.child(make_btn(
+                        "window-maximize",
+                        max_icon,
+                        15.0,
+                        WindowControlArea::Max,
+                        false,
+                    ))
+                })
+                .child(make_btn(
+                    "window-close",
+                    gpui_kit::component::IconName::WindowClose,
+                    16.0,
+                    WindowControlArea::Close,
+                    true,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        struct HeaderDragState {
+            should_move: bool,
+        }
+
         let p = Palette::of(cx).clone();
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
         let roomy = Self::roomy(window.viewport_size().width);
@@ -2275,22 +2403,72 @@ impl Workspace {
         let header_bg = crate::select::mix(p.bg, p.surface_raised, 0.35 * elev_t);
         let header_border = p.border.opacity(0.55 * elev_t);
         let name_hover = p.element_hover;
-        TitleBar::new()
+        let is_macos = cfg!(target_os = "macos");
+        let is_linux = cfg!(target_os = "linux");
+        let is_web = cfg!(target_family = "wasm");
+        let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+        let window_controls = Self::render_window_controls(window, &p);
+        let left_pad = if is_macos { px(80.) } else { px(14.) };
+        let drag_state = window.use_state(cx, |_, _| HeaderDragState { should_move: false });
+
+        h_flex()
+            .id("title-bar")
+            .flex_none()
+            .w_full()
             .h(px(HEADER_HEIGHT))
-            .pl(px(14.))
+            .pl(left_pad)
+            .pr(px(if window_controls.is_some() { 10. } else { 14. }))
             .rounded_t(px(RADIUS_SHEET))
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)
+            .items_center()
+            .justify_between()
+            .when(is_linux, |this| {
+                this.on_double_click(|_, window, _| window.zoom_window())
+            })
+            .when(is_macos, |this| {
+                this.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
+            .on_mouse_down_out(window.listener_for(&drag_state, |state, _, _, _| {
+                state.should_move = false;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(&drag_state, |state, _, _, _| {
+                    state.should_move = true;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&drag_state, |state, _, _, _| {
+                    state.should_move = false;
+                }),
+            )
+            .on_mouse_move(window.listener_for(&drag_state, |state, _, window, _| {
+                if state.should_move {
+                    state.should_move = false;
+                    window.start_window_move();
+                }
+            }))
             .child(
                 h_flex()
-                    .w_full()
+                    .id("header-drag-area")
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .h_full()
-                    .pr(px(14.))
                     .gap(px(8.))
                     .justify_between()
+                    .when(!is_web, |this| {
+                        this.window_control_area(WindowControlArea::Drag)
+                            .when(window.is_fullscreen(), |this| this.pl_3())
+                            .when(is_linux && is_client_decorated, |this| {
+                                this.on_mouse_down(MouseButton::Right, |ev, window, _| {
+                                    window.show_window_menu(ev.position);
+                                })
+                            })
+                    })
                     // Left: open, new and save.
                     .child(
                         h_flex()
@@ -2522,6 +2700,7 @@ impl Workspace {
                             )),
                     ),
             )
+            .children(window_controls)
     }
 
     /// The recents panel on the right, opened and closed through one
@@ -3569,48 +3748,32 @@ impl Workspace {
                         .child(
                             h_flex()
                                 .flex_none()
-                                .h(px(52.))
+                                .h(px(56.))
                                 .px(px(16.))
                                 .gap(px(10.))
                                 .items_center()
                                 .border_b_1()
                                 .border_color(p.ink(if p.dark { 0.06 } else { 0.08 }))
-                                .child(Icon::new(Icons::Search).flex_none().size(px(16.)).text_color(p.text_muted))
-                                .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false)))
+                                .child(Icon::new(Icons::Search).flex_none().size(px(17.)).text_color(p.text_muted))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&input).appearance(false).text_size(px(15.))),
+                                )
                                 .child(kbd_chip("Esc", &p)),
                         )
                         .child(
-                            div()
+                            v_flex()
+                                .id("command-palette-list")
                                 .flex_1()
                                 .min_h_0()
-                                .max_h(px(408.))
-                                .relative()
-                                .overflow_hidden()
-                                .rounded_b(px(RADIUS_DIALOG))
-                                .child(
-                                    v_flex()
-                                        .id("command-palette-list")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .p(px(8.))
-                                        .pb(px(28.))
-                                        .gap(px(1.))
-                                        .children(rows),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(1.))
-                                        .left(px(1.))
-                                        .right(px(1.))
-                                        .h(px(28.))
-                                        .rounded_b(px(RADIUS_DIALOG - 1.0))
-                                        .bg(linear_gradient(
-                                            0.0,
-                                            linear_color_stop(p.surface_overlay, 0.0),
-                                            linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
-                                        )),
-                                ),
+                                .max_h(px(404.))
+                                .overflow_y_scroll()
+                                .p(px(8.))
+                                .pb(px(12.))
+                                .gap(px(1.))
+                                .children(rows),
                         ),
                 )
                 .into_any_element(),
