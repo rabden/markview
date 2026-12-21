@@ -50,8 +50,8 @@ const TRIGGER_PAD_X: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.5;
 /// The list: its inner padding, rows, group headers and separators.
 const PAD: f32 = 6.0;
-const ROW_HEIGHT: f32 = 28.0;
-const HEADER_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 34.0;
+const HEADER_HEIGHT: f32 = 30.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const PANEL_RADIUS: f32 = RADIUS_CARD;
 const ROW_RADIUS: f32 = RADIUS_PILL;
@@ -362,7 +362,40 @@ impl Select {
         self.optical.get(ix).copied().unwrap_or(TEXT_SIZE)
     }
 
-    fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn measure_text_width(text: &SharedString, family: &SharedString, size: f32, weight: FontWeight, window: &Window) -> f32 {
+        let run = TextRun {
+            len: text.len(),
+            font: Font { family: family.clone(), weight, ..Font::default() },
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(text.clone(), px(size), &[run], None)
+            .width
+            .as_f32()
+    }
+
+    fn max_choice_width(&self, ui_family: &SharedString, window: &Window) -> f32 {
+        self.choices
+            .iter()
+            .enumerate()
+            .map(|(ix, c)| {
+                let family = c.family.as_ref().unwrap_or(ui_family);
+                let size = self.text_size_of(ix) + 0.5;
+                let name_w = Self::measure_text_width(&c.name, family, size, FontWeight::NORMAL, window);
+                let tag_w = match c.tag.as_ref() {
+                    Some(tag) => CHECK_GAP + Self::measure_text_width(tag, ui_family, 11.0, FontWeight::MEDIUM, window),
+                    None => 0.0,
+                };
+                name_w + tag_w
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
+    fn render_panel(&mut self, widest_row: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.open {
             return None;
         }
@@ -411,7 +444,10 @@ impl Select {
         let max_h = (viewport.height.as_f32() - WINDOW_MARGIN * 2.0).max(ROW_HEIGHT * 3.0);
         let panel_h = content_h.min(max_h);
         let scrolls = content_h > panel_h;
-        let width = (trigger.size.width.as_f32() + (NAME_X - TRIGGER_PAD_X) + 14.0).max(220.0);
+        let max_panel_w = (viewport.width.as_f32() - WINDOW_MARGIN * 2.0).max(220.0);
+        let measured_panel_w = NAME_X + widest_row + ROW_PAD_X + PAD + 8.0;
+        let trigger_panel_w = trigger.size.width.as_f32() + (NAME_X - TRIGGER_PAD_X) + 14.0;
+        let width = measured_panel_w.max(trigger_panel_w).max(220.0).min(max_panel_w);
         let current_top = self.row_top(self.opened_with);
         let mut left = trigger.origin.x.as_f32() + TRIGGER_PAD_X - NAME_X;
         left = left.clamp(WINDOW_MARGIN, (viewport.width.as_f32() - width - WINDOW_MARGIN).max(WINDOW_MARGIN));
@@ -461,7 +497,7 @@ impl Select {
                         .flex_none()
                         .h(px(HEADER_HEIGHT))
                         .pl(px(NAME_X))
-                        .pt(px(8.0))
+                        .pt(px(10.0))
                         .text_size(px(11.0))
                         .line_height(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -615,7 +651,19 @@ impl Render for Select {
         let hover = p.element_hover;
         let pressed = p.element_active;
         self.measure_optical(&p.font_sans, window);
-        let panel = self.render_panel(window, cx);
+        let widest_row = self.max_choice_width(&p.font_sans, window);
+        let active_width = choice
+            .as_ref()
+            .map(|c| {
+                let family = c.family.as_ref().unwrap_or(&p.font_sans);
+                Self::measure_text_width(&c.name, family, self.text_size_of(self.current), FontWeight::NORMAL, window)
+            })
+            .unwrap_or(0.0);
+        let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0);
+        let trigger_width = (active_width + TRIGGER_PAD_X + 6.0 + 13.0 + 10.0 + 4.0)
+            .ceil()
+            .clamp(200.0, max_trigger_w);
+        let panel = self.render_panel(widest_row, window, cx);
 
         div()
             .relative()
@@ -638,7 +686,7 @@ impl Render for Select {
                     .on_action(cx.listener(Self::on_confirm))
                     .on_action(cx.listener(Self::on_cancel))
                     .on_key_down(cx.listener(Self::on_key))
-                    .w(px(200.0))
+                    .w(px(trigger_width))
                     .h(px(TRIGGER_HEIGHT))
                     .pl(px(TRIGGER_PAD_X))
                     .pr(px(10.0))

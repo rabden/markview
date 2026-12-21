@@ -341,7 +341,7 @@ impl Workspace {
         // Crossfade the reopen button in only after the drawer has nearly cleared,
         // so two panel toggle buttons are never visible at the same time.
         let show_toggle_t = ((0.35 - effective_reveal) / 0.35).clamp(0.0, 1.0);
-        let pad_left = 8.0 + 8.0 * effective_reveal;
+        let pad_left = 14.0 + 2.0 * effective_reveal;
         let settled_pane_w = (content_width - px(sidebar.settled_docked_width)).max(px(0.));
 
         TitleBar::new()
@@ -355,7 +355,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .h_full()
-                    .pr(px(6.))
+                    .pr(px(14.))
                     .gap(px(10.))
                     .when(show_toggle_t > 0.01, |this| {
                         this.child(

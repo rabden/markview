@@ -23,8 +23,10 @@ use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use gpui_ce_motion::Motion;
 use gpui_kit::*;
 
+use crate::motion::{self, Animator, MotionTarget};
 use crate::theme::Palette;
 
 /// Where each row was last laid out, in window coordinates, by index.
@@ -49,14 +51,31 @@ impl<V: 'static> Render for FrozenRows<V> {
     }
 }
 
-/// The wash behind the hovered row.
+/// The wash behind the hovered row, animated smoothly between rows on a
+/// spatial spring and faded in/out with an effects tween.
 pub struct HoverLayer {
     hovered: Option<usize>,
     rows: RowBounds,
     radius: Pixels,
+    spatial_y: Animator,
+    spatial_h: Animator,
+    effects_opacity: Animator,
+    last_rect: Option<Bounds<Pixels>>,
 }
 
 impl HoverLayer {
+    fn new(rows: RowBounds, radius: Pixels) -> Self {
+        Self {
+            hovered: None,
+            rows,
+            radius,
+            spatial_y: Animator::new(),
+            spatial_h: Animator::new(),
+            effects_opacity: Animator::new(),
+            last_rect: None,
+        }
+    }
+
     fn set(&mut self, row: usize, hovered: bool, cx: &mut Context<Self>) {
         let next = if hovered {
             Some(row)
@@ -73,24 +92,80 @@ impl HoverLayer {
 }
 
 impl Render for HoverLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reduced = motion::reduced_motion(cx);
         let wash = Palette::of(cx).element_hover;
-        let (hovered, rows, radius) = (self.hovered, self.rows.clone(), self.radius);
+        let mouse = window.mouse_position();
+        let active_row = self
+            .hovered
+            .and_then(|ix| self.rows.borrow().get(ix).copied())
+            .filter(|row| row.contains(&mouse));
+
+        let was_visible = self.last_rect.is_some();
+        if let Some(row) = active_row {
+            self.last_rect = Some(row);
+        }
+
+        let target_opacity = if active_row.is_some() { 1.0 } else { 0.0 };
+        let opacity_frame = self.effects_opacity.sample(
+            Motion::new(MotionTarget::default().opacity(target_opacity))
+                .transition(motion::effects()),
+            reduced,
+        );
+        let alpha = opacity_frame.target().alpha();
+
+        let Some(anchor) = self.last_rect else {
+            if opacity_frame.is_animating() {
+                window.request_animation_frame();
+                cx.notify();
+            }
+            return canvas(|_, _, _| {}, |_, _, _, _| {})
+                .absolute()
+                .inset_0();
+        };
+
+        let target_y = f32::from(anchor.origin.y);
+        let target_h = f32::from(anchor.size.height);
+
+        let y_motion = Motion::new(MotionTarget::default().y(target_y))
+            .transition(motion::spatial());
+        let h_motion = Motion::new(MotionTarget::default().y(target_h))
+            .transition(motion::spatial());
+        // First appearance snaps position/height so the wash fades in place
+        // instead of flying from y=0.
+        let y_motion = if !was_visible { y_motion.initial(MotionTarget::default().y(target_y)) } else { y_motion };
+        let h_motion = if !was_visible { h_motion.initial(MotionTarget::default().y(target_h)) } else { h_motion };
+
+        let y_frame = self.spatial_y.sample(y_motion, reduced);
+        let h_frame = self.spatial_h.sample(h_motion, reduced);
+
+        if opacity_frame.is_animating() || y_frame.is_animating() || h_frame.is_animating() {
+            window.request_animation_frame();
+            cx.notify();
+        }
+
+        if active_row.is_none() && alpha <= 0.005 {
+            self.last_rect = None;
+        }
+
+        let draw_y = px(y_frame.target().y_px());
+        let draw_h = px(h_frame.target().y_px().max(0.0));
+        let draw_x = anchor.origin.x;
+        let draw_w = anchor.size.width;
+        let radius = self.radius;
+
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                // Read at paint, after the rows have been placed this frame
-                // (a scroll moves them). The row must still be under the
-                // pointer: one the pointer left while the list was hidden
-                // or scrolled away gets no wash.
-                let row = hovered.and_then(|ix| rows.borrow().get(ix).copied());
-                let Some(row) = row.filter(|row| row.contains(&window.mouse_position())) else {
+                if alpha <= 0.005 || draw_h <= px(0.0) {
                     return;
-                };
+                }
+                let rect = Bounds::new(point(draw_x, draw_y), size(draw_w, draw_h));
+                let color = wash.opacity(alpha);
                 // Under the rows and clipped to the list's viewport, as the
                 // rows themselves are.
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    window.paint_quad(fill(row, wash).corner_radii(radius));
+                    window.paint_quad(fill(rect, color).corner_radii(radius));
                 });
             },
         )
@@ -116,7 +191,7 @@ impl HoverList {
     fn layer(&mut self, cx: &mut App) -> Entity<HoverLayer> {
         let (rows, radius) = (self.rows.clone(), self.radius);
         self.layer
-            .get_or_insert_with(|| cx.new(|_| HoverLayer { hovered: None, rows, radius }))
+            .get_or_insert_with(|| cx.new(|_| HoverLayer::new(rows, radius)))
             .clone()
     }
 

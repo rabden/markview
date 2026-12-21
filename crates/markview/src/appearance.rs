@@ -112,8 +112,6 @@ const DIALOG_MIN_HEIGHT: f32 = 240.0;
 /// gpui-kit's own limit: its dialog surface never comes closer than this to
 /// the window's edges, and scrolls whatever it holds past that.
 const KIT_MARGIN: f32 = 16.0;
-/// The 1px border gpui-kit draws around the dialog surface, on each side.
-const SURFACE_BORDER: f32 = 1.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
 const NAV_WIDTH: f32 = 220.0;
 /// Section list rows and the space between them.
@@ -457,6 +455,9 @@ impl SettingsDialog {
                 .w(px(width))
                 .margin_top(px(top))
                 .p_0()
+                .bg(transparent_black())
+                .border_0()
+                .rounded(px(RADIUS_DIALOG))
                 .close_button(false)
                 .keyboard(true)
                 // markview dims dialogs itself, clipped to the visible
@@ -786,7 +787,23 @@ impl SettingsDialog {
             .h_full()
             .bg(p.shell_bg)
             .px(px(12.0))
-            .pt(px(18.0))
+            .when(compact, |el| el.pt(px(18.0)))
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .id("settings-title")
+                        .role(Role::Heading)
+                        .flex_none()
+                        .h(px(TOP_BAR_HEIGHT))
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("Settings"),
+                )
+            })
             .child(plate)
             .children(Section::ALL.into_iter().enumerate().map(|(ix, section)| {
                 let active = section == self.section;
@@ -920,9 +937,11 @@ impl SettingsDialog {
                 .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(if chosen { p.on_accent } else { p.text_muted })
                 .when(!chosen, |el| {
+                    let hover_bg = composite_over(p.surface_raised, p.element_hover);
+                    let active_bg = composite_over(p.surface_raised, p.element_active);
                     el.cursor_pointer()
-                        .hover(|style| style.bg(p.element_hover).text_color(p.text))
-                        .active(|style| style.bg(p.element_active))
+                        .hover(move |style| style.bg(hover_bg).text_color(p.text))
+                        .active(move |style| style.bg(active_bg))
                 })
                 .child(*label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1045,7 +1064,7 @@ impl SettingsDialog {
             .child(
                 div()
                     .w_full()
-                    .h(px(64.0))
+                    .h(px(54.0))
                     .flex_none()
                     .rounded(px(8.0))
                     .overflow_hidden()
@@ -1158,10 +1177,10 @@ impl SettingsDialog {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
+                    .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
                     // As macOS draws accent swatches: a disc with a hairline
                     // edge a shade darker than itself, that swells a little
-                    // under the pointer, and a white dot when chosen.
+                    // under the pointer, and a contrasting dot when chosen.
                     .child(
                         div()
                             .size(px(22.0))
@@ -1182,7 +1201,7 @@ impl SettingsDialog {
                                     div()
                                         .size(px(7.0))
                                         .rounded_full()
-                                        .bg(white())
+                                        .bg(p.on_accent)
                                         .shadow(vec![BoxShadow::new(px(0.0), px(0.5), hsla(0.0, 0.0, 0.0, 0.25))
                                             .blur_radius(px(1.0))]),
                                 )
@@ -1282,6 +1301,7 @@ impl SettingsDialog {
 
         let math = Switch::new("render-math")
             .checked(s.math_enabled)
+            .color(p.accent)
             .accessibility_label("Render math")
             .on_click({
                 let this = this.clone();
@@ -1293,6 +1313,7 @@ impl SettingsDialog {
 
         let remote_images = Switch::new("remote-images")
             .checked(s.remote_images)
+            .color(p.accent)
             .accessibility_label("Load pictures from the web")
             .on_click({
                 let this = this.clone();
@@ -1372,8 +1393,10 @@ impl SettingsDialog {
         let current = languages.iter().find(|l| l.code == language).cloned();
         let has_grammar = current.as_ref().is_some_and(|l| l.grammar);
 
+        let grammar_disabled = !s.spellcheck || !has_grammar;
         let enabled = Switch::new("spellcheck")
             .checked(s.spellcheck)
+            .color(p.accent)
             .accessibility_label("Check spelling while editing")
             .on_click({
                 let this = this.clone();
@@ -1384,7 +1407,8 @@ impl SettingsDialog {
             });
         let grammar = Switch::new("grammar-check")
             .checked(s.grammar_check && has_grammar)
-            .disabled(!s.spellcheck || !has_grammar)
+            .disabled(grammar_disabled)
+            .color(if grammar_disabled { p.text_faint } else { p.accent })
             .accessibility_label("Check grammar and style")
             .on_click({
                 let this = this.clone();
@@ -1479,7 +1503,21 @@ impl SettingsDialog {
                         &p,
                     )
                     .into_any_element(),
-                    row("Check grammar", grammar_help, grammar, &p).into_any_element(),
+                    h_flex()
+                        .flex_wrap()
+                        .px(px(18.0))
+                        .py(px(13.0))
+                        .min_h(px(60.0))
+                        .gap_x(px(20.0))
+                        .gap_y(px(10.0))
+                        .child(
+                            label("Check grammar", grammar_help, &p)
+                                .when(grammar_disabled, |el| el.opacity(0.55))
+                                .flex_1()
+                                .min_w(px(180.0)),
+                        )
+                        .child(div().flex_none().child(grammar))
+                        .into_any_element(),
                     row(
                         "Language",
                         "English uses the built-in checker. For other languages, install the system's Hunspell dictionary, such as hunspell-fr.",
@@ -1680,24 +1718,12 @@ impl Render for SettingsDialog {
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(-1.0e6, cx)))
             .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| this.scroll_by(1.0e6, cx)));
         let content_focused = scroll_stop && self.keyboard_nav && self.content_focus.is_focused(window);
-        // The surface's border sits outside this view.
-        let height = dialog_size(window).1 - SURFACE_BORDER * 2.0;
+        let height = dialog_size(window).1;
 
-        let top_bar = h_flex()
-            .h(px(TOP_BAR_HEIGHT))
-            .flex_none()
-            .pl(px(22.0))
-            .pr(px(12.0))
-            .child(
-                div()
-                    .id("settings-title")
-                    .role(Role::Heading)
-                    .flex_1()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child("Settings"),
-            )
+        let close_button = div()
+            .absolute()
+            .top(px(12.0))
+            .right(px(12.0))
             .child(
                 Button::new("settings-close")
                     .icon(Icon::new(Icons::X))
@@ -1732,11 +1758,41 @@ impl Render for SettingsDialog {
         // Focus goes back to the section's entry, so Tab carries on from there.
         let page = self.nav_focus[self.section.index()].clone();
 
-        let body = h_flex()
-            .flex_1()
-            .min_h_0()
+        h_flex()
+            .id("settings-dialog")
+            .track_focus(&self.root_focus)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &NextSection, window, cx| this.step_section(1, true, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevSection, window, cx| this.step_section(-1, true, window, cx)))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if this.keyboard_nav {
+                    this.keyboard_nav = false;
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(move |_, window, cx| {
+                let (mine, root, page) = (mine.clone(), root.clone(), page.clone());
+                window.defer(cx, move |window, cx| {
+                    if root.contains_focused(window, cx) && !mine.iter().any(|h| h.is_focused(window)) {
+                        page.focus(window, cx);
+                    }
+                });
+            })
+            .h(px(height))
             .w_full()
             .items_start()
+            .rounded(px(RADIUS_DIALOG))
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.border.opacity(0.75))
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }))
+                    .blur_radius(px(48.0))
+                    .spread_radius(px(-8.0)),
+                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.28 } else { 0.08 }))
+                    .blur_radius(px(12.0)),
+            ])
+            .overflow_hidden()
             .child(self.render_nav(window, cx))
             .child(
                 div()
@@ -1761,45 +1817,9 @@ impl Render for SettingsDialog {
                                 .border_color(p.accent),
                         )
                     })
+                    .child(close_button)
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx)),
-            );
-
-        v_flex()
-            .id("settings-dialog")
-            .track_focus(&self.root_focus)
-            .key_context(CONTEXT)
-            .on_action(cx.listener(|this, _: &NextSection, window, cx| this.step_section(1, true, window, cx)))
-            .on_action(cx.listener(|this, _: &PrevSection, window, cx| this.step_section(-1, true, window, cx)))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                if this.keyboard_nav {
-                    this.keyboard_nav = false;
-                    cx.notify();
-                }
-            }))
-            .capture_any_mouse_up(move |_, window, cx| {
-                let (mine, root, page) = (mine.clone(), root.clone(), page.clone());
-                window.defer(cx, move |window, cx| {
-                    if root.contains_focused(window, cx) && !mine.iter().any(|h| h.is_focused(window)) {
-                        page.focus(window, cx);
-                    }
-                });
-            })
-            .h(px(height))
-            .w_full()
-            .rounded(px(RADIUS_DIALOG))
-            .bg(p.bg)
-            .border_1()
-            .border_color(p.border.opacity(0.75))
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }))
-                    .blur_radius(px(48.0))
-                    .spread_radius(px(-8.0)),
-                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.28 } else { 0.08 }))
-                    .blur_radius(px(12.0)),
-            ])
-            .overflow_hidden()
-            .child(top_bar)
-            .child(body)
+            )
     }
 }
 
@@ -1866,6 +1886,20 @@ fn focus_ring_rounded<E: Styled + ParentElement>(element: E, p: &Palette, radius
                     .spread_radius(px(1.0)),
             ]),
     )
+}
+
+/// Alpha-composite a translucent wash over an opaque base fill.
+fn composite_over(base: Hsla, top: Hsla) -> Hsla {
+    let b = Rgba::from(base);
+    let t = Rgba::from(top);
+    let a = t.a;
+    Rgba {
+        r: b.r * (1.0 - a) + t.r * a,
+        g: b.g * (1.0 - a) + t.g * a,
+        b: b.b * (1.0 - a) + t.b * a,
+        a: 1.0,
+    }
+    .into()
 }
 
 /// A setting: title and help on the left, the control on the right.

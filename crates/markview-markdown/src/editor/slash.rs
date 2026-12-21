@@ -5,7 +5,6 @@
 //! Escape closes, leaving the typed text alone.
 
 use super::history::Step;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
@@ -438,9 +437,10 @@ impl NotionEditor {
                     rows.push(
                         div()
                             .h(px(1.))
-                            .my(theme.rems(0.25))
+                            .mt(theme.rems(0.125))
+                            .mb(theme.rems(0.25))
                             .mx(theme.rems(0.375))
-                            .bg(p.border.opacity(0.6))
+                            .bg(p.border.opacity(0.35))
                             .into_any_element(),
                     );
                 }
@@ -468,7 +468,7 @@ impl NotionEditor {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
                     theme.text_size,
-                    mix(cx.theme().muted_foreground, p.on_secondary_container, on),
+                    mix(p.text_muted, p.on_secondary_container, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
@@ -477,7 +477,7 @@ impl NotionEditor {
                     .into_any_element(),
                 SuggestionItem::Mention(mention) => div()
                     .w(theme.text_size)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(p.text_muted)
                     .child(
                         mention
                             .name
@@ -518,7 +518,7 @@ impl NotionEditor {
                 ui::menu_row(false, cx)
                     .relative()
                     .id(("suggestion", index))
-                    .text_color(mix(cx.theme().foreground, p.on_secondary_container, on))
+                    .text_color(mix(p.text, p.on_secondary_container, on))
                     .child(leading)
                     .child(item.title())
                     .child(measure)

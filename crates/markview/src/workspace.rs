@@ -32,8 +32,8 @@ mod outline;
 mod drafts_menu;
 use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
 
-/// zeron's title bar height.
-const HEADER_HEIGHT: f32 = 38.;
+/// zeron's title bar height, raised for concentric clearance inside RADIUS_SHEET.
+const HEADER_HEIGHT: f32 = 44.;
 /// The recents card's geometry, from zeron's session card: its width, inset
 /// from the right edge, and the least gap the reading column keeps from it.
 const RECENTS_CARD_WIDTH: f32 = 272.0;
@@ -434,6 +434,7 @@ pub struct Workspace {
     /// The card's gpui-motion history: reveal opacity plus the entry offset
     /// (slides from the right when docked, drops from above when floating).
     recents_motion: Animator,
+    recents_effects: Animator,
     /// The body's entrance, replayed when another document opens: the new
     /// content fades in and settles, as zeron's panes do. Switching modes
     /// does not replay it; the document stays as it is.
@@ -472,10 +473,13 @@ pub struct Workspace {
     outline_hold: Task<()>,
     /// The pointer is over the outline rail, which shows its list.
     outline_hover: bool,
-    /// The outline list's entrance, 0 (the dashes) to 1 (the list open).
-    outline_reveal: markview_markdown::spring::Spring,
-    /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit).
-    mode_thumb: std::cell::RefCell<markview_markdown::spring::Spring>,
+    /// The outline list's entrance: spatial geometry (slide/width) and effects (opacity).
+    outline_spatial: Animator,
+    outline_effects: Animator,
+    /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
+    /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
+    mode_spatial: std::cell::RefCell<Animator>,
+    mode_effects: std::cell::RefCell<Animator>,
     /// When the welcome screen came up, for its staggered entrance.
     welcome_since: Option<std::time::Instant>,
     /// The library's and the outline's rows, kept drawn so that a hover
@@ -626,6 +630,7 @@ impl Workspace {
             recents_shown: false,
             recents_fits: false,
             recents_motion: Animator::new(),
+            recents_effects: Animator::new(),
             body_motion: Animator::new(),
             scrim_motion: Animator::new(),
             recent_menu: None,
@@ -644,8 +649,10 @@ impl Workspace {
             outline_held: false,
             outline_hold: Task::ready(()),
             outline_hover: false,
-            outline_reveal: markview_markdown::spring::Spring::with(0.0, 620.0, 0.86),
-            mode_thumb: std::cell::RefCell::new(markview_markdown::spring::Spring::with(0.0, 520.0, 0.8)),
+            outline_spatial: Animator::new(),
+            outline_effects: Animator::new(),
+            mode_spatial: std::cell::RefCell::new(Animator::new()),
+            mode_effects: std::cell::RefCell::new(Animator::new()),
             welcome_since: None,
             library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
@@ -1601,8 +1608,8 @@ impl Workspace {
         if in_card {
             list("recents-list")
                 .track_scroll(&self.recents_scroll)
-                .px(px(6.))
-                .pb(px(6.))
+                .px(px(8.))
+                .pb(px(8.))
                 .children(rows)
                 .into_any_element()
         } else {
@@ -1879,26 +1886,35 @@ impl Workspace {
     /// `p.accent` / `p.on_accent`; the inactive side keeps its outer edge pill-
     /// rounded and its inner edge `RADIUS_SEGMENT_INNER` on `p.surface_raised`.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const HEIGHT: f32 = 28.0;
+        const HEIGHT: f32 = 32.0;
         const TEXT: f32 = 13.0;
         const ICON: f32 = 14.0;
         const GAP: f32 = 6.0;
         const PAD_X: f32 = 13.0;
         const SQUARE: f32 = 34.0;
         const GROUP_GAP: f32 = 3.0;
+        const INNER_REST: f32 = 8.0;
         const PILL_MORPH: f32 = HEIGHT / 2.0;
 
         let p = Palette::of(cx).clone();
         let selected = if self.mode == Mode::Edit { 1usize } else { 0 };
-        let at = {
-            let mut spring = self.mode_thumb.borrow_mut();
-            let at = spring.step(selected as f32, p.reduce_motion);
-            if spring.moving() {
-                window.request_animation_frame();
-                cx.notify();
-            }
-            at
-        };
+        let reduced = motion::reduced_motion(cx);
+        let spatial_frame = self.mode_spatial.borrow_mut().sample(
+            Motion::new(MotionTarget::default().x(selected as f32))
+                .transition(motion::spatial()),
+            reduced,
+        );
+        let effects_frame = self.mode_effects.borrow_mut().sample(
+            Motion::new(MotionTarget::default().x(selected as f32))
+                .transition(motion::effects()),
+            reduced,
+        );
+        if spatial_frame.is_animating() || effects_frame.is_animating() {
+            window.request_animation_frame();
+            cx.notify();
+        }
+        let at_spatial = spatial_frame.target().x_px();
+        let at_effects = effects_frame.target().x_px();
 
         let tabs: [(Icons, &'static str); 2] = [(Icons::Eye, "Preview"), (Icons::Pencil, "Edit")];
         let segment = if labeled {
@@ -1929,10 +1945,12 @@ impl Workspace {
         let hover_bg = p.element_hover;
         let buttons = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
             let chosen = ix == selected;
-            let active_t = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
-            let bg = crate::select::mix(p.surface_raised, p.accent, active_t);
-            let ink = crate::select::mix(p.text_muted, p.on_accent, active_t);
-            let inner_r = RADIUS_SEGMENT_INNER + (PILL_MORPH - RADIUS_SEGMENT_INNER) * active_t;
+            // Allow subtle spatial overshoot on inner corner morph; clamp only effects color mix.
+            let spatial_t = 1.0 - (at_spatial - ix as f32).abs();
+            let effect_t = (1.0 - (at_effects - ix as f32).abs()).clamp(0.0, 1.0);
+            let bg = crate::select::mix(p.surface_raised, p.accent, effect_t);
+            let ink = crate::select::mix(p.text_muted, p.on_accent, effect_t);
+            let inner_r = (INNER_REST + (PILL_MORPH - INNER_REST) * spatial_t).max(0.0);
             let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
             div()
                 .id(("mode-tab", ix))
@@ -1946,16 +1964,15 @@ impl Workspace {
                 .w(px(segment))
                 .h(px(HEIGHT))
                 .flex_none()
-                .when(chosen, |el| el.rounded(px(RADIUS_PILL)))
-                .when(!chosen && ix == 0, |el| {
+                .when(ix == 0, |el| {
                     el.rounded_l(px(RADIUS_PILL)).rounded_r(px(inner_r))
                 })
-                .when(!chosen && ix == 1, |el| {
+                .when(ix == 1, |el| {
                     el.rounded_l(px(inner_r)).rounded_r(px(RADIUS_PILL))
                 })
                 .bg(bg)
                 .text_size(px(TEXT))
-                .font_weight(if active_t > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .font_weight(if effect_t > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(ink)
                 .when(!chosen, |el| {
                     el.cursor_pointer()
@@ -1997,7 +2014,7 @@ impl Workspace {
         let mode_tabs = self.mode_tabs(Self::roomy(window.viewport_size().width), window, cx);
         TitleBar::new()
             .h(px(HEADER_HEIGHT))
-            .pl(px(10.))
+            .pl(px(14.))
             .bg(p.bg)
             .border_b_0()
             .child(
@@ -2006,7 +2023,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .h_full()
-                    .pr(px(6.))
+                    .pr(px(14.))
                     .gap(px(8.))
                     .justify_between()
                     // Left: open, new and save.
@@ -2215,29 +2232,35 @@ impl Workspace {
 
         let reduced = motion::reduced_motion(cx);
         // Docked slides in from the right; floating drops in from above.
-        // zeron's geometry: the offsets ride the reveal's ease.
-        let declaration = if fits {
-            Motion::new(MotionTarget::default().x(0.0).opacity(1.0))
-                .initial(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
-                .exit(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
+        // Separate spatial (bounce 0.18) and effects (opacity, zero bounce).
+        let spatial_declaration = if fits {
+            Motion::new(MotionTarget::default().x(0.0))
+                .initial(MotionTarget::default().x(RECENTS_CARD_INSET))
+                .exit(MotionTarget::default().x(RECENTS_CARD_INSET))
         } else {
-            Motion::new(MotionTarget::default().y(0.0).opacity(1.0))
-                .initial(MotionTarget::default().y(-6.0).opacity(0.0))
-                .exit(MotionTarget::default().y(-6.0).opacity(0.0))
+            Motion::new(MotionTarget::default().y(0.0))
+                .initial(MotionTarget::default().y(-6.0))
+                .exit(MotionTarget::default().y(-6.0))
         }
         .present(shown)
-        .transition(motion::spring());
-        let frame = self.recents_motion.sample(declaration, reduced);
-        if !frame.is_mounted() {
+        .transition(motion::spatial());
+        let effects_declaration = Motion::new(MotionTarget::default().opacity(1.0))
+            .initial(MotionTarget::default().opacity(0.0))
+            .exit(MotionTarget::default().opacity(0.0))
+            .present(shown)
+            .transition(motion::effects());
+        let spatial_frame = self.recents_motion.sample(spatial_declaration, reduced);
+        let effects_frame = self.recents_effects.sample(effects_declaration, reduced);
+        if !effects_frame.is_mounted() && !spatial_frame.is_mounted() {
             return (None, 0.0);
         }
-        if frame.is_animating() {
+        if spatial_frame.is_animating() || effects_frame.is_animating() {
             window.request_animation_frame();
             cx.notify();
         }
-        let reveal = frame.target().alpha();
-        let dx = frame.target().x_px();
-        let dy = frame.target().y_px();
+        let reveal = effects_frame.target().alpha();
+        let dx = spatial_frame.target().x_px();
+        let dy = spatial_frame.target().y_px();
         let reserve_px = if fits {
             reserve.unwrap_or(0.0) * reveal
         } else {
@@ -2255,9 +2278,7 @@ impl Workspace {
             .w(px(RECENTS_CARD_WIDTH))
             .flex()
             .flex_col()
-            .rounded(px(RADIUS_CARD))
-            .border_1()
-            .border_color(p.border.opacity(0.75))
+            .rounded(px(RADIUS_SHEET))
             .bg(p.surface_overlay)
             // Elevated card surface: soft multi-layer ambient shadow.
             .shadow(vec![
@@ -2280,7 +2301,7 @@ impl Workspace {
                     .h(px(40.0))
                     // The title lines up with the rows' icons.
                     .pl(px(14.))
-                    .pr(px(6.))
+                    .pr(px(8.))
                     .justify_between()
                     .items_center()
                     .child(
@@ -2416,8 +2437,6 @@ impl Workspace {
                                 .items_center()
                                 .rounded(px(RADIUS_PILL))
                                 .bg(p.surface_card)
-                                .border_1()
-                                .border_color(p.border.opacity(0.65))
                                 .shadow(vec![
                                     BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.07 })).blur_radius(px(18.)),
                                 ])
@@ -2483,6 +2502,7 @@ impl Workspace {
                                 .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
                                     let name = library_name(&path);
                                     let dir = path.parent().map(short_dir).unwrap_or_default();
+                                    let full_tip = path.display().to_string();
                                     let group = SharedString::from(format!("welcome-recent-{i}"));
                                     let single = count == 1;
                                     let first = i == 0;
@@ -2506,13 +2526,17 @@ impl Workspace {
                                         .bg(p.surface_card)
                                         .cursor_pointer()
                                         .hover(move |style| style.bg(hover))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(full_tip.clone()).build(window, cx)
+                                        })
                                         .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
                                         .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name))
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .w(px(0.))
+                                                .min_w_0()
                                                 .truncate()
+                                                .text_right()
                                                 .text_size(px(12.5))
                                                 .text_color(p.text_faint)
                                                 .child(dir),
@@ -2760,14 +2784,36 @@ fn link_target(url: &str, base: Option<&Path>) -> Link {
 }
 
 
-/// `dir` with the home folder shown as `~`.
+/// Concise parent directory for Library rows: the last 1–2 path segments
+/// (with the home folder shortened to `~`).
 fn short_dir(dir: &Path) -> String {
-    let dir = dir.display().to_string();
-    match dirs::home_dir() {
-        Some(home) if dir.starts_with(&*home.to_string_lossy()) => {
-            format!("~{}", &dir[home.to_string_lossy().len()..])
+    let display = dir.display().to_string();
+    let rel = match dirs::home_dir() {
+        Some(home) => {
+            let home_str = home.to_string_lossy();
+            if display == *home_str {
+                return "~".to_string();
+            }
+            display
+                .strip_prefix(&*home_str)
+                .map(|s| s.trim_start_matches(['/', '\\']))
         }
-        _ => dir,
+        None => None,
+    };
+    let source = rel.unwrap_or(&display);
+    let segments: Vec<&str> = source
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return if rel.is_some() { "~".to_string() } else { display };
+    }
+    let take = segments.len().min(2);
+    let tail = segments[segments.len() - take..].join("/");
+    if rel.is_some() && segments.len() == 1 {
+        format!("~/{tail}")
+    } else {
+        tail
     }
 }
 
@@ -2923,10 +2969,11 @@ impl Render for Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pr(px(10.))
-                    .pb(px(10.))
+                    .pt(px(8.))
+                    .pr(px(8.))
+                    .pb(px(8.))
                     .when(!sidebar_frame.is_some_and(|f| !f.overlay && f.docked_width > 0.5), |el| {
-                        el.pl(px(10.))
+                        el.pl(px(8.))
                     })
                     .child(
                         v_flex()
@@ -2934,8 +2981,6 @@ impl Render for Workspace {
                             .min_w_0()
                             .min_h_0()
                             .rounded(px(RADIUS_SHEET))
-                            .border_1()
-                            .border_color(p.border.opacity(0.65))
                             .overflow_hidden()
                             .bg(p.bg)
                             .child(header)
@@ -2954,6 +2999,7 @@ impl Render for Workspace {
                                     .overflow_hidden()
                                     .relative()
                                     .pr(px(reserve))
+                                    .pb(px(8.))
                                     .child(body)
                                     .children(rail)
                                     .children(recents),

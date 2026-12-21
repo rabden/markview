@@ -25,6 +25,7 @@ pub struct Palette {
     label: Color,
     line: Color,
     border: Color,
+    node_border: Color,
     grid: Color,
     accent_line: Color,
     accent_wash: Color,
@@ -63,6 +64,7 @@ impl Palette {
             label: color(theme.text_muted, canvas),
             line: color(theme.text_faint, canvas),
             border: color(theme.border_strong, canvas),
+            node_border: color(theme.border_strong.blend(theme.accent.opacity(0.18)), canvas),
             grid: color(theme.border, canvas),
             accent_line: color(theme.accent.opacity(0.6), canvas),
             accent_wash: color(theme.accent.opacity(0.12), node),
@@ -178,13 +180,16 @@ fn restyle_primitive(primitive: Primitive, palette: &Palette) -> Primitive {
             bbox,
             rx,
             ry,
-            style,
-        } if rx == 0.0 && ry == 0.0 && plain(&style) => Primitive::Rect {
-            bbox,
-            rx: 8.0,
-            ry: 8.0,
-            style,
-        },
+            mut style,
+        } if rx == 0.0 && ry == 0.0 && plain(&style) => {
+            style.stroke = Some(palette.node_border);
+            Primitive::Rect {
+                bbox,
+                rx: 8.0,
+                ry: 8.0,
+                style,
+            }
+        }
         Primitive::Polygon { points, mut style } if plain(&style) && is_diamond(&points) => {
             style.fill = Some(palette.accent_wash);
             style.stroke = Some(palette.accent_line);
@@ -271,7 +276,7 @@ mod tests {
     fn boxes_round_and_decisions_take_the_accent() {
         let palette = light();
         let svg = render("flowchart TD\n  A[Start] --> B{Ok?}\n  B --> C[Done]\n  style C fill:#fde68a\n", &palette).expect("renders");
-        let node = format!("fill=\"{}\" stroke=\"{}\"", palette.node, palette.border);
+        let node = format!("fill=\"{}\" stroke=\"{}\"", palette.node, palette.node_border);
         let start = rects(&svg).into_iter().find(|t| t.contains(&node)).expect("a plain box");
         assert!(start.contains("rx=\"8\""), "{start}");
         let styled = rects(&svg).into_iter().find(|t| t.contains("#fde68a")).expect("the styled box");

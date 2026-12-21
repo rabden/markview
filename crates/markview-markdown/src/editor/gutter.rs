@@ -81,11 +81,16 @@ impl NotionEditor {
         let marks = caps.marks;
         // Centre the controls on the block's first line, using the line
         // height the input laid out with rather than the asked-for one.
-        let line_height = block
-            .state
-            .read(cx)
-            .line_height()
-            .unwrap_or_else(|| layout.line_height_px());
+        // Source blocks (math, mermaid, raw) centre on their rendered midline.
+        let line_height = if caps.multiline && !caps.marks {
+            self.block_bounds(id)
+                .map(|bounds| bounds.size.height)
+                .filter(|h| *h > px(0.))
+        } else {
+            None
+        }
+        .or_else(|| block.state.read(cx).line_height())
+        .unwrap_or_else(|| layout.line_height_px());
         // The controls are as tall as a marker slot and centred on the first
         // line of text, whatever size that line turned out to be.
         let theme = cx.editor_theme().clone();

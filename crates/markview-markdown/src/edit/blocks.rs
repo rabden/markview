@@ -159,8 +159,9 @@ fn source_block(
                                         .items_center()
                                         .justify_between()
                                         .px(ctx.theme.block_padding)
-                                        .pt(ctx.theme.rems(0.5))
-                                        .pb(ctx.theme.rems(0.375))
+                                        .py(ctx.theme.rems(0.375))
+                                        .border_b_1()
+                                        .border_color(p.border.opacity(0.45))
                                         .text_size(ctx.theme.ui_small_text_size)
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .text_color(p.text_muted)
@@ -170,28 +171,47 @@ fn source_block(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .child(
+                                                .child({
+                                                    let editor_done = editor.clone();
                                                     div()
+                                                        .id(("source-done", id.0 as usize))
                                                         .px(px(12.))
                                                         .py(px(3.))
                                                         .rounded(px(crate::theme::RADIUS_PILL))
                                                         .bg(p.accent)
                                                         .text_color(p.on_accent)
                                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                        .child("Done"),
-                                                )
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.opacity(0.88))
+                                                        .active(|s| s.opacity(0.76))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = editor_done.update(cx, |editor, cx| {
+                                                                editor.select_block_as_node(id, window, cx);
+                                                            });
+                                                        })
+                                                        .child("Done")
+                                                })
                                                 .child(
                                                     div()
-                                                        .px(px(8.))
-                                                        .py(px(3.))
-                                                        .rounded(px(crate::theme::RADIUS_PILL))
+                                                        .px(px(6.))
+                                                        .py(px(2.))
+                                                        .rounded(px(6.))
+                                                        .border_1()
+                                                        .border_color(p.border.opacity(0.7))
                                                         .bg(p.surface_raised)
+                                                        .text_size(px(11.))
                                                         .text_color(p.text_muted)
                                                         .child("Esc"),
                                                 ),
                                         ),
                                 )
-                                .child(div().px(ctx.theme.block_padding).pb(ctx.theme.rems(0.625)).child(content))
+                                .child(
+                                    div()
+                                        .px(ctx.theme.block_padding)
+                                        .pt(ctx.theme.rems(0.375))
+                                        .pb(ctx.theme.rems(0.5))
+                                        .child(content),
+                                )
                                 .child(
                                     canvas(
                                         move |bounds, _, cx| {

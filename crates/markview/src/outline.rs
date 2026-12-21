@@ -9,13 +9,15 @@
 //! A child module of `workspace`, so it reaches the workspace's own state.
 
 
+use gpui_ce_motion::Motion;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::Workspace;
+use crate::motion::{self, MotionTarget};
 use crate::settings::Layout;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
+use crate::theme::{Palette, RADIUS_PILL, RADIUS_SHEET};
 
 /// Margin, beside the reading column, the rail needs before it shows.
 const RAIL_ROOM: f32 = 64.0;
@@ -28,7 +30,7 @@ pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 16.0;
 const PANEL_WIDTH: f32 = 240.0;
 /// One heading's row in that list, and the list's inner padding.
 const ENTRY_HEIGHT: f32 = 28.0;
-const PANEL_PADDING: f32 = 6.0;
+const PANEL_PADDING: f32 = 8.0;
 /// How long typing has to pause before the outline catches up with it.
 const OUTLINE_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -119,17 +121,30 @@ impl Workspace {
         }
         let on_right = p.layout == Layout::Sidebar;
         let active = self.active_outline_entry(cx);
-        // The list opens out of the rail: it fades in and settles toward the
-        // page from the rail's side, a little narrow at first, on a spring.
-        // Closing hands back to the dashes, which fade in where they were.
-        let reveal = self.outline_reveal.step(if self.outline_hover { 1.0 } else { 0.0 }, p.reduce_motion);
-        if self.outline_reveal.moving() {
+        let reduced = motion::reduced_motion(cx);
+        let target = if self.outline_hover { 1.0 } else { 0.0 };
+        // Separate spatial (slide/width, bouncy) and effects (opacity, critically damped) motion.
+        let spatial_frame = self.outline_spatial.sample(
+            Motion::new(MotionTarget::default().x(target))
+                .initial(MotionTarget::default().x(0.0))
+                .transition(motion::spatial()),
+            reduced,
+        );
+        let effects_frame = self.outline_effects.sample(
+            Motion::new(MotionTarget::default().opacity(target))
+                .initial(MotionTarget::default().opacity(0.0))
+                .transition(motion::effects()),
+            reduced,
+        );
+        if spatial_frame.is_animating() || effects_frame.is_animating() {
             window.request_animation_frame();
             cx.notify();
         }
+        let reveal_spatial = spatial_frame.target().x_px();
+        let reveal_alpha = effects_frame.target().alpha();
 
         // The list stays up while it fades out, then the dashes return.
-        let panel_shown = self.outline_hover || reveal > 0.06;
+        let panel_shown = self.outline_hover || reveal_alpha > 0.06;
         let content = if panel_shown {
             // The rows sit in a hover-cheap list (`crate::hover`): built
             // once, drawn again from the last frame while the headings and
@@ -144,21 +159,16 @@ impl Workspace {
             let rows = self.outline_list.rows(key, StyleRefinement::default().size_full(), cx, |this, _, cx| {
                 this.outline_rows(cx)
             });
-            let t = reveal.clamp(0.0, 1.0);
-            let shift = (1.0 - reveal) * 10.0;
+            let shift = (1.0 - reveal_spatial) * 10.0;
             div()
                 .id("outline-panel")
                 .relative()
-                .opacity(t)
+                .opacity(reveal_alpha)
                 .map(|this| if on_right { this.mr(px(-shift)) } else { this.ml(px(-shift)) })
-                .w(px(PANEL_WIDTH * (0.92 + 0.08 * reveal)))
-                // The border is inside the height.
-                .h(rows_h + px(2.))
-                // The menus' surface: 10px corners, a hairline and a soft
-                // two-layer shadow.
-                .rounded(px(RADIUS_CARD))
-                .border_1()
-                .border_color(p.border.opacity(0.75))
+                .w(px(PANEL_WIDTH * (0.92 + 0.08 * reveal_spatial)))
+                .h(rows_h)
+                // Borderless tonal floating surface with concentric RADIUS_SHEET corners.
+                .rounded(px(RADIUS_SHEET))
                 .bg(p.surface_overlay)
                 .shadow(vec![
                     BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
@@ -216,7 +226,7 @@ impl Workspace {
             )
             .w(px(16.))
             .h(px(height))
-            .opacity(1.0 - reveal.clamp(0.0, 1.0))
+            .opacity(1.0 - reveal_alpha)
             .into_any_element()
         };
 

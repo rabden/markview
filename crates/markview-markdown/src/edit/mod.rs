@@ -259,7 +259,7 @@ pub fn style(cx: &mut App) {
         tokens.callout_background = p.accent.opacity(if p.dark { 0.12 } else { 0.07 });
         // Tables keep gpui-notion's own look, framed with a tinted header;
         // the preview draws the same.
-        tokens.table_header_background = p.ink(0.03);
+        tokens.table_header_background = p.accent.opacity(if p.dark { 0.09 } else { 0.06 });
         tokens.reduce_motion = p.reduce_motion;
     });
 }

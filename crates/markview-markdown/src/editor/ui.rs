@@ -98,25 +98,31 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
         row.bg(p.secondary_container)
             .text_color(p.on_secondary_container)
     } else {
-        row.hover(move |this| this.bg(p.secondary_container.opacity(0.55)))
+        row.hover(move |this| this.bg(p.ink(0.05)))
     }
 }
 
-/// A toolbar button: 2rem square, ghost by default, luminous accent wash when active.
+/// A toolbar button: 28px circular disc, ghost by default, distinct active pill disc.
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
-    let theme = cx.editor_theme();
     let p = crate::theme::Palette::current(cx);
+    let (active_bg, active_fg) = if p.dark {
+        (p.accent, p.on_accent)
+    } else {
+        (p.bg, p.accent)
+    };
     let button = div()
         .id(id)
-        .size(theme.rems(2.))
+        .size(px(28.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(crate::theme::RADIUS_PILL))
         .cursor_pointer();
     if active {
-        button.bg(p.accent_wash).text_color(p.accent)
+        button.bg(active_bg).text_color(active_fg)
     } else {
-        button.hover(move |this| this.bg(p.accent_wash.opacity(0.55)))
+        button
+            .text_color(p.on_primary_container)
+            .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
     }
 }
