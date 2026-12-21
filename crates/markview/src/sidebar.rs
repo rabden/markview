@@ -11,11 +11,11 @@ use gpui_kit::component::{Icon, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Doc, HEADER_HEIGHT, NewFile, OpenSettings, Save, ToggleSidebar, Workspace};
+use super::{Doc, HEADER_HEIGHT, NewFile, Open, OpenSettings, Save, ToggleSidebar, Workspace};
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
-use crate::theme::{Palette, RADIUS_CONTROL};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
 use gpui_ce_motion::Motion;
 
 /// zeron's sidebar width.
@@ -116,10 +116,10 @@ impl Workspace {
             let hover = p.element_hover;
             h_flex()
                 .id(id)
-                .h(px(30.))
-                .px(px(9.))
+                .h(px(32.))
+                .px(px(12.))
                 .gap(px(9.))
-                .rounded(px(RADIUS_CONTROL))
+                .rounded(px(RADIUS_PILL))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(p.text)
@@ -167,24 +167,71 @@ impl Workspace {
                 &p,
             ));
 
+        let open_hover = p.element_hover;
         let content = v_flex()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
-            .bg(p.surface)
+            .bg(p.shell_bg)
             .child(top)
             .child(
-                v_flex()
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .gap(px(2.))
+                h_flex()
+                    .px(px(12.))
+                    .pt(px(6.))
+                    .pb(px(6.))
+                    .gap(px(8.))
+                    .items_center()
                     .child(
-                        row("sidebar-open".into(), Icons::FolderOpen, "Open file")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                        h_flex()
+                            .id("sidebar-new")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(40.))
+                            .px(px(14.))
+                            .gap(px(8.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_CARD))
+                            .bg(p.primary_container)
+                            .text_color(p.on_primary_container)
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.opacity(0.92))
+                            .active(|style| style.opacity(0.84))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("New Markdown file")
+                                    .action(&NewFile, None)
+                                    .build(window, cx)
+                            })
+                            .child(Icon::new(Icons::FilePlus).flex_none().size(px(16.)).text_color(p.on_primary_container))
+                            .child(div().truncate().child("New file"))
+                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                     )
                     .child(
-                        row("sidebar-new".into(), Icons::FilePlus, "New file")
-                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                        h_flex()
+                            .id("sidebar-open")
+                            .flex_none()
+                            .h(px(40.))
+                            .px(px(14.))
+                            .gap(px(6.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_PILL))
+                            .bg(p.surface_raised)
+                            .text_color(p.text)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(open_hover))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Open Markdown file")
+                                    .action(&Open, None)
+                                    .build(window, cx)
+                            })
+                            .child(Icon::new(Icons::FolderOpen).flex_none().size(px(15.)).text_color(p.text))
+                            .child("Open")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                     ),
             )
             .child(
@@ -199,7 +246,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .border_t_1()
-                    .border_color(p.border.opacity(0.65))
+                    .border_color(p.border.opacity(0.45))
                     .p(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
@@ -239,7 +286,7 @@ impl Workspace {
                             .left(px(offset_x))
                             .w(px(SIDEBAR_WIDTH))
                             .overflow_hidden()
-                            .bg(p.surface)
+                            .bg(p.shell_bg)
                             .border_r_1()
                             .border_color(p.border.opacity(0.65 * border_alpha))
                             .shadow(vec![
@@ -264,9 +311,7 @@ impl Workspace {
                 .overflow_hidden()
                 .flex()
                 .justify_end()
-                .bg(p.surface)
-                .border_r_1()
-                .border_color(p.border.opacity(0.65 * border_alpha))
+                .bg(p.shell_bg)
                 .child(
                     div()
                         .flex_none()

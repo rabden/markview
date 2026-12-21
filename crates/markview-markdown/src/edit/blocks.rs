@@ -137,7 +137,7 @@ fn source_block(
                                 .flex_col()
                                 .rounded(px(crate::theme::RADIUS_CARD))
                                 .border_1()
-                                .border_color(p.border.opacity(0.75))
+                                .border_color(p.accent_glow)
                                 .bg(p.surface_overlay)
                                 .shadow(vec![
                                     BoxShadow::new(
@@ -170,15 +170,25 @@ fn source_block(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .px(px(8.))
-                                                .py(px(3.))
-                                                .rounded(px(crate::theme::RADIUS_CONTROL))
-                                                .bg(p.accent_wash)
-                                                .text_color(p.accent)
-                                                .child("Done")
-                                                .child(gpui_kit::component::kbd::Kbd::new(
-                                                    gpui_kit::Keystroke::parse("escape").unwrap(),
-                                                )),
+                                                .child(
+                                                    div()
+                                                        .px(px(12.))
+                                                        .py(px(3.))
+                                                        .rounded(px(crate::theme::RADIUS_PILL))
+                                                        .bg(p.accent)
+                                                        .text_color(p.on_accent)
+                                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                        .child("Done"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.))
+                                                        .py(px(3.))
+                                                        .rounded(px(crate::theme::RADIUS_PILL))
+                                                        .bg(p.surface_raised)
+                                                        .text_color(p.text_muted)
+                                                        .child("Esc"),
+                                                ),
                                         ),
                                 )
                                 .child(div().px(ctx.theme.block_padding).pb(ctx.theme.rems(0.625)).child(content))

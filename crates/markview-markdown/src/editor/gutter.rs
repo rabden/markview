@@ -37,7 +37,7 @@ impl Render for DragPreview {
         div()
             .px(theme.rems(0.625))
             .py(theme.rems(0.375))
-            .rounded(px(crate::theme::RADIUS_CONTROL))
+            .rounded(px(crate::theme::RADIUS_CARD))
             .bg(p.surface_overlay)
             .border_1()
             .border_color(p.border.opacity(0.75))
@@ -122,8 +122,11 @@ impl NotionEditor {
         controls
             .child(
                 div()
-                    .rounded(px(8.))
-                    .hover(move |this| this.bg(p.accent_wash.opacity(0.65)).text_color(p.accent))
+                    .rounded(px(crate::theme::RADIUS_PILL))
+                    .hover(move |this| {
+                        this.bg(p.secondary_container)
+                            .text_color(p.on_secondary_container)
+                    })
                     .child(
                         Button::new(("insert", id.0 as usize))
                             .ghost()
@@ -137,8 +140,11 @@ impl NotionEditor {
             )
             .child(
                 div()
-                    .rounded(px(8.))
-                    .hover(move |this| this.bg(p.accent_wash.opacity(0.65)).text_color(p.accent))
+                    .rounded(px(crate::theme::RADIUS_PILL))
+                    .hover(move |this| {
+                        this.bg(p.secondary_container)
+                            .text_color(p.on_secondary_container)
+                    })
                     .child(draggable(
                         Button::new(("drag", id.0 as usize))
                             .ghost()

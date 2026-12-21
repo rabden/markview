@@ -29,11 +29,14 @@ const EMOJI: &[u8] = include_bytes!("../assets/fonts/emoji/MarkviewEmoji.ttf");
 /// gpui-notion's body leading.
 pub const MD_LINE_RATIO: f32 = 1.6;
 
-/// Shared concentric corner radii for the shell, cards, controls, and dialogs.
+/// Shared Material 3 Expressive corner radii for shape tension across the
+/// shell, inset document sheet, segmented tonal stacks, controls, and dialogs.
 pub const RADIUS_PILL: f32 = 9999.0;
-pub const RADIUS_CONTROL: f32 = 10.0;
-pub const RADIUS_CARD: f32 = 16.0;
-pub const RADIUS_DIALOG: f32 = 20.0;
+pub const RADIUS_SEGMENT_INNER: f32 = 6.0;
+pub const RADIUS_CONTROL: f32 = 12.0;
+pub const RADIUS_CARD: f32 = 18.0;
+pub const RADIUS_SHEET: f32 = 22.0;
+pub const RADIUS_DIALOG: f32 = 28.0;
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Geist.ttf"),
@@ -190,9 +193,12 @@ pub struct Appearance {
 #[derive(Debug, Clone)]
 pub struct Palette {
     pub dark: bool,
-    /// Main content panel. Dark: the deepest plane. Light: white.
+    /// Outer window shell behind the inset document sheet (NotebookLM / Drive
+    /// tonal frame: near-black obsidian in dark, soft cool mist in light).
+    pub shell_bg: Hsla,
+    /// Main document sheet. Dark: deep neutral charcoal. Light: pure white.
     pub bg: Hsla,
-    /// Shell and sidebar: one step up from `bg` in dark, one step down in light.
+    /// Shell and sidebar rail: blends seamlessly with `shell_bg`.
     pub surface: Hsla,
     /// Borderless tonal card surface for grouped controls and recents.
     pub surface_card: Hsla,
@@ -217,6 +223,14 @@ pub struct Palette {
     /// Translucent luminous halo calibrated for light & dark surfaces.
     pub accent_glow: Hsla,
     pub accent_wash: Hsla,
+    /// Crisp ink on solid `accent` fills (dark ink on bright dark-mode accents).
+    pub on_accent: Hsla,
+    /// M3 Expressive primary container (squircle FABs, vibrant floating toolbar).
+    pub primary_container: Hsla,
+    pub on_primary_container: Hsla,
+    /// M3 Expressive secondary container (full-pill active nav & toggles).
+    pub secondary_container: Hsla,
+    pub on_secondary_container: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
     pub code_text: Hsla,
@@ -288,35 +302,48 @@ impl Palette {
             .unwrap_or_else(|| Palette::light(&Appearance::default()))
     }
 
-    /// Dark theme: deep low-glare graphite (#0f1116) with a 4-step tonal
-    /// hierarchy and hue-shifted luminous accent companions.
+    /// Dark theme: true achromatic obsidian shell (#090a0c) framing an
+    /// elevated charcoal document sheet (#131417) with M3 Expressive tonal
+    /// containers and hue-shifted luminous accent companions.
     pub fn dark(a: &Appearance) -> Self {
         let danger = oklch(0.704, 0.191, 22.216);
         let accent = a.accent.color(true);
         let accent_luminous = a.accent.luminous(true);
         let strong = mix(accent, black(), 0.18);
-        let text = hex_hsla(0xeceef4);
+        let text = hex_hsla(0xf0f1f4);
+        let shell_bg = hex_hsla(0x090a0c);
+        let bg = hex_hsla(0x131417);
+        let primary_container = hsla(accent.h, (accent.s * 0.54).min(0.64), 0.23, 1.0);
+        let on_primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.82).min(0.92), 0.88, 1.0);
+        let secondary_container = hsla(accent.h, (accent.s * 0.42).min(0.52), 0.19, 1.0);
+        let on_secondary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.78).min(0.88), 0.88, 1.0);
         Self {
             dark: true,
-            bg: hex_hsla(0x0f1116),
-            surface: hex_hsla(0x151820),
-            surface_card: hex_hsla(0x1a1d26),
-            surface_raised: hex_hsla(0x222633),
-            surface_overlay: hex_hsla(0x1d212b),
-            element_hover: hsla(0.62, 0.16, 0.92, 0.09),
-            element_active: hsla(0.62, 0.16, 0.92, 0.14),
-            border: hsla(0.0, 0.0, 1.0, 0.08),
-            border_strong: hsla(0.0, 0.0, 1.0, 0.15),
+            shell_bg,
+            bg,
+            surface: hex_hsla(0x0e0f12),
+            surface_card: hex_hsla(0x191b20),
+            surface_raised: hex_hsla(0x23262d),
+            surface_overlay: hex_hsla(0x1c1e24),
+            element_hover: hsla(0.0, 0.0, 1.0, 0.075),
+            element_active: hsla(0.0, 0.0, 1.0, 0.13),
+            border: hsla(0.0, 0.0, 1.0, 0.075),
+            border_strong: hsla(0.0, 0.0, 1.0, 0.14),
             text,
-            text_muted: hex_hsla(0xa2a8b8),
-            text_faint: hex_hsla(0x71788a),
+            text_muted: hex_hsla(0x9ea2ad),
+            text_faint: hex_hsla(0x6e727d),
             solid: text,
-            on_solid: hex_hsla(0x0f1116),
+            on_solid: shell_bg,
             accent,
             accent_strong: strong,
             accent_luminous,
-            accent_glow: accent_luminous.opacity(0.24),
+            accent_glow: accent_luminous.opacity(0.28),
             accent_wash: mix(accent, accent_luminous, 0.35).opacity(0.24),
+            on_accent: hex_hsla(0x090a0c),
+            primary_container,
+            on_primary_container,
+            secondary_container,
+            on_secondary_container,
             selection: accent_luminous.opacity(0.28),
             caret: accent_luminous,
             code_text: accent_luminous,
@@ -342,34 +369,46 @@ impl Palette {
         }
     }
 
-    /// Light theme: pure white reading canvas, calm cool-neutral tonal
-    /// surfaces, softer borders, and hue-shifted luminous accent washes.
+    /// Light theme: soft cool tonal outer shell (#eef2f8) framing a pure
+    /// white inset document sheet (#ffffff), with M3 Expressive pastel
+    /// containers and hue-shifted luminous accent washes.
     pub fn light(a: &Appearance) -> Self {
         let danger = oklch(0.577, 0.245, 27.325);
         let accent = a.accent.color(false);
         let accent_luminous = a.accent.luminous(false);
-        let text = hex_hsla(0x1f232b);
+        let text = hex_hsla(0x1b1e24);
+        let shell_bg = hex_hsla(0xeef2f8);
+        let primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.76).min(0.88), 0.90, 1.0);
+        let on_primary_container = hsla(accent.h, (accent.s * 0.92).min(0.96), 0.26, 1.0);
+        let secondary_container = hsla(accent.h, (accent.s * 0.68).min(0.82), 0.92, 1.0);
+        let on_secondary_container = hsla(accent.h, (accent.s * 0.88).min(0.94), 0.28, 1.0);
         Self {
             dark: false,
+            shell_bg,
             bg: hex_hsla(0xffffff),
-            surface: hex_hsla(0xf6f7fa),
-            surface_card: hex_hsla(0xf3f5f8),
-            surface_raised: hex_hsla(0xebedf2),
+            surface: hex_hsla(0xf0f3f9),
+            surface_card: hex_hsla(0xf1f4f9),
+            surface_raised: hex_hsla(0xe4e9f2),
             surface_overlay: hex_hsla(0xffffff),
-            element_hover: hsla(0.62, 0.15, 0.12, 0.055),
-            element_active: hsla(0.62, 0.15, 0.12, 0.095),
-            border: hsla(0.0, 0.0, 0.0, 0.075),
-            border_strong: hsla(0.0, 0.0, 0.0, 0.13),
+            element_hover: hsla(0.62, 0.18, 0.14, 0.055),
+            element_active: hsla(0.62, 0.18, 0.14, 0.10),
+            border: hsla(0.0, 0.0, 0.0, 0.07),
+            border_strong: hsla(0.0, 0.0, 0.0, 0.12),
             text,
-            text_muted: hex_hsla(0x555c6b),
-            text_faint: hex_hsla(0x767e8e),
-            solid: hex_hsla(0x1a1d24),
-            on_solid: hex_hsla(0xf8f9fb),
+            text_muted: hex_hsla(0x525866),
+            text_faint: hex_hsla(0x747b8a),
+            solid: hex_hsla(0x181b20),
+            on_solid: hex_hsla(0xffffff),
             accent,
             accent_strong: accent,
             accent_luminous,
-            accent_glow: accent_luminous.opacity(0.16),
-            accent_wash: mix(accent, accent_luminous, 0.40).opacity(0.11),
+            accent_glow: accent_luminous.opacity(0.20),
+            accent_wash: mix(accent, accent_luminous, 0.40).opacity(0.12),
+            on_accent: hex_hsla(0xffffff),
+            primary_container,
+            on_primary_container,
+            secondary_container,
+            on_secondary_container,
             selection: accent_luminous.opacity(0.20),
             caret: accent,
             code_text: accent,

@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::Workspace;
 use crate::settings::Layout;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
 
 /// Margin, beside the reading column, the rail needs before it shows.
 const RAIL_ROOM: f32 = 64.0;
@@ -265,13 +265,19 @@ impl Workspace {
                     .items_center()
                     .pl(px(10. + depth(entry) * 12.))
                     .pr(px(10.))
-                    .rounded(px(RADIUS_CONTROL))
+                    .rounded(px(RADIUS_PILL))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .text_color(if current { p.accent } else if depth(entry) == 0. { p.text } else { p.text_muted })
+                    .text_color(if current {
+                        p.on_secondary_container
+                    } else if depth(entry) == 0. {
+                        p.text
+                    } else {
+                        p.text_muted
+                    })
                     .when(current, |this| {
                         this.font_weight(FontWeight::MEDIUM)
-                            .bg(p.accent_wash)
+                            .bg(p.secondary_container)
                     })
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))

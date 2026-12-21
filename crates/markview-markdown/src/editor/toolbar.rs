@@ -7,8 +7,9 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement,
-    ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, deferred, div, px,
+    Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
+    Styled as _, Window, deferred, div, hsla, px,
 };
 
 use super::actions;
@@ -93,16 +94,33 @@ impl super::view::NotionEditor {
         let turn_into = turn_into.filter(|_| !in_cell);
         let has_turn_into = turn_into.is_some();
 
-        let toolbar = ui::popover_surface(cx)
+        let p = crate::theme::Palette::current(cx);
+        let toolbar = div()
             .rounded(px(crate::theme::RADIUS_PILL))
+            .bg(p.primary_container)
+            .text_color(p.on_primary_container)
+            .border_1()
+            .border_color(p.accent_glow)
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(14.), hsla(0., 0., 0., if p.dark { 0.48 } else { 0.16 }))
+                    .blur_radius(px(34.)),
+                BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.09 }))
+                    .blur_radius(px(10.)),
+            ])
             .flex()
             .flex_row()
             .items_center()
             .gap(cx.editor_theme().rems(0.125))
-            .px(cx.editor_theme().rems(0.375))
-            .py(cx.editor_theme().rems(0.25))
-            .children(turn_into)
-            .when(has_turn_into && marks, |this| this.child(separator(cx)))
+            .px(px(8.))
+            .py(px(5.))
+            .children(turn_into.map(|el| {
+                div()
+                    .rounded(px(crate::theme::RADIUS_PILL))
+                    .text_color(p.on_primary_container)
+                    .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
+                    .child(el)
+            }))
+            .when(has_turn_into && marks, |this| this.child(toolbar_separator(cx)))
             // markview: blocks whose text takes no marks (code, math, a
             // divider) get only "Turn into".
             .when(marks, |this| this.child(self.mark_button("bold", "Bold", MarkKind::Bold, &actions::ToggleBold, cx))
@@ -122,22 +140,34 @@ impl super::view::NotionEditor {
                 cx,
             ))
             .child(self.mark_button("code", "Code", MarkKind::Code, &actions::ToggleCode, cx))
-            .when(!in_cell, |this| this.child(separator(cx))
+            .when(!in_cell, |this| this.child(toolbar_separator(cx))
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
-                    Button::new("comment")
-                        .ghost()
-                        .small()
-                        .icon(ui::Lucide("message-square-plus"))
-                        .tooltip("Comment")
-                        .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
+                    div()
+                        .rounded(px(crate::theme::RADIUS_PILL))
+                        .text_color(p.on_primary_container)
+                        .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
+                        .child(
+                            Button::new("comment")
+                                .ghost()
+                                .small()
+                                .icon(ui::Lucide("message-square-plus"))
+                                .tooltip("Comment")
+                                .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
+                        ),
                 )
             })
             .child(self.render_link_button(cx))
             .child(self.render_color_menu(&focus, cx))
             .when_not(code_active, |this| {
-                this.child(separator(cx))
-                    .child(self.render_more_menu(&focus, cx))
+                this.child(toolbar_separator(cx))
+                    .child(
+                        div()
+                            .rounded(px(crate::theme::RADIUS_PILL))
+                            .text_color(p.on_primary_container)
+                            .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
+                            .child(self.render_more_menu(&focus, cx)),
+                    )
             })));
 
         Some(
@@ -204,19 +234,16 @@ impl super::view::NotionEditor {
         let active = self.is_mark_active(&kind, cx);
         let p = crate::theme::Palette::current(cx);
         // The action is only for the tooltip, which shows its key.
-        div()
-            .rounded(px(8.))
-            .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
-            .child(
-                Button::new(SharedString::from(format!("mark-{icon}")))
-                    .ghost()
-                    .small()
-                    .icon(Lucide(icon))
-                    .tooltip_with_action(label, action, Some(actions::CONTEXT))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_mark(kind.clone(), window, cx);
-                    })),
-            )
+        toolbar_pill_wrap(active, p).child(
+            Button::new(SharedString::from(format!("mark-{icon}")))
+                .ghost()
+                .small()
+                .icon(Lucide(icon))
+                .tooltip_with_action(label, action, Some(actions::CONTEXT))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_mark(kind.clone(), window, cx);
+                })),
+        )
     }
 
     /// Tiptap's "Turn into" dropdown. markview: listing only what the
@@ -313,17 +340,14 @@ impl super::view::NotionEditor {
     fn render_link_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.link_at_caret(cx).is_some();
         let p = crate::theme::Palette::current(cx);
-        div()
-            .rounded(px(8.))
-            .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
-            .child(
-                Button::new("link")
-                    .ghost()
-                    .small()
-                    .icon(Lucide("link"))
-                    .tooltip_with_action("Link", &actions::SetLink, Some(actions::CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx))),
-            )
+        toolbar_pill_wrap(active, p).child(
+            Button::new("link")
+                .ghost()
+                .small()
+                .icon(Lucide("link"))
+                .tooltip_with_action("Link", &actions::SetLink, Some(actions::CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx))),
+        )
     }
 
     /// Text and highlight swatches, as the template's color popover.
@@ -331,13 +355,11 @@ impl super::view::NotionEditor {
         let focus = focus.clone();
         let features = super::Features::of(cx);
         let text_colors = features.text_colors;
+        let p = crate::theme::Palette::current(cx);
         if !text_colors && !features.highlight_colors {
             // markview: one highlight, on or off.
             let active = self.active_marks(cx).iter().any(|kind| matches!(kind, MarkKind::Highlight(_)));
-            let p = crate::theme::Palette::current(cx);
-            return div()
-                .rounded(px(8.))
-                .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
+            return toolbar_pill_wrap(active, p)
                 .child(
                     Button::new("highlight")
                         .ghost()
@@ -348,31 +370,34 @@ impl super::view::NotionEditor {
                 )
                 .into_any_element();
         }
-        Button::new("color")
-            .ghost()
-            .small()
-            .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
-            .tooltip(if text_colors { "Color" } else { "Highlight" })
-            .dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu.action_context(focus.clone());
-                if !text_colors {
-                    return highlight_rows(menu.label("Highlight color"));
-                }
-                menu = menu.label("Text color");
-                for color in TextColor::ALL {
-                    menu = menu.menu_element(Box::new(actions::ApplyColor::Text(color)), move |_, cx| {
-                        swatch_row(
-                            color.label(),
-                            cx.editor_theme()
-                                .text_color(color)
-                                .unwrap_or(cx.theme().foreground),
-                            cx,
-                        )
-                    });
-                }
-                highlight_rows(menu.separator().label("Highlight color"))
-            })
-            .on_open_change(self.track_toolbar_menu(cx))
+        toolbar_pill_wrap(false, p)
+            .child(
+                Button::new("color")
+                    .ghost()
+                    .small()
+                    .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
+                    .tooltip(if text_colors { "Color" } else { "Highlight" })
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let mut menu = menu.action_context(focus.clone());
+                        if !text_colors {
+                            return highlight_rows(menu.label("Highlight color"));
+                        }
+                        menu = menu.label("Text color");
+                        for color in TextColor::ALL {
+                            menu = menu.menu_element(Box::new(actions::ApplyColor::Text(color)), move |_, cx| {
+                                swatch_row(
+                                    color.label(),
+                                    cx.editor_theme()
+                                        .text_color(color)
+                                        .unwrap_or(cx.theme().foreground),
+                                    cx,
+                                )
+                            });
+                        }
+                        highlight_rows(menu.separator().label("Highlight color"))
+                    })
+                    .on_open_change(self.track_toolbar_menu(cx)),
+            )
             .into_any_element()
     }
 
@@ -551,6 +576,31 @@ fn separator(cx: &App) -> impl IntoElement {
         .h(theme.rems(1.125))
         .mx(theme.rems(0.125))
         .bg(p.border.opacity(0.65))
+}
+
+fn toolbar_separator(cx: &App) -> impl IntoElement {
+    let theme = cx.editor_theme();
+    let p = crate::theme::Palette::current(cx);
+    div()
+        .w(px(1.))
+        .h(theme.rems(1.125))
+        .mx(theme.rems(0.125))
+        .bg(p.on_primary_container.opacity(0.16))
+}
+
+fn toolbar_pill_wrap(active: bool, p: crate::theme::Palette) -> gpui_kit::Div {
+    let (active_bg, active_fg) = if p.dark {
+        (p.accent, p.on_accent)
+    } else {
+        (p.bg, p.accent)
+    };
+    div()
+        .rounded(px(crate::theme::RADIUS_PILL))
+        .when(active, |this| this.bg(active_bg).text_color(active_fg))
+        .when(!active, |this| {
+            this.text_color(p.on_primary_container)
+                .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
+        })
 }
 
 /// A palette entry: the color, then its name.

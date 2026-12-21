@@ -91,13 +91,14 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
         .flex()
         .items_center()
         .gap(theme.rems(0.5))
-        .rounded(px(crate::theme::RADIUS_CONTROL))
+        .rounded(px(crate::theme::RADIUS_PILL))
         .cursor_pointer()
         .text_size(theme.ui_text_size);
     if selected {
-        row.bg(p.accent_wash).text_color(p.accent)
+        row.bg(p.secondary_container)
+            .text_color(p.on_secondary_container)
     } else {
-        row.hover(move |this| this.bg(p.accent_wash.opacity(0.55)))
+        row.hover(move |this| this.bg(p.secondary_container.opacity(0.55)))
     }
 }
 

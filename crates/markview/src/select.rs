@@ -25,7 +25,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
 
 actions!(markview_select, [SelectPrev, SelectNext, SelectFirst, SelectLast, SelectConfirm, SelectCancel]);
 
@@ -44,9 +44,9 @@ pub fn init(cx: &mut App) {
 }
 
 /// The trigger.
-const TRIGGER_HEIGHT: f32 = 30.0;
-const TRIGGER_RADIUS: f32 = RADIUS_CONTROL;
-const TRIGGER_PAD_X: f32 = 10.0;
+const TRIGGER_HEIGHT: f32 = 32.0;
+const TRIGGER_RADIUS: f32 = RADIUS_PILL;
+const TRIGGER_PAD_X: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.5;
 /// The list: its inner padding, rows, group headers and separators.
 const PAD: f32 = 6.0;
@@ -54,7 +54,7 @@ const ROW_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const PANEL_RADIUS: f32 = RADIUS_CARD;
-const ROW_RADIUS: f32 = PANEL_RADIUS - PAD;
+const ROW_RADIUS: f32 = RADIUS_PILL;
 /// In a row: room before the check column, the column, and the gap after.
 const ROW_PAD_X: f32 = 8.0;
 const CHECK_COLUMN: f32 = 14.0;
@@ -437,7 +437,7 @@ impl Select {
             BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.35 } else { 0.08 }) * alpha))
                 .blur_radius(px(8.0)),
         ];
-        let accent_text = white();
+        let active_text = p.on_secondary_container;
 
         let mut rows: Vec<AnyElement> = Vec::new();
         // The highlight plate, under the rows (in flow, giving its room back,
@@ -450,13 +450,7 @@ impl Select {
                 .h(px(ROW_HEIGHT))
                 .mb(px(-(plate_y + ROW_HEIGHT)))
                 .rounded(px(ROW_RADIUS))
-                .when(plate_on, |el| {
-                    el.bg(p.accent).shadow(vec![
-                        BoxShadow::new(px(0.0), px(1.0), p.accent_glow)
-                            .blur_radius(px(8.0))
-                            .spread_radius(px(-1.0)),
-                    ])
-                })
+                .when(plate_on, |el| el.bg(p.secondary_container))
                 .into_any_element(),
         );
         rows.push(div().flex_none().h(px(PAD)).into_any_element());
@@ -488,16 +482,16 @@ impl Select {
                 Entry::Option(ix) => {
                     let ix = *ix;
                     let choice = &self.choices[ix];
-                    // White where the plate lies under the row, so the text
-                    // turns as the plate glides in and out.
+                    // Tinted where the pill plate lies under the row, so text
+                    // turns smoothly as the plate glides in and out.
                     let under = if plate_on {
                         (1.0 - (plate_y - self.row_top(ix)).abs() / ROW_HEIGHT).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
-                    let fg = mix(p.text, accent_text, under);
-                    let quiet = mix(p.text_faint, accent_text.opacity(0.75), under);
-                    let check = mix(p.accent, accent_text, under);
+                    let fg = mix(p.text, active_text, under);
+                    let quiet = mix(p.text_faint, active_text.opacity(0.75), under);
+                    let check = mix(p.accent, active_text, under);
                     let size = self.text_size_of(ix);
                     rows.push(
                         h_flex()
@@ -647,7 +641,7 @@ impl Render for Select {
                     .w(px(200.0))
                     .h(px(TRIGGER_HEIGHT))
                     .pl(px(TRIGGER_PAD_X))
-                    .pr(px(8.0))
+                    .pr(px(10.0))
                     .gap(px(6.0))
                     .rounded(px(TRIGGER_RADIUS))
                     .bg(if open { pressed } else { rest })

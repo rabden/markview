@@ -22,7 +22,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::{Palette, RADIUS_CONTROL};
+use crate::theme::{Palette, RADIUS_PILL};
 
 actions!(markview_stepper, [StepDown, StepUp, StepMin, StepMax]);
 
@@ -43,10 +43,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// The track: as the segmented controls.
-const HEIGHT: f32 = 30.0;
-const RADIUS: f32 = RADIUS_CONTROL;
+const HEIGHT: f32 = 32.0;
+const RADIUS: f32 = RADIUS_PILL;
 const INSET: f32 = 2.0;
-const BUTTON_WIDTH: f32 = 32.0;
+const BUTTON_WIDTH: f32 = HEIGHT - INSET * 2.0;
 const VALUE_WIDTH: f32 = 58.0;
 const LINE: f32 = 18.0;
 /// Holding a button: the pause before it repeats, then the repeat rate.
@@ -191,7 +191,7 @@ impl Stepper {
             .flex_none()
             .w(px(BUTTON_WIDTH))
             .h(px(HEIGHT - INSET * 2.0))
-            .rounded(px(RADIUS - INSET))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()

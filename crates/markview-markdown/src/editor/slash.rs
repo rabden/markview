@@ -468,7 +468,7 @@ impl NotionEditor {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
                     theme.text_size,
-                    mix(cx.theme().muted_foreground, p.accent, on),
+                    mix(cx.theme().muted_foreground, p.on_secondary_container, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
@@ -518,7 +518,7 @@ impl NotionEditor {
                 ui::menu_row(false, cx)
                     .relative()
                     .id(("suggestion", index))
-                    .text_color(mix(cx.theme().foreground, p.accent, on))
+                    .text_color(mix(cx.theme().foreground, p.on_secondary_container, on))
                     .child(leading)
                     .child(item.title())
                     .child(measure)
@@ -580,10 +580,8 @@ impl NotionEditor {
                                                 .right_0()
                                                 .top(px(plate_y))
                                                 .h(px(plate_h))
-                                                .rounded(px(crate::theme::RADIUS_CONTROL))
-                                                .bg(p.accent_wash)
-                                                .border_1()
-                                                .border_color(p.accent.opacity(0.22)),
+                                                .rounded(px(crate::theme::RADIUS_PILL))
+                                                .bg(p.secondary_container),
                                         )
                                 })
                                 .children(rows),

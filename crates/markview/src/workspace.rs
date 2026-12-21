@@ -30,7 +30,7 @@ mod sidebar;
 mod outline;
 #[path = "drafts_menu.rs"]
 mod drafts_menu;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
 
 /// zeron's title bar height.
 const HEADER_HEIGHT: f32 = 38.;
@@ -362,26 +362,12 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
         .id(id)
         .relative()
         .flex_none()
-        .h(px(30.0))
-        .px(px(9.0))
+        .h(px(32.0))
+        .px(px(12.0))
         .gap(px(9.0))
-        .rounded(px(RADIUS_CONTROL))
+        .rounded(px(RADIUS_PILL))
         .cursor_pointer()
-        .when(current, |this| {
-            this.bg(p.accent_wash)
-                .border_1()
-                .border_color(p.accent_glow)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(7.0))
-                        .bottom(px(7.0))
-                        .w(px(2.5))
-                        .rounded_full()
-                        .bg(p.accent_luminous),
-                )
-        })
+        .when(current, |this| this.bg(p.secondary_container))
 }
 
 /// A small heading inside the library: "Drafts", "Files".
@@ -661,8 +647,8 @@ impl Workspace {
             outline_reveal: markview_markdown::spring::Spring::with(0.0, 620.0, 0.86),
             mode_thumb: std::cell::RefCell::new(markview_markdown::spring::Spring::with(0.0, 520.0, 0.8)),
             welcome_since: None,
-            library_list: crate::hover::HoverList::new(px(RADIUS_CONTROL)),
-            outline_list: crate::hover::HoverList::new(px(RADIUS_CONTROL)),
+            library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
+            outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             _scroll_observers: Vec::new(),
             draft_write: Task::ready(()),
             drafts: drafts_menu::entries(),
@@ -1669,7 +1655,7 @@ impl Workspace {
                 Icon::new(Icons::FileText)
                     .flex_none()
                     .size(px(15.0))
-                    .text_color(if current { p.accent } else { p.text_muted }),
+                    .text_color(if current { p.on_secondary_container } else { p.text_muted }),
             )
             .child(
                 div()
@@ -1677,8 +1663,8 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.0))
-                    .text_color(p.text)
-                    .when(current, |this| this.font_weight(FontWeight::MEDIUM))
+                    .text_color(if current { p.on_secondary_container } else { p.text })
+                    .when(current, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .child(name.clone()),
             )
             .children(drop_line)
@@ -1866,8 +1852,8 @@ impl Workspace {
             .icon(icon)
             .toggled(toggled)
             .selected(toggled)
-            .rounded(px(RADIUS_CONTROL))
-            .when(toggled, |b| b.text_color(p.accent));
+            .rounded(px(RADIUS_PILL))
+            .when(toggled, |b| b.text_color(p.on_secondary_container));
         let button = match &action {
             Some(action) => button.tooltip_with_action(tooltip, action.as_ref(), None),
             None => button.tooltip(tooltip),
@@ -1876,12 +1862,8 @@ impl Workspace {
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
         div()
-            .rounded(px(RADIUS_CONTROL))
-            .when(toggled, |el| {
-                el.bg(p.accent_wash)
-                    .border_1()
-                    .border_color(p.accent_glow)
-            })
+            .rounded(px(RADIUS_PILL))
+            .when(toggled, |el| el.bg(p.secondary_container))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(button.on_click(on_click))
     }
@@ -1891,22 +1873,20 @@ impl Workspace {
         width >= px(820.)
     }
 
-    /// The Preview / Edit switch, an Apple segmented control like the ones
-    /// in Settings: a recessed track and a raised thumb that springs between
-    /// the two halves. Each half's icon and name blend from muted to full
-    /// strength by how much of the thumb is under them, so the colour moves
-    /// with the thumb rather than jumping at the end; the chosen icon takes
-    /// the accent. Icons with their names when the header has room, icons
-    /// alone when it is narrow (the name then lives in the tooltip).
+    /// The Preview / Edit switch as an M3 Expressive Connected Button Group:
+    /// no outer track wrapper, two buttons side-by-side with a `3px` gap. The
+    /// active side morphs into a full pill (`RADIUS_PILL`) filled with
+    /// `p.accent` / `p.on_accent`; the inactive side keeps its outer edge pill-
+    /// rounded and its inner edge `RADIUS_SEGMENT_INNER` on `p.surface_raised`.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const HEIGHT: f32 = 28.0;
-        const INSET: f32 = 2.0;
-        const RADIUS: f32 = RADIUS_PILL;
         const TEXT: f32 = 13.0;
         const ICON: f32 = 14.0;
         const GAP: f32 = 6.0;
-        const PAD_X: f32 = 11.0;
-        const SQUARE: f32 = 32.0;
+        const PAD_X: f32 = 13.0;
+        const SQUARE: f32 = 34.0;
+        const GROUP_GAP: f32 = 3.0;
+        const PILL_MORPH: f32 = HEIGHT / 2.0;
 
         let p = Palette::of(cx).clone();
         let selected = if self.mode == Mode::Edit { 1usize } else { 0 };
@@ -1921,8 +1901,6 @@ impl Workspace {
         };
 
         let tabs: [(Icons, &'static str); 2] = [(Icons::Eye, "Preview"), (Icons::Pencil, "Edit")];
-        // Both halves as wide as the wider one, measured in the medium face
-        // the chosen half is drawn in, so the thumb never changes size.
         let segment = if labeled {
             let font = Font { family: p.font_sans.clone(), weight: FontWeight::MEDIUM, ..Font::default() };
             let widest = tabs
@@ -1947,37 +1925,14 @@ impl Workspace {
         } else {
             SQUARE
         };
-        let inner_h = HEIGHT - INSET * 2.0;
 
-        let track_bg = if p.dark { p.surface_raised } else { p.surface_card };
-        let thumb_bg = if p.dark { p.surface_overlay } else { p.bg };
-        let thumb_border = p.accent_glow;
-        let thumb_shadow = vec![
-            BoxShadow::new(px(0.0), px(1.5), hsla(0.0, 0.0, 0.0, if p.dark { 0.36 } else { 0.10 }))
-                .blur_radius(px(4.0)),
-            BoxShadow::new(px(0.0), px(3.0), p.accent.opacity(if p.dark { 0.18 } else { 0.10 }))
-                .blur_radius(px(10.0))
-                .spread_radius(px(-2.0)),
-        ];
-
-        let thumb = div()
-            .absolute()
-            .top(px(INSET))
-            .left(px(INSET + at * segment))
-            .w(px(segment))
-            .h(px(inner_h))
-            .rounded(px(RADIUS_PILL))
-            .bg(thumb_bg)
-            .border_1()
-            .border_color(thumb_border)
-            .shadow(thumb_shadow);
-
-        let halves = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
+        let hover_bg = p.element_hover;
+        let buttons = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
             let chosen = ix == selected;
-            // How much of the thumb sits under this half, 0 to 1.
-            let under = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
-            let ink = crate::select::mix(p.text_muted, p.accent, under);
-            let icon_ink = crate::select::mix(p.text_muted, p.accent, under);
+            let active_t = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
+            let bg = crate::select::mix(p.surface_raised, p.accent, active_t);
+            let ink = crate::select::mix(p.text_muted, p.on_accent, active_t);
+            let inner_r = RADIUS_SEGMENT_INNER + (PILL_MORPH - RADIUS_SEGMENT_INNER) * active_t;
             let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
             div()
                 .id(("mode-tab", ix))
@@ -1989,18 +1944,25 @@ impl Workspace {
                 .justify_center()
                 .gap(px(GAP))
                 .w(px(segment))
-                .h(px(inner_h))
+                .h(px(HEIGHT))
                 .flex_none()
-                .rounded(px(RADIUS_PILL))
+                .when(chosen, |el| el.rounded(px(RADIUS_PILL)))
+                .when(!chosen && ix == 0, |el| {
+                    el.rounded_l(px(RADIUS_PILL)).rounded_r(px(inner_r))
+                })
+                .when(!chosen && ix == 1, |el| {
+                    el.rounded_l(px(inner_r)).rounded_r(px(RADIUS_PILL))
+                })
+                .bg(bg)
                 .text_size(px(TEXT))
-                .font_weight(if under > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .font_weight(if active_t > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(ink)
                 .when(!chosen, |el| {
                     el.cursor_pointer()
-                        .hover(|style| style.text_color(p.text))
-                        .active(|style| style.bg(p.ink(0.05)))
+                        .hover(move |style| style.bg(hover_bg).text_color(p.text))
+                        .active(|style| style.opacity(0.88))
                 })
-                .child(Icon::new(icon).size(px(ICON)).text_color(icon_ink))
+                .child(Icon::new(icon).size(px(ICON)).text_color(ink))
                 .when(labeled, |el| el.child(label))
                 .tooltip(move |window, cx| {
                     Tooltip::new(label)
@@ -2015,18 +1977,12 @@ impl Workspace {
             .id("mode-tabs")
             .role(Role::RadioGroup)
             .aria_label("Mode")
-            .relative()
             .flex_none()
             .h(px(HEIGHT))
-            .w(px(segment * 2.0 + INSET * 2.0))
-            .rounded(px(RADIUS))
-            .bg(track_bg)
-            // A press anywhere on the track stays with it, as on the icon
-            // buttons, so the title bar does not start a window move.
+            .gap(px(GROUP_GAP))
+            .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(thumb)
-            // After the thumb, so the labels paint over it as it slides.
-            .child(h_flex().absolute().top(px(INSET)).left(px(INSET)).children(halves))
+            .children(buttons)
             .into_any_element()
     }
 
@@ -2398,95 +2354,129 @@ impl Workspace {
             .items_center()
             .justify_center()
             .p(px(32.))
-            .pb(px(64.))
+            .pb(px(56.))
             .child(
                 v_flex()
                     .items_center()
-                    .gap(px(24.))
+                    .gap(px(30.))
                     .opacity(progress)
                     .mt(px(d))
                     .mb(px(-d))
                     .child(
                         v_flex()
                             .items_center()
-                            .gap(px(14.))
+                            .gap(px(16.))
                             .child(
-                                h_flex()
+                                div()
+                                    .size(px(56.))
+                                    .rounded(px(RADIUS_CARD))
+                                    .bg(linear_gradient(
+                                        135.0,
+                                        linear_color_stop(p.accent_luminous, 0.0),
+                                        linear_color_stop(p.accent, 1.0),
+                                    ))
+                                    .border_1()
+                                    .border_color(p.accent_glow)
+                                    .shadow(vec![
+                                        BoxShadow::new(px(0.), px(8.), p.accent_luminous.opacity(if p.dark { 0.34 } else { 0.24 })).blur_radius(px(28.)),
+                                        BoxShadow::new(px(0.), px(2.), p.accent.opacity(if p.dark { 0.26 } else { 0.16 })).blur_radius(px(8.)),
+                                    ])
+                                    .flex()
                                     .items_center()
-                                    .gap(px(14.))
+                                    .justify_center()
+                                    .flex_none()
+                                    .child(Icon::new(Icons::BookOpenText).size(px(26.)).text_color(p.on_accent)),
+                            )
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap(px(8.))
                                     .child(
                                         div()
-                                            .size(px(40.))
-                                            .rounded(px(12.))
-                                            .bg(linear_gradient(
-                                                135.0,
-                                                linear_color_stop(p.accent_wash, 0.0),
-                                                linear_color_stop(p.accent_glow, 1.0),
-                                            ))
-                                            .border_1()
-                                            .border_color(p.accent_luminous.opacity(0.28))
-                                            .shadow(vec![
-                                                BoxShadow::new(px(0.), px(3.), p.accent_luminous.opacity(0.20)).blur_radius(px(12.)),
-                                                BoxShadow::new(px(0.), px(1.), p.accent.opacity(0.14)).blur_radius(px(3.)),
-                                            ])
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .flex_none()
-                                            .child(Icon::new(Icons::BookOpenText).size(px(20.)).text_color(p.accent)),
+                                            .text_size(px(36.))
+                                            .line_height(px(40.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text)
+                                            .child("markview"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(28.))
-                                            .line_height(px(32.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child("markview"),
+                                            .text_size(px(14.5))
+                                            .text_color(p.text_muted)
+                                            .text_center()
+                                            .child("Read Markdown cleanly. Edit it like a Notion page."),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .text_color(p.text_muted)
-                                    .text_center()
-                                    .child("Read Markdown cleanly. Edit it like a Notion page."),
                             ),
                     )
                     .when(top_bar, |this| {
                         this.child(
                             h_flex()
-                                .gap(px(10.))
+                                .p(px(5.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.surface_card)
+                                .border_1()
+                                .border_color(p.border.opacity(0.65))
+                                .shadow(vec![
+                                    BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.07 })).blur_radius(px(18.)),
+                                ])
                                 .child(
-                                    Button::new("welcome-open")
-                                        .primary()
+                                    h_flex()
+                                        .id("welcome-open")
+                                        .h(px(40.))
+                                        .px(px(18.))
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .justify_center()
                                         .rounded(px(RADIUS_PILL))
-                                        .label("Open Markdown file")
-                                        .icon(Icons::FolderOpen)
+                                        .bg(p.accent)
+                                        .text_color(p.on_accent)
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .cursor_pointer()
+                                        .hover(|style| style.opacity(0.92))
+                                        .active(|style| style.opacity(0.84))
+                                        .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.on_accent))
+                                        .child("Open Markdown file")
                                         .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                                 )
                                 .child(
-                                    Button::new("welcome-new")
-                                        .secondary()
+                                    h_flex()
+                                        .id("welcome-new")
+                                        .h(px(40.))
+                                        .px(px(18.))
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .justify_center()
                                         .rounded(px(RADIUS_PILL))
-                                        .label("New file")
-                                        .icon(Icons::FilePlus)
+                                        .bg(p.primary_container)
+                                        .text_color(p.on_primary_container)
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .cursor_pointer()
+                                        .hover(|style| style.opacity(0.92))
+                                        .active(|style| style.opacity(0.84))
+                                        .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
+                                        .child("New file")
                                         .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                                 ),
                         )
                     })
                     .when(show_library, |this| {
                         let hover = p.element_hover;
+                        let count = self.library.len().min(6);
                         this.child(
                             v_flex()
-                                .w(px(440.))
+                                .w(px(460.))
                                 .max_w_full()
-                                .gap(px(2.))
+                                .gap(px(3.))
                                 .child(
                                     div()
-                                        .px(px(10.))
-                                        .pb(px(4.))
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .px(px(14.))
+                                        .pb(px(5.))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_faint)
                                         .child("Library"),
                                 )
@@ -2494,18 +2484,30 @@ impl Workspace {
                                     let name = library_name(&path);
                                     let dir = path.parent().map(short_dir).unwrap_or_default();
                                     let group = SharedString::from(format!("welcome-recent-{i}"));
+                                    let single = count == 1;
+                                    let first = i == 0;
+                                    let last = i == count - 1;
                                     h_flex()
                                         .id(("recent", i))
                                         .group(group.clone())
-                                        .h(px(36.))
-                                        .px(px(12.))
-                                        .gap(px(10.))
-                                        .rounded(px(RADIUS_CONTROL))
-                                        .bg(p.surface_card.opacity(0.5))
+                                        .h(px(42.))
+                                        .px(px(16.))
+                                        .gap(px(12.))
+                                        .when(single, |el| el.rounded(px(20.)))
+                                        .when(!single && first, |el| {
+                                            el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                        })
+                                        .when(!single && last, |el| {
+                                            el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
+                                        })
+                                        .when(!single && !first && !last, |el| {
+                                            el.rounded(px(RADIUS_SEGMENT_INNER))
+                                        })
+                                        .bg(p.surface_card)
                                         .cursor_pointer()
                                         .hover(move |style| style.bg(hover))
                                         .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
-                                        .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).child(name))
+                                        .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -2912,36 +2914,50 @@ impl Render for Workspace {
             .relative()
             .overflow_hidden()
             .items_start()
-            .bg(p.surface)
+            .bg(p.shell_bg)
             .text_color(p.text)
             .font_family(p.font_sans.clone())
             .children(docked_sidebar)
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_hidden()
-                    .bg(p.bg)
-                    .child(header)
-                    .children(self.render_banner(cx))
-                    // The body host carries the docked card's reserve as
-                    // right padding — the reading column shifts left by it,
-                    // while the absolutely placed card anchors to the
-                    // padding box and keeps the window's right edge.
+                    .pr(px(10.))
+                    .pb(px(10.))
+                    .when(!sidebar_frame.is_some_and(|f| !f.overlay && f.docked_width > 0.5), |el| {
+                        el.pl(px(10.))
+                    })
                     .child(
-                        div()
-                            .id("body-host")
-                            .w_full()
-                            .flex_1()
+                        v_flex()
+                            .size_full()
                             .min_w_0()
                             .min_h_0()
+                            .rounded(px(RADIUS_SHEET))
+                            .border_1()
+                            .border_color(p.border.opacity(0.65))
                             .overflow_hidden()
-                            .relative()
-                            .pr(px(reserve))
-                            .child(body)
-                            .children(rail)
-                            .children(recents),
+                            .bg(p.bg)
+                            .child(header)
+                            .children(self.render_banner(cx))
+                            // The body host carries the docked card's reserve as
+                            // right padding — the reading column shifts left by it,
+                            // while the absolutely placed card anchors to the
+                            // padding box and keeps the window's right edge.
+                            .child(
+                                div()
+                                    .id("body-host")
+                                    .w_full()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .relative()
+                                    .pr(px(reserve))
+                                    .child(body)
+                                    .children(rail)
+                                    .children(recents),
+                            ),
                     ),
             )
             .children(overlay_sidebar)

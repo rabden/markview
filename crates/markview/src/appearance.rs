@@ -30,8 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::assets::Icons;
-use crate::motion::{self, Animator, MotionTarget};
-use gpui_ce_motion::Motion;
+use crate::motion::{self, Animator};
 use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
 use crate::stepper::Stepper;
@@ -39,7 +38,7 @@ use crate::settings::{
     self, CONTENT_WIDTHS, Layout, MD_FONT_SIZES, Settings, UI_SIZES, nearest_choice,
     nearest_size_ix,
 };
-use crate::theme::{self, AccentPreset, Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::theme::{self, AccentPreset, Palette, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER};
 use markview_markdown::fonts;
 use markview_markdown::spring::Spring;
 
@@ -132,15 +131,15 @@ const PAGE_PAD_TOP: f32 = 22.0;
 const REVEAL_MARGIN: f32 = 12.0;
 /// One arrow-key step in the content pane.
 const SCROLL_STEP: f32 = 48.0;
-/// Segmented controls: the track's height and corner radius, the gap
-/// between track and thumb, the label size, the room either side of the
-/// widest label, and the narrowest a segment gets.
-const SEGMENT_HEIGHT: f32 = 30.0;
-const SEGMENT_RADIUS: f32 = RADIUS_CONTROL;
-const SEGMENT_INSET: f32 = 2.0;
+/// Connected button group (segmented controls): matches Select & Stepper height.
+const SEGMENT_HEIGHT: f32 = 32.0;
+const SEGMENT_GAP: f32 = 3.0;
 const SEGMENT_TEXT: f32 = 13.0;
 const SEGMENT_PAD_X: f32 = 14.0;
 const SEGMENT_MIN_WIDTH: f32 = 64.0;
+/// Android 16 / M3 Expressive segmented tonal stack geometry.
+const STACK_OUTER_RADIUS: f32 = 20.0;
+const STACK_GAP: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
@@ -199,11 +198,6 @@ enum Choice {
     InterfaceSize,
     Motion,
     ReadingWidth,
-}
-
-impl Choice {
-    /// The segmented controls, in the order their sliding thumbs are kept.
-    const SEGMENTED: [Self; 3] = [Self::InterfaceSize, Self::Motion, Self::ReadingWidth];
 }
 
 const SCHEMES: [(Option<bool>, &str, Icons); 3] = [
@@ -321,8 +315,6 @@ pub struct SettingsDialog {
     language_select: Entity<Select>,
     /// The document text size.
     text_stepper: Entity<Stepper>,
-    /// The sliding thumb of each segmented control, by `Choice::SEGMENTED`.
-    segment_motion: RefCell<[Animator; 3]>,
     /// The content pane: a tab stop only on pages without controls, so the
     /// keyboard can still scroll them.
     content_focus: FocusHandle,
@@ -393,7 +385,6 @@ impl SettingsDialog {
                 size_focus: handles(UI_SIZES.len(), cx),
                 motion_focus: handles(MOTION.len(), cx),
                 width_focus: handles(CONTENT_WIDTHS.len(), cx),
-                segment_motion: RefCell::new(std::array::from_fn(|_| Animator::new())),
                 text_stepper: {
                     let this = cx.entity().downgrade();
                     cx.new(|cx| {
@@ -623,8 +614,10 @@ impl SettingsDialog {
 
     // -- Building blocks ----------------------------------------------------
 
-    /// A labelled card of rows. `ix` is its place on the page.
+    /// A labelled Android 16 / M3 Expressive segmented tonal stack of rows.
+    /// `ix` is its place on the page.
     fn card(&self, ix: usize, title: &'static str, rows: Vec<AnyElement>, p: &Palette) -> impl IntoElement {
+        let len = rows.len();
         v_flex()
             .id(SharedString::from(format!("card-{title}")))
             .track_focus(&self.card_focus[ix])
@@ -641,16 +634,27 @@ impl SettingsDialog {
             )
             .child(
                 v_flex()
-                    .rounded(px(RADIUS_CARD))
-                    .bg(p.surface_card)
+                    .gap(px(STACK_GAP))
                     .children(rows.into_iter().enumerate().map(move |(r, row)| {
                         let tracked = self.row_focus[ix].get(r);
                         let row_bounds = self.row_bounds.clone();
                         let header_top = self.header_top.clone();
                         div()
                             .relative()
+                            .bg(p.surface_card)
+                            .overflow_hidden()
+                            .map(|el| {
+                                if len == 1 {
+                                    el.rounded(px(STACK_OUTER_RADIUS))
+                                } else if r == 0 {
+                                    el.rounded_t(px(STACK_OUTER_RADIUS)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                } else if r == len - 1 {
+                                    el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(STACK_OUTER_RADIUS))
+                                } else {
+                                    el.rounded(px(RADIUS_SEGMENT_INNER))
+                                }
+                            })
                             .when_some(tracked, |el, handle| el.track_focus(handle))
-                            .when(r > 0, |el| el.border_t_1().border_color(p.border.opacity(0.55)))
                             .child(row)
                             .when(tracked.is_some(), |el| {
                                 el.child(
@@ -763,10 +767,8 @@ impl SettingsDialog {
                 .right_0()
                 .top(px(plate_y))
                 .h(px(NAV_ROW))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(p.accent_wash)
-                .border_1()
-                .border_color(p.accent.opacity(0.16)),
+                .rounded(px(RADIUS_PILL))
+                .bg(p.secondary_container),
         );
         v_flex()
             .id("settings-sections")
@@ -782,9 +784,7 @@ impl SettingsDialog {
             }))
             .flex_none()
             .h_full()
-            .bg(p.surface)
-            .border_r_1()
-            .border_color(p.border.opacity(0.55))
+            .bg(p.shell_bg)
             .px(px(12.0))
             .pt(px(18.0))
             .child(plate)
@@ -803,22 +803,22 @@ impl SettingsDialog {
                     .relative()
                     .h(px(NAV_ROW))
                     .when(ix > 0, |el| el.mt(px(NAV_GAP)))
-                    .px(px(10.0))
+                    .px(px(14.0))
                     .gap(px(10.0))
                     .when(compact, |el| el.justify_center().px_0())
-                    .rounded(px(RADIUS_CONTROL))
+                    .rounded(px(RADIUS_PILL))
                     .text_size(px(13.5))
                     .cursor_pointer()
-                    .when(active, |el| el.text_color(p.text).font_weight(FontWeight::MEDIUM))
+                    .when(active, |el| el.text_color(p.on_secondary_container).font_weight(FontWeight::SEMIBOLD))
                     .when(!active, |el| {
                         el.text_color(p.text_muted)
                             .hover(|style| style.bg(p.element_hover).text_color(p.text))
                     })
-                    .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
+                    .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
                     .child(
                         Icon::new(section.icon())
                             .size(px(16.0))
-                            .text_color(if active { p.accent_luminous } else { p.text_muted }),
+                            .text_color(if active { p.on_secondary_container } else { p.text_muted }),
                     )
                     .when(!compact, |el| el.child(section.title()))
                     .when(compact, |el| {
@@ -839,12 +839,11 @@ impl SettingsDialog {
 
     }
 
-    /// A segmented control in the Apple style: one recessed track, equal
-    /// segments, and a raised thumb under the chosen one that slides (on a
-    /// spring) when the choice changes. Hairline separators part the
-    /// segments and fade where the thumb passes. It is a radio group, like
-    /// the cards: only the chosen segment is a tab stop, the arrow keys move
-    /// the choice, and the focus ring goes around the whole track.
+    /// An M3 Expressive Connected Button Group: `gap(3px)` between options,
+    /// unselected items use `surface_raised` with tight `RADIUS_SEGMENT_INNER`
+    /// inner corners (and `RADIUS_PILL` outer corners on first/last), while
+    /// the selected option morphs into a full pill filled with `accent` and
+    /// `on_accent`.
     fn segmented(
         &self,
         choice: Choice,
@@ -886,59 +885,6 @@ impl SettingsDialog {
             .fold(0.0_f32, f32::max);
         let segment = (widest + SEGMENT_PAD_X * 2.0).ceil().max(SEGMENT_MIN_WIDTH);
 
-        // The thumb's left edge, in segments, on a spring.
-        let slot = Choice::SEGMENTED.iter().position(|c| *c == choice).unwrap_or_default();
-        let frame = self.segment_motion.borrow_mut()[slot].sample(
-            Motion::new(MotionTarget::default().x(selected as f32)).transition(motion::spring()),
-            p.reduce_motion,
-        );
-        if frame.is_animating() {
-            window.request_animation_frame();
-            cx.notify();
-        }
-        let at = frame.target().x_px();
-
-        let track_bg = p.ink(if p.dark { 0.08 } else { 0.055 });
-        let thumb_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.15) } else { white() };
-        let thumb_border = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { hsla(0.0, 0.0, 0.0, 0.05) };
-        let thumb_shadow = vec![
-            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.10 }))
-                .blur_radius(px(2.5)),
-            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.20 } else { 0.06 }))
-                .blur_radius(px(8.0))
-                .spread_radius(px(-2.0)),
-        ];
-        let separator = p.ink(if p.dark { 0.14 } else { 0.12 });
-        let inner_h = SEGMENT_HEIGHT - SEGMENT_INSET * 2.0;
-
-        let thumb = div()
-            .absolute()
-            .top(px(SEGMENT_INSET))
-            .left(px(SEGMENT_INSET + at * segment))
-            .w(px(segment))
-            .h(px(inner_h))
-            .rounded(px(SEGMENT_RADIUS - SEGMENT_INSET))
-            .bg(thumb_bg)
-            .border_1()
-            .border_color(thumb_border)
-            .shadow(thumb_shadow);
-
-        // Separator `k` sits between segments k-1 and k; it is hidden under
-        // and right beside the thumb, and fades in over the last segment
-        // of distance as the thumb moves away.
-        let separators = (1..count).map(|k| {
-            let k_f = k as f32;
-            let distance = if k_f < at { at - k_f } else if k_f > at + 1.0 { k_f - at - 1.0 } else { 0.0 };
-            div()
-                .absolute()
-                .top(px(SEGMENT_HEIGHT / 2.0 - 7.0))
-                .left(px(SEGMENT_INSET + k_f * segment - 0.5))
-                .w(px(1.0))
-                .h(px(14.0))
-                .bg(separator)
-                .opacity(distance.clamp(0.0, 1.0))
-        });
-
         let segments = labels.iter().enumerate().map(|(ix, label)| {
             let chosen = ix == selected;
             let handle = &handles[ix];
@@ -956,16 +902,27 @@ impl SettingsDialog {
                 .items_center()
                 .justify_center()
                 .w(px(segment))
-                .h(px(inner_h))
+                .h(px(SEGMENT_HEIGHT))
                 .flex_none()
-                .rounded(px(SEGMENT_RADIUS - SEGMENT_INSET))
+                .map(|el| {
+                    if chosen || count == 1 {
+                        el.rounded(px(RADIUS_PILL))
+                    } else if ix == 0 {
+                        el.rounded_l(px(RADIUS_PILL)).rounded_r(px(RADIUS_SEGMENT_INNER))
+                    } else if ix == count - 1 {
+                        el.rounded_l(px(RADIUS_SEGMENT_INNER)).rounded_r(px(RADIUS_PILL))
+                    } else {
+                        el.rounded(px(RADIUS_SEGMENT_INNER))
+                    }
+                })
+                .bg(if chosen { p.accent } else { p.surface_raised })
                 .text_size(px(SEGMENT_TEXT))
                 .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(if chosen { p.text } else { p.text_muted })
+                .text_color(if chosen { p.on_accent } else { p.text_muted })
                 .when(!chosen, |el| {
                     el.cursor_pointer()
-                        .hover(|style| style.text_color(p.text))
-                        .active(|style| style.bg(p.ink(0.05)))
+                        .hover(|style| style.bg(p.element_hover).text_color(p.text))
+                        .active(|style| style.bg(p.element_active))
                 })
                 .child(*label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -977,32 +934,19 @@ impl SettingsDialog {
                 .on_action(cx.listener(move |this, _: &ChoiceSelect, window, cx| this.select_focused(choice, window, cx)))
         });
 
-        let track = h_flex()
+        let group = h_flex()
             .id(SharedString::from(format!("{choice:?}-track")))
             .role(Role::RadioGroup)
             .aria_label(title)
             .relative()
             .flex_none()
             .h(px(SEGMENT_HEIGHT))
-            .w(px(segment * count as f32 + SEGMENT_INSET * 2.0))
-            .px(px(SEGMENT_INSET))
-            .rounded(px(SEGMENT_RADIUS))
-            .bg(track_bg)
-            .child(thumb)
-            .children(separators)
-            // Absolute like the thumb, and after it, so the labels paint
-            // over the thumb as it slides beneath them.
-            .child(
-                h_flex()
-                    .absolute()
-                    .top(px(SEGMENT_INSET))
-                    .left(px(SEGMENT_INSET))
-                    .children(segments),
-            );
+            .gap(px(SEGMENT_GAP))
+            .children(segments);
 
         div()
             .relative()
-            .child(track)
+            .child(group)
             .when(focused && self.keyboard_nav, |el| {
                 el.child(
                     div()
@@ -1011,9 +955,14 @@ impl SettingsDialog {
                         .left(px(-3.0))
                         .right(px(-3.0))
                         .bottom(px(-3.0))
-                        .rounded(px(SEGMENT_RADIUS + 3.0))
+                        .rounded(px(RADIUS_PILL))
                         .border_2()
-                        .border_color(p.accent),
+                        .border_color(p.accent_luminous)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
+                                .blur_radius(px(8.0))
+                                .spread_radius(px(1.0)),
+                        ]),
                 )
             })
             .into_any_element()
@@ -1897,6 +1846,10 @@ fn tab_stop(handle: &FocusHandle, stop: bool) -> FocusHandle {
 /// The visible focus indicator for the controls drawn here: a 2 px ring in
 /// the accent, just outside the element, as gpui-kit's own controls show.
 fn focus_ring<E: Styled + ParentElement>(element: E, p: &Palette) -> E {
+    focus_ring_rounded(element, p, RADIUS_CONTROL + 3.0)
+}
+
+fn focus_ring_rounded<E: Styled + ParentElement>(element: E, p: &Palette, radius: f32) -> E {
     element.child(
         div()
             .absolute()
@@ -1904,7 +1857,7 @@ fn focus_ring<E: Styled + ParentElement>(element: E, p: &Palette) -> E {
             .left(px(-3.0))
             .right(px(-3.0))
             .bottom(px(-3.0))
-            .rounded(px(RADIUS_CONTROL + 3.0))
+            .rounded(px(radius))
             .border_2()
             .border_color(p.accent_luminous)
             .shadow(vec![
