@@ -257,34 +257,20 @@ impl Workspace {
                             .gap(px(8.))
                             .items_center()
                             .rounded(px(RADIUS_PILL))
-                            .bg(p.surface_raised.opacity(if p.dark { 0.80 } else { 0.90 }))
-                            .border_1()
-                            .border_color(p.border.opacity(0.45))
+                            .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
                             .text_size(px(12.5))
                             .text_color(p.text_faint)
                             .cursor_pointer()
                             .hover({
                                 let hover = p.element_hover;
-                                let hover_border = p.accent.opacity(0.35);
-                                move |style| style.bg(hover).border_color(hover_border)
+                                move |style| style.bg(hover)
                             })
                             .active(|style| style.opacity(0.86))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Search library (Ctrl+K)").build(window, cx)
+                            })
                             .child(Icon::new(Icons::Search).flex_none().size(px(13.)).text_color(p.text_faint))
                             .child(div().flex_1().min_w_0().truncate().child("Search library…"))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(px(5.))
-                                    .py(px(1.))
-                                    .rounded(px(5.))
-                                    .bg(p.shell_bg.opacity(0.85))
-                                    .border_1()
-                                    .border_color(p.border.opacity(0.5))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_muted)
-                                    .child("Ctrl+K"),
-                            )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
                     ),
             )
@@ -337,8 +323,6 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .border_t_1()
-                    .border_color(p.border.opacity(0.45))
                     .p(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
@@ -348,14 +332,6 @@ impl Workspace {
                                     .action(&OpenSettings, None)
                                     .build(window, cx)
                             })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(p.font_mono.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(p.text_faint.opacity(0.85))
-                                    .child("Ctrl+,"),
-                            )
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             );
@@ -395,12 +371,7 @@ impl Workspace {
                             .bg(p.shell_bg)
                             .border_r_1()
                             .border_color(p.border.opacity(0.65 * border_alpha))
-                            .shadow(vec![
-                                BoxShadow::new(px(6.), px(0.), hsla(0., 0., 0., (if p.dark { 0.44 } else { 0.14 }) * reveal))
-                                    .blur_radius(px(28.)),
-                                BoxShadow::new(px(1.), px(0.), hsla(0., 0., 0., (if p.dark { 0.28 } else { 0.06 }) * reveal))
-                                    .blur_radius(px(6.)),
-                            ])
+                            .shadow(p.elevation_popover())
                             .occlude()
                             .child(div().size_full().opacity(content_opacity).child(content)),
                     )
@@ -575,9 +546,7 @@ impl Workspace {
                                                 .px(px(7.))
                                                 .py(px(1.5))
                                                 .rounded(px(RADIUS_PILL))
-                                                .bg(p.secondary_container.opacity(0.85))
-                                                .border_1()
-                                                .border_color(p.border.opacity(0.6))
+                                                .bg(p.secondary_container.opacity(0.65))
                                                 .text_size(px(10.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.on_secondary_container)
@@ -603,13 +572,7 @@ impl Workspace {
                                     h_flex()
                                         .id("sidebar-reading-stats")
                                         .flex_none()
-                                        .h(px(24.))
-                                        .px(px(9.))
                                         .items_center()
-                                        .rounded(px(RADIUS_PILL))
-                                        .bg(p.ink(0.035))
-                                        .border_1()
-                                        .border_color(p.border.opacity(0.45))
                                         .text_size(px(11.5))
                                         .text_color(p.text_faint)
                                         .tooltip(move |window, cx| {

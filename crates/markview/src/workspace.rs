@@ -270,7 +270,7 @@ impl Render for LibraryDragPreview {
             .border_1()
             .border_color(p.accent.opacity(0.45))
             .bg(p.surface_overlay)
-            .shadow_lg()
+            .shadow(p.elevation_popover())
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
@@ -386,27 +386,19 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
 }
 
 /// A small heading inside the library: "Pinned", "Drafts", "Files".
-fn library_section(label: &'static str, count: usize, p: &Palette) -> Div {
+fn library_section(label: &'static str, p: &Palette) -> Div {
     h_flex()
         .flex_none()
         .px(px(12.0))
         .pt(px(10.0))
         .pb(px(4.0))
         .items_center()
-        .justify_between()
         .child(
             div()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_faint)
                 .child(label),
-        )
-        .child(
-            div()
-                .font_family(p.font_mono.clone())
-                .text_size(px(10.5))
-                .text_color(p.text_faint.opacity(0.8))
-                .child(count.to_string()),
         )
 }
 
@@ -421,8 +413,6 @@ fn kbd_chip(label: impl Into<SharedString>, p: &Palette) -> Div {
         .justify_center()
         .rounded(px(5.0))
         .bg(p.ink(0.06))
-        .border_1()
-        .border_color(p.border.opacity(0.7))
         .font_family(p.font_mono.clone())
         .text_size(px(10.5))
         .text_color(p.text_muted)
@@ -475,23 +465,6 @@ fn reading_stats(text: &str) -> (usize, usize) {
     let words = text.split_whitespace().count();
     let mins = if words == 0 { 0 } else { (words + 219) / 220 };
     (words, mins)
-}
-
-/// Subtle top-edge specular rim drawn on dark floating surfaces (popovers, cards, palette).
-fn dark_specular_rim(p: &Palette) -> Option<AnyElement> {
-    if !p.dark {
-        return None;
-    }
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left(px(14.))
-            .right(px(14.))
-            .h(px(1.))
-            .bg(hsla(0., 0., 1., 0.10))
-            .into_any_element(),
-    )
 }
 
 pub struct Workspace {
@@ -1796,18 +1769,18 @@ impl Workspace {
         if show_headers {
             let files_start = pinned_count + draft_count;
             if files_start < elements.len() {
-                elements.insert(files_start, library_section("Files", file_count, &p).into_any_element());
+                elements.insert(files_start, library_section("Files", &p).into_any_element());
             }
             if draft_count > 0 {
                 elements.insert(
                     pinned_count,
-                    library_section("Drafts", draft_count, &p)
+                    library_section("Drafts", &p)
                         .when(pinned_count == 0, |el| el.pt(px(4.)))
                         .into_any_element(),
                 );
             }
             if pinned_count > 0 {
-                elements.insert(0, library_section("Pinned", pinned_count, &p).pt(px(4.)).into_any_element());
+                elements.insert(0, library_section("Pinned", &p).pt(px(4.)).into_any_element());
             }
         }
         let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
@@ -1855,7 +1828,6 @@ impl Workspace {
         let name: SharedString = library_name(path).into();
         let group: SharedString = format!("library-file-row-{ix}").into();
         let pin_path = path.to_path_buf();
-        let menu_path = path.to_path_buf();
         let btn_hover = p.ink(0.08);
         let line = |below: bool| {
             h_flex()
@@ -1896,68 +1868,36 @@ impl Workspace {
                     .child(name.clone()),
             )
             .child(
-                h_flex()
+                div()
+                    .id(("library-pin-btn", ix))
                     .flex_none()
-                    .gap(px(2.))
+                    .size(px(22.))
+                    .flex()
                     .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
                     .opacity(0.0)
                     .group_hover(group, |s| s.opacity(1.0))
+                    .hover(move |s| s.bg(btn_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_pin(&pin_path, cx);
+                    }))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if pinned { "Unpin" } else { "Pin to top" }).build(window, cx)
+                    })
                     .child(
-                        div()
-                            .id(("library-pin-btn", ix))
-                            .size(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(btn_hover))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_pin(&pin_path, cx);
-                            }))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if pinned { "Unpin" } else { "Pin to top" }).build(window, cx)
-                            })
-                            .child(
-                                Icon::new(Icons::Pin)
-                                    .size(px(12.5))
-                                    .text_color(if pinned {
-                                        p.accent
-                                    } else if current {
-                                        p.on_secondary_container
-                                    } else {
-                                        p.text_muted
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("library-more-btn", ix))
-                            .size(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(btn_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_recent_menu(menu_path.clone(), event.position, window, cx);
-                                }),
-                            )
-                            .tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
-                            .child(
-                                h_flex()
-                                    .gap(px(2.))
-                                    .items_center()
-                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted }))
-                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted }))
-                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted })),
-                            ),
+                        Icon::new(Icons::Pin)
+                            .size(px(12.5))
+                            .text_color(if pinned {
+                                p.accent
+                            } else if current {
+                                p.on_secondary_container
+                            } else {
+                                p.text_muted
+                            }),
                     ),
             )
             .children(drop_line)
@@ -2167,19 +2107,19 @@ impl Workspace {
         width >= px(820.)
     }
 
-    /// The Preview / Edit switch as an M3 Expressive Connected Button Group:
-    /// no outer track wrapper, two buttons side-by-side with a `3px` gap. The
-    /// active side morphs into a full pill (`RADIUS_PILL`) filled with
-    /// `p.accent` / `p.on_accent`; the inactive side keeps its outer edge pill-
-    /// rounded and its inner edge `RADIUS_SEGMENT_INNER` on `p.surface_raised`.
+    /// The Preview / Edit switch as a calm M3 tonal segmented pill:
+    /// a quiet `p.ink(0.05)` track holding two buttons where the active side
+    /// fills with `p.secondary_container` / `p.on_secondary_container` and
+    /// the inactive side stays transparent.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const HEIGHT: f32 = 32.0;
+        const HEIGHT: f32 = 28.0;
+        const TRACK_PAD: f32 = 3.0;
         const TEXT: f32 = 13.0;
         const ICON: f32 = 14.0;
         const GAP: f32 = 6.0;
         const PAD_X: f32 = 13.0;
-        const SQUARE: f32 = 34.0;
-        const GROUP_GAP: f32 = 3.0;
+        const SQUARE: f32 = 30.0;
+        const GROUP_GAP: f32 = 2.0;
         const INNER_REST: f32 = 8.0;
         const PILL_MORPH: f32 = HEIGHT / 2.0;
 
@@ -2230,13 +2170,14 @@ impl Workspace {
         };
 
         let hover_bg = p.element_hover;
+        let transparent = p.secondary_container.opacity(0.0);
         let buttons = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
             let chosen = ix == selected;
             // Allow subtle spatial overshoot on inner corner morph; clamp only effects color mix.
             let spatial_t = 1.0 - (at_spatial - ix as f32).abs();
             let effect_t = (1.0 - (at_effects - ix as f32).abs()).clamp(0.0, 1.0);
-            let bg = crate::select::mix(p.surface_raised, p.accent, effect_t);
-            let ink = crate::select::mix(p.text_muted, p.on_accent, effect_t);
+            let bg = crate::select::mix(transparent, p.secondary_container, effect_t);
+            let ink = crate::select::mix(p.text_muted, p.on_secondary_container, effect_t);
             let inner_r = (INNER_REST + (PILL_MORPH - INNER_REST) * spatial_t).max(0.0);
             let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
             div()
@@ -2287,9 +2228,12 @@ impl Workspace {
             .role(Role::RadioGroup)
             .aria_label("Mode")
             .flex_none()
-            .h(px(HEIGHT))
+            .h(px(HEIGHT + TRACK_PAD * 2.0))
+            .p(px(TRACK_PAD))
             .gap(px(GROUP_GAP))
             .items_center()
+            .rounded(px(RADIUS_PILL))
+            .bg(p.ink(0.05))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(buttons)
             .into_any_element()
@@ -2453,9 +2397,7 @@ impl Workspace {
                                                     .px(px(7.))
                                                     .py(px(1.5))
                                                     .rounded(px(RADIUS_PILL))
-                                                    .bg(p.secondary_container.opacity(0.85))
-                                                    .border_1()
-                                                    .border_color(p.border.opacity(0.6))
+                                                    .bg(p.secondary_container.opacity(0.65))
                                                     .text_size(px(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(p.on_secondary_container)
@@ -2489,13 +2431,7 @@ impl Workspace {
                                                 h_flex()
                                                     .id("header-reading-stats")
                                                     .flex_none()
-                                                    .h(px(24.))
-                                                    .px(px(9.))
                                                     .items_center()
-                                                    .rounded(px(RADIUS_PILL))
-                                                    .bg(p.ink(0.035))
-                                                    .border_1()
-                                                    .border_color(p.border.opacity(0.45))
                                                     .text_size(px(11.5))
                                                     .text_color(p.text_faint)
                                                     .tooltip(move |window, cx| {
@@ -2655,15 +2591,9 @@ impl Workspace {
             .rounded(px(RADIUS_SHEET))
             .bg(p.surface_overlay)
             .overflow_hidden()
-            // Elevated card surface: soft multi-layer ambient shadow.
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
-                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.06 })).blur_radius(px(6.)),
-                BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., if p.dark { 0.16 } else { 0.04 })).blur_radius(px(2.)),
-            ])
+            .shadow(p.elevation_popover())
             .opacity(reveal)
             .occlude()
-            .children(dark_specular_rim(&p))
             // Over the document it is a popup: a press elsewhere dismisses
             // it. Docked, it stays until toggled.
             .when(!fits, |card| {
@@ -2800,10 +2730,6 @@ impl Workspace {
                                     ))
                                     .border_1()
                                     .border_color(p.accent_glow)
-                                    .shadow(vec![
-                                        BoxShadow::new(px(0.), px(8.), p.accent_luminous.opacity(if p.dark { 0.34 } else { 0.24 })).blur_radius(px(28.)),
-                                        BoxShadow::new(px(0.), px(2.), p.accent.opacity(if p.dark { 0.26 } else { 0.16 })).blur_radius(px(8.)),
-                                    ])
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2839,9 +2765,6 @@ impl Workspace {
                                 .items_center()
                                 .rounded(px(RADIUS_PILL))
                                 .bg(p.surface_card)
-                                .shadow(vec![
-                                    BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.07 })).blur_radius(px(18.)),
-                                ])
                                 .child(
                                     h_flex()
                                         .id("welcome-open")
@@ -3282,7 +3205,7 @@ impl Workspace {
                         group: "Files",
                         icon: Icons::Pin,
                         label: name,
-                        detail: Some(dir),
+                        detail: None,
                         highlights,
                         target: PaletteTarget::File(path.clone()),
                     },
@@ -3316,7 +3239,7 @@ impl Workspace {
                         group: "Files",
                         icon: Icons::FileText,
                         label: name,
-                        detail: Some(dir),
+                        detail: None,
                         highlights,
                         target: PaletteTarget::File(path.clone()),
                     },
@@ -3462,7 +3385,7 @@ impl Workspace {
             rows.push(
                 h_flex()
                     .id(("palette-item", ix))
-                    .h(px(36.))
+                    .h(px(40.))
                     .px(px(12.))
                     .gap(px(10.))
                     .items_center()
@@ -3531,7 +3454,7 @@ impl Workspace {
                 .on_action(cx.listener(Self::on_palette_cancel))
                 .absolute()
                 .inset_0()
-                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.48 } else { 0.20 }))
+                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.34 } else { 0.14 }))
                 .flex()
                 .items_start()
                 .justify_center()
@@ -3551,14 +3474,10 @@ impl Workspace {
                         .rounded(px(RADIUS_SHEET))
                         .bg(p.surface_overlay)
                         .border_1()
-                        .border_color(p.border.opacity(if p.dark { 0.65 } else { 0.45 }))
-                        .shadow(vec![
-                            BoxShadow::new(px(0.), px(20.), hsla(0., 0., 0., if p.dark { 0.50 } else { 0.16 })).blur_radius(px(42.)),
-                            BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 })).blur_radius(px(10.)),
-                        ])
+                        .border_color(p.floating_border())
+                        .shadow(p.elevation_modal())
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .children(dark_specular_rim(&p))
                         .child(
                             h_flex()
                                 .flex_none()
@@ -3566,8 +3485,6 @@ impl Workspace {
                                 .px(px(16.))
                                 .gap(px(10.))
                                 .items_center()
-                                .border_b_1()
-                                .border_color(p.border.opacity(0.45))
                                 .child(Icon::new(Icons::Search).flex_none().size(px(16.)).text_color(p.text_muted))
                                 .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false))),
                         )
@@ -3575,7 +3492,7 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_h_0()
-                                .max_h(px(356.))
+                                .max_h(px(390.))
                                 .relative()
                                 .child(
                                     v_flex()
@@ -3586,21 +3503,6 @@ impl Workspace {
                                         .gap(px(1.))
                                         .children(rows),
                                 ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .h(px(34.))
-                                .px(px(16.))
-                                .gap(px(14.))
-                                .items_center()
-                                .border_t_1()
-                                .border_color(p.border.opacity(0.35))
-                                .text_size(px(11.))
-                                .text_color(p.text_faint)
-                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("↑↓", &p)).child("Navigate"))
-                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("↵", &p)).child("Open"))
-                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("Esc", &p)).child("Close")),
                         ),
                 )
                 .into_any_element(),

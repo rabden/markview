@@ -133,8 +133,6 @@ const SCROLL_STEP: f32 = 48.0;
 const SEGMENT_HEIGHT: f32 = 32.0;
 const SEGMENT_GAP: f32 = 2.0;
 const SEGMENT_TEXT: f32 = 13.0;
-const SEGMENT_PAD_X: f32 = 14.0;
-const SEGMENT_MIN_WIDTH: f32 = 64.0;
 /// Android 16 / M3 Expressive segmented tonal stack geometry.
 const STACK_OUTER_RADIUS: f32 = 20.0;
 const STACK_GAP: f32 = 3.0;
@@ -640,7 +638,6 @@ impl SettingsDialog {
     /// `ix` is its place on the page.
     fn card(&self, ix: usize, title: &'static str, rows: Vec<AnyElement>, p: &Palette) -> impl IntoElement {
         let len = rows.len();
-        let top_rim = p.dark.then(|| specular_rim(p));
         v_flex()
             .id(SharedString::from(format!("card-{title}")))
             .track_focus(&self.card_focus[ix])
@@ -666,9 +663,6 @@ impl SettingsDialog {
                             .relative()
                             .bg(p.surface_card)
                             .overflow_hidden()
-                            .when_some(top_rim.filter(|_| r == 0), |el, rim| {
-                                el.border_t_1().border_color(rim)
-                            })
                             .map(|el| {
                                 if len == 1 {
                                     el.rounded(px(STACK_OUTER_RADIUS))
@@ -888,8 +882,8 @@ impl SettingsDialog {
     /// An M3 Expressive Connected Button Group: `gap(2px)` between options,
     /// unselected items use `surface_raised` with tight `RADIUS_SEGMENT_INNER`
     /// inner corners (and `RADIUS_PILL` outer corners on first/last), while
-    /// the selected option morphs smoothly into a full pill filled with
-    /// `accent` and `on_accent`.
+    /// the selected option morphs smoothly into a calm tonal pill filled with
+    /// `secondary_container` and `on_secondary_container`.
     fn segmented(
         &self,
         choice: Choice,
@@ -902,33 +896,6 @@ impl SettingsDialog {
         let p = Palette::of(cx).clone();
         let handles = self.choice_handles(choice).to_vec();
         let count = labels.len();
-
-        // Every segment as wide as the widest label, measured in the face
-        // it is drawn in (the chosen one is medium, so measure that).
-        let label_font = Font {
-            family: p.font_sans.clone(),
-            weight: FontWeight::MEDIUM,
-            ..Font::default()
-        };
-        let widest = labels
-            .iter()
-            .map(|label| {
-                let run = TextRun {
-                    len: label.len(),
-                    font: label_font.clone(),
-                    color: p.text,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(SharedString::from(*label), px(SEGMENT_TEXT), &[run], None)
-                    .width
-                    .as_f32()
-            })
-            .fold(0.0_f32, f32::max);
-        let segment = (widest + SEGMENT_PAD_X * 2.0).ceil().max(SEGMENT_MIN_WIDTH);
 
         let segments = labels.iter().enumerate().map(|(ix, label)| {
             let chosen = ix == selected;
@@ -966,7 +933,7 @@ impl SettingsDialog {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(segment))
+                .px(px(16.0))
                 .h(px(SEGMENT_HEIGHT))
                 .flex_none()
                 .map(|el| {
@@ -980,10 +947,10 @@ impl SettingsDialog {
                         el.rounded(px(inner_r))
                     }
                 })
-                .bg(if chosen { p.accent } else { p.surface_raised })
+                .bg(if chosen { p.secondary_container } else { p.surface_raised })
                 .text_size(px(SEGMENT_TEXT))
                 .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(if chosen { p.on_accent } else { p.text_muted })
+                .text_color(if chosen { p.on_secondary_container } else { p.text_muted })
                 .when(!chosen, |el| {
                     let hover_bg = composite_over(p.surface_raised, p.element_hover);
                     let active_bg = composite_over(p.surface_raised, p.element_active);
@@ -1015,12 +982,7 @@ impl SettingsDialog {
                                 }
                             })
                             .border_2()
-                            .border_color(p.accent_luminous)
-                            .shadow(vec![
-                                BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
-                                    .blur_radius(px(8.0))
-                                    .spread_radius(px(1.0)),
-                            ]),
+                            .border_color(p.accent),
                     )
                 })
                 .child(*label)
@@ -1079,9 +1041,6 @@ impl SettingsDialog {
         if t > 0.0 && t < 1.0 {
             cx.notify();
         }
-        let lift = vec![
-            BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.07 })).blur_radius(px(8.0)),
-        ];
         v_flex()
             .id(SharedString::from(format!("{choice:?}-{label}")))
             .track_focus(&tab_stop(handle, selected))
@@ -1098,27 +1057,11 @@ impl SettingsDialog {
             .p(px(6.0))
             .gap(px(6.0))
             .rounded(px(14.0))
-            .border_1()
-            .border_color(crate::select::mix(p.border.opacity(0.6), p.accent_luminous, t))
-            .bg(p.accent_wash.opacity(t))
-            // A card under the pointer lifts a little; the chosen one is
-            // already marked and stays put.
-            .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover).shadow(lift.clone())))
+            .bg(if selected { p.accent_wash } else { p.surface_card })
+            .when(selected, |el| el.border_2().border_color(p.accent))
+            .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover)))
             .active(move |style| style.bg(p.element_active).pt(px(7.0)).pb(px(5.0)))
             .cursor_pointer()
-            .when(t > 0.01 && !(focused && self.keyboard_nav), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(-3.0))
-                        .left(px(-3.0))
-                        .right(px(-3.0))
-                        .bottom(px(-3.0))
-                        .rounded(px(17.0))
-                        .border(px(3.0 * t))
-                        .border_color(p.accent_glow.opacity(t)),
-                )
-            })
             .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
             .child(
                 div()
@@ -1220,33 +1163,21 @@ impl SettingsDialog {
                     .aria_size_of_set(AccentPreset::ALL.len())
                     .group(SharedString::from(format!("accent-{ix}")))
                     .relative()
-                    .size(px(34.0))
+                    .size(px(30.0))
                     .flex_none()
                     .rounded_full()
                     .border_2()
                     .border_color(if selected { color } else { gpui_kit::transparent_black() })
-                    .when(selected, |el| {
-                        el.bg(color.opacity(if p.dark { 0.16 } else { 0.10 })).shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), color.opacity(if p.dark { 0.45 } else { 0.28 }))
-                                .blur_radius(px(10.0))
-                                .spread_radius(px(1.0)),
-                        ])
-                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
-                    // As macOS draws accent swatches: a disc with a hairline
-                    // edge a shade darker than itself, that swells a little
-                    // under the pointer, and a contrasting dot when chosen.
                     .child(
                         div()
                             .size(px(22.0))
                             .rounded_full()
                             .bg(color)
-                            .border_1()
-                            .border_color(hsla(0.0, 0.0, 0.0, if p.dark { 0.25 } else { 0.14 }))
                             .when(!selected, |el| {
                                 el.group_hover(SharedString::from(format!("accent-{ix}")), |style| {
                                     style.size(px(24.0))
@@ -1260,9 +1191,7 @@ impl SettingsDialog {
                                     div()
                                         .size(px(7.0))
                                         .rounded_full()
-                                        .bg(p.on_accent)
-                                        .shadow(vec![BoxShadow::new(px(0.0), px(0.5), hsla(0.0, 0.0, 0.0, 0.25))
-                                            .blur_radius(px(1.0))]),
+                                        .bg(p.on_accent),
                                 )
                             }),
                     )
@@ -1604,10 +1533,11 @@ impl SettingsDialog {
 
     // -- Keyboard and About -------------------------------------------------
 
-    fn keyboard_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn keyboard_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
         let query = self.shortcut_query.trim().to_lowercase();
         let has_query = !query.is_empty();
+        let search_focused = self.shortcut_input.read(cx).focus_handle(cx).is_focused(window);
         let total: usize = SHORTCUTS.iter().map(|(_, rows)| rows.len()).sum();
 
         let filtered: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = SHORTCUTS
@@ -1637,19 +1567,13 @@ impl SettingsDialog {
             .items_center()
             .rounded(px(RADIUS_PILL))
             .bg(p.surface_card)
-            .border_1()
-            .border_color(if has_query {
-                p.accent_luminous.opacity(0.48)
-            } else {
-                p.border.opacity(0.75)
-            })
-            .when(p.dark && !has_query, |el| {
-                el.border_t_1().border_color(specular_rim(&p))
+            .when(has_query || search_focused, |el| {
+                el.border_1().border_color(p.accent)
             })
             .child(
                 Icon::new(Icons::Search)
                     .size(px(15.0))
-                    .text_color(if has_query { p.accent } else { p.text_muted }),
+                    .text_color(if has_query || search_focused { p.accent } else { p.text_muted }),
             )
             .child(
                 div()
@@ -1661,22 +1585,17 @@ impl SettingsDialog {
                             .appearance(false),
                     ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(RADIUS_PILL))
-                    .bg(if has_query { p.accent_wash } else { p.surface_raised })
-                    .font_family(p.font_mono.clone())
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if has_query { p.accent } else { p.text_muted })
-                    .child(format!("{matched} of {total}")),
-            )
             .when(has_query, |el| {
                 let clear_input = filter_input.clone();
                 el.child(
+                    div()
+                        .flex_none()
+                        .font_family(p.font_mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(p.text_muted)
+                        .child(format!("{matched} of {total}")),
+                )
+                .child(
                     Button::new("shortcut-filter-clear")
                         .icon(Icon::new(Icons::X))
                         .ghost()
@@ -1705,7 +1624,6 @@ impl SettingsDialog {
                     .gap(px(10.0))
                     .rounded(px(STACK_OUTER_RADIUS))
                     .bg(p.surface_card)
-                    .when(p.dark, |el| el.border_t_1().border_color(specular_rim(&p)))
                     .child(
                         div()
                             .size(px(40.0))
@@ -1861,118 +1779,61 @@ impl SettingsDialog {
             })
             .into_any_element();
 
-        let spec_chip = |label: &'static str, value: &'static str| {
-            h_flex()
-                .gap(px(5.0))
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(RADIUS_PILL))
-                .bg(p.surface_card.opacity(if p.dark { 0.72 } else { 0.85 }))
-                .border_1()
-                .border_color(p.border.opacity(0.65))
-                .text_size(px(11.5))
-                .child(div().text_color(p.text_faint).child(label))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text).child(value))
+        let platform = match std::env::consts::OS {
+            "linux" => "Linux",
+            "macos" => "macOS",
+            "windows" => "Windows",
+            other => other,
         };
 
-        let hero_card = v_flex()
+        let hero_card = h_flex()
             .id("about-hero")
-            .relative()
             .p(px(22.0))
             .gap(px(16.0))
+            .items_center()
             .rounded(px(STACK_OUTER_RADIUS))
-            .overflow_hidden()
-            .bg(gpui_kit::linear_gradient(
-                135.0,
-                gpui_kit::linear_color_stop(p.accent_wash, 0.0),
-                gpui_kit::linear_color_stop(p.surface_card, 1.0),
-            ))
-            .border_1()
-            .border_color(if p.dark {
-                specular_rim(&p)
-            } else {
-                p.accent_luminous.opacity(0.22)
-            })
+            .bg(p.surface_card)
             .child(
-                h_flex()
-                    .gap(px(16.0))
+                div()
+                    .size(px(54.0))
+                    .flex_none()
+                    .rounded(px(15.0))
+                    .bg(p.secondary_container)
+                    .flex()
                     .items_center()
+                    .justify_center()
+                    .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.on_secondary_container)),
+            )
+            .child(
+                v_flex()
+                    .gap(px(5.0))
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        div()
-                            .size(px(54.0))
-                            .flex_none()
-                            .rounded(px(15.0))
-                            .bg(gpui_kit::linear_gradient(
-                                135.0,
-                                gpui_kit::linear_color_stop(p.accent_wash, 0.0),
-                                gpui_kit::linear_color_stop(p.accent_glow, 1.0),
-                            ))
-                            .border_1()
-                            .border_color(p.accent_luminous.opacity(0.36))
-                            .shadow(vec![
-                                BoxShadow::new(px(0.0), px(4.0), p.accent_luminous.opacity(0.24))
-                                    .blur_radius(px(16.0))
-                                    .spread_radius(px(-2.0)),
-                                BoxShadow::new(px(0.0), px(1.0), p.accent.opacity(0.16))
-                                    .blur_radius(px(3.0)),
-                            ])
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.accent)),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(5.0))
-                            .flex_1()
-                            .min_w_0()
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_baseline()
                             .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(20.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child("markview"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(RADIUS_PILL))
-                                            .bg(p.accent.opacity(if p.dark { 0.22 } else { 0.14 }))
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.accent)
-                                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                                    ),
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("markview"),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
-                                    .line_height(px(18.0))
                                     .text_color(p.text_muted)
-                                    .child("A quiet, native Markdown workspace — read cleanly, edit in place."),
+                                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .line_height(px(18.0))
+                            .text_color(p.text_muted)
+                            .child("A quiet, native Markdown workspace — read cleanly, edit in place."),
                     ),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(spec_chip("Engine", "Rust"))
-                    .child(spec_chip("Renderer", "GPUI + gpui-kit"))
-                    .child(spec_chip(
-                        "Platform",
-                        match std::env::consts::OS {
-                            "linux" => "Linux",
-                            "macos" => "macOS",
-                            "windows" => "Windows",
-                            other => other,
-                        },
-                    )),
             );
 
         vec![
@@ -1982,6 +1843,7 @@ impl SettingsDialog {
                 "Details",
                 vec![
                     copy_row,
+                    line("Platform", platform.into()),
                     line("License", "MIT".into()),
                     line("Fonts", "Geist and the reading fonts, under the SIL Open Font License.".into()),
                     line("Built with", "GPUI and gpui-kit.".into()),
@@ -2019,7 +1881,7 @@ impl Render for SettingsDialog {
             Section::Appearance => self.appearance_page(window, cx),
             Section::Reading => self.reading_page(window, cx),
             Section::Writing => self.writing_page(cx),
-            Section::Keyboard => self.keyboard_page(cx),
+            Section::Keyboard => self.keyboard_page(window, cx),
             Section::About => self.about_page(cx),
         };
         // Pages with nothing to focus let the keyboard scroll them instead.
@@ -2139,25 +2001,8 @@ impl Render for SettingsDialog {
             .bg(p.bg)
             .border_1()
             .border_color(p.border.opacity(0.75))
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }))
-                    .blur_radius(px(48.0))
-                    .spread_radius(px(-8.0)),
-                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.28 } else { 0.08 }))
-                    .blur_radius(px(12.0)),
-            ])
+            .shadow(p.elevation_modal())
             .overflow_hidden()
-            .when(p.dark, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(RADIUS_DIALOG))
-                        .right(px(RADIUS_DIALOG))
-                        .h(px(1.0))
-                        .bg(specular_rim(&p)),
-                )
-            })
             .child(self.render_nav(window, cx))
             .child(
                 div()
@@ -2245,12 +2090,7 @@ fn focus_ring_rounded<E: Styled + ParentElement>(element: E, p: &Palette, radius
             .bottom(px(-3.0))
             .rounded(px(radius))
             .border_2()
-            .border_color(p.accent_luminous)
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
-                    .blur_radius(px(8.0))
-                    .spread_radius(px(1.0)),
-            ]),
+            .border_color(p.accent),
     )
 }
 
@@ -2360,16 +2200,7 @@ fn language_choices(languages: &[markview_markdown::spell::Language], system: &s
     choices
 }
 
-/// Subtle top-edge catchlight in dark mode; crisp border tone in light mode.
-fn specular_rim(p: &Palette) -> Hsla {
-    if p.dark {
-        hsla(0.0, 0.0, 1.0, 0.16)
-    } else {
-        p.border.opacity(0.75)
-    }
-}
-
-/// Tactile mechanical-style keycap sequence for the Keyboard shortcuts page:
+/// Quiet borderless tonal M3 keycap sequence for the Keyboard shortcuts page:
 /// modifiers in muted ink, primary key in full ink, joined by quiet `+`.
 fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     let mut parts: Vec<(&str, String)> = Vec::new();
@@ -2404,11 +2235,6 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     };
     parts.push(("key", key_label));
 
-    let bevel = if p.dark {
-        hsla(0.0, 0.0, 0.0, 0.45)
-    } else {
-        p.ink(0.18)
-    };
     let mut row = h_flex().flex_none().items_center().gap(px(3.0));
     for (ix, (kind, text)) in parts.into_iter().enumerate() {
         if ix > 0 {
@@ -2417,30 +2243,25 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
         let is_mod = kind == "mod";
         row = row.child(
             div()
-                .relative()
-                .overflow_hidden()
                 .h(px(22.0))
-                .px(px(6.5))
+                .px(px(7.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.0))
                 .bg(p.surface_raised)
-                .border_1()
-                .border_color(p.border.opacity(0.85))
                 .font_family(p.font_mono.clone())
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_mod { p.text_muted } else { p.text })
-                .child(text)
-                .child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(bevel)),
+                .child(text),
         );
     }
     row.into_any_element()
 }
 
-/// Framed paper specimen nested in a `p.shell_bg` well mirroring the main app
-/// shell, so every Reading choice shows its live effect in context.
+/// Calm tonal paper specimen so every Reading choice shows its live effect
+/// without nested borders, shadows, or redundant chrome.
 fn sample(p: &Palette) -> impl IntoElement {
     let code = |text: &'static str| {
         div()
@@ -2453,139 +2274,58 @@ fn sample(p: &Palette) -> impl IntoElement {
             .text_size(px(p.code_text_size))
             .child(text)
     };
-    let min_w = CONTENT_WIDTHS.iter().map(|(w, _)| *w).fold(f32::INFINITY, f32::min);
-    let max_w = CONTENT_WIDTHS.iter().map(|(w, _)| *w).fold(0.0_f32, f32::max);
-    let width_ratio = if max_w > min_w {
-        0.48 + 0.52 * ((p.content_width - min_w) / (max_w - min_w)).clamp(0.0, 1.0)
-    } else {
-        0.75
-    };
     let h_size = p.md_text_size * 1.4;
-    let footer_meta = format!("{}  ·  {}  ·  {}", p.font_heading, p.font_body, p.font_mono);
 
-    div()
+    v_flex()
         .id("reading-sample")
         .role(Role::Figure)
         .aria_label("Sample document preview in the chosen fonts, size, and reading width")
-        .p(px(14.0))
-        .bg(p.shell_bg)
+        .w_full()
+        .rounded(px(STACK_OUTER_RADIUS))
+        .bg(p.surface_card)
+        .px(px(20.0))
+        .py(px(16.0))
+        .gap(px(10.0))
         .overflow_hidden()
         .child(
-            v_flex()
-                .relative()
-                .w_full()
-                .rounded(px(14.0))
-                .bg(p.bg)
-                .border_1()
-                .border_color(if p.dark {
-                    specular_rim(p)
-                } else {
-                    p.border.opacity(0.8)
-                })
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.32 } else { 0.06 }))
-                        .blur_radius(px(14.0))
-                        .spread_radius(px(-2.0)),
-                ])
-                .px(px(20.0))
-                .py(px(16.0))
-                .gap(px(10.0))
-                .overflow_hidden()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_faint)
-                                .child("DOCUMENT PREVIEW"),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded(px(RADIUS_PILL))
-                                .bg(p.surface_card)
-                                .border_1()
-                                .border_color(p.border.opacity(0.65))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text_muted)
-                                .child(format!("{:.0} px text · {:.0} px col", p.md_text_size, p.content_width)),
-                        ),
-                )
+            div()
+                .font_family(p.font_heading.clone())
+                .text_size(px(h_size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .line_height(px(h_size * 1.24))
+                .child("A quiet place to read"),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .font_family(p.font_body.clone())
+                .text_size(px(p.md_text_size))
+                .line_height(px(p.md_line_height))
+                .text_color(p.text)
+                .child("Markdown opens ready to read, with ")
                 .child(
                     div()
-                        .font_family(p.font_heading.clone())
-                        .text_size(px(h_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .line_height(px(h_size * 1.24))
-                        .child("A quiet place to read"),
+                        .text_color(p.accent)
+                        .border_b_1()
+                        .border_color(p.accent.opacity(0.45))
+                        .child("live typography"),
                 )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .font_family(p.font_body.clone())
-                        .text_size(px(p.md_text_size))
-                        .line_height(px(p.md_line_height))
-                        .text_color(p.text)
-                        .child("Markdown opens ready to read, with ")
-                        .child(
-                            div()
-                                .text_color(p.accent)
-                                .border_b_1()
-                                .border_color(p.accent.opacity(0.45))
-                                .child("live typography"),
-                        )
-                        .child(" and inline code like\u{a0}")
-                        .child(code("cargo run"))
-                        .child("."),
-                )
-                .child(
-                    div()
-                        .border_l_2()
-                        .border_color(p.accent)
-                        .pl(px(10.0))
-                        .py(px(2.0))
-                        .font_family(p.font_body.clone())
-                        .text_size(px((p.md_text_size - 1.0).max(11.0)))
-                        .line_height(px(p.md_line_height * 0.94))
-                        .text_color(p.text_muted)
-                        .child("Good typography stays out of the way of the words."),
-                )
-                .child(
-                    v_flex()
-                        .pt(px(6.0))
-                        .gap(px(6.0))
-                        .border_t_1()
-                        .border_color(p.border.opacity(0.5))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.0))
-                                .rounded(px(RADIUS_PILL))
-                                .bg(p.surface_raised)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(width_ratio))
-                                        .rounded(px(RADIUS_PILL))
-                                        .bg(p.accent.opacity(0.78)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(10.5))
-                                .text_color(p.text_faint)
-                                .child(footer_meta),
-                        ),
-                ),
+                .child(" and inline code like\u{a0}")
+                .child(code("cargo run"))
+                .child("."),
+        )
+        .child(
+            div()
+                .border_l_2()
+                .border_color(p.accent)
+                .pl(px(10.0))
+                .py(px(2.0))
+                .font_family(p.font_body.clone())
+                .text_size(px((p.md_text_size - 1.0).max(11.0)))
+                .line_height(px(p.md_line_height * 0.94))
+                .text_color(p.text_muted)
+                .child("Good typography stays out of the way of the words."),
         )
 }
 

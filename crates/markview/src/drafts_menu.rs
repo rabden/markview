@@ -7,6 +7,7 @@
 use std::time::SystemTime;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -120,13 +121,10 @@ impl Workspace {
                             .when(is_current, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .child(d.title.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(p.text_faint)
-                            .child(super::relative_time(d.modified)),
-                    )
+                    .tooltip({
+                        let modified = super::relative_time(d.modified);
+                        move |window, cx| Tooltip::new(format!("Draft · {modified}")).build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.show(Next::Draft(open.clone()), window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,

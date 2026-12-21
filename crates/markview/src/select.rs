@@ -460,7 +460,7 @@ impl Select {
 
         let (surface, hairline) = (p.surface_overlay, p.floating_border());
         let shadow = p
-            .floating_shadows()
+            .elevation_popover()
             .into_iter()
             .map(|mut s| {
                 s.color = s.color.opacity(s.color.a * alpha);
@@ -623,18 +623,7 @@ impl Select {
                     this.close(cx);
                 }
             }))
-            .child(list)
-            .when(p.dark, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.0))
-                        .bg(p.specular_rim().opacity(p.specular_rim().a * alpha)),
-                )
-            });
+            .child(list);
 
         Some(
             deferred(anchored().position(point(px(left), px(top))).child(panel))
@@ -656,7 +645,6 @@ impl Render for Select {
         let rest = p.surface_raised;
         let hover = p.element_hover;
         let pressed = p.element_active;
-        let active_border = p.accent.opacity(0.35);
         self.measure_optical(&p.font_sans, window);
         let widest_row = self.max_choice_width(&p.font_sans, window);
         let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0);
@@ -696,27 +684,14 @@ impl Render for Select {
                     .gap(px(6.0))
                     .rounded(px(trigger_radius))
                     .bg(if open { pressed } else { rest })
-                    .border_1()
-                    .border_color(if open { p.accent.opacity(0.5) } else { p.border.opacity(0.55) })
+                    .when(open, |el| el.border_1().border_color(p.accent.opacity(0.5)))
                     .when(!open, |el| el.hover(move |s| s.bg(hover)))
                     .active(move |s| {
                         s.bg(pressed)
                             .rounded(px(10.0))
-                            .border_color(active_border)
                             .opacity(0.92)
                     })
                     .cursor_pointer()
-                    .when(p.dark, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(1.0))
-                                .bg(p.specular_rim()),
-                        )
-                    })
                     .child(
                         div()
                             .flex_1()
@@ -764,12 +739,7 @@ impl Render for Select {
                         .bottom(px(-3.0))
                         .rounded(px(trigger_radius + 3.0))
                         .border_2()
-                        .border_color(p.accent_luminous)
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
-                                .blur_radius(px(8.0))
-                                .spread_radius(px(1.0)),
-                        ]),
+                        .border_color(p.accent),
                 )
             })
             .children(panel)

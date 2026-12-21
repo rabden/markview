@@ -23,7 +23,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::Theme;
 use gpui_kit::component::notification::Notification;
@@ -61,11 +61,6 @@ const RADIUS: f32 = HEIGHT / 2.0;
 /// The card's hairline; pieces are placed inside it.
 const BORDER: f32 = 1.0;
 const OPEN_RADIUS: f32 = 14.0;
-/// Bottom auto-dismiss progress hairline height and horizontal capsule inset.
-const PROGRESS_HEIGHT: f32 = 2.0;
-const PROGRESS_INSET_X: f32 = 14.0;
-/// Matches gpui-component's `NotificationList` autohide timeout (5 seconds).
-const AUTO_HIDE_SECS: f32 = 5.0;
 /// How long the pointer rests on a cut-off toast before it opens.
 const HOVER_OPEN: Duration = Duration::from_secs(3);
 
@@ -122,9 +117,6 @@ struct State {
     hover_epoch: u64,
     /// 0 for one line, 1 for opened.
     morph: SpringValue,
-    /// Active (unhovered) display time elapsed, for the bottom progress hairline.
-    elapsed_secs: f32,
-    last_tick: Instant,
 }
 
 /// A toast of `kind` saying `message`.
@@ -137,8 +129,6 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
         hovered: false,
         hover_epoch: 0,
         morph: SpringValue::new(0.0),
-        elapsed_secs: 0.0,
-        last_tick: Instant::now(),
     }));
     Notification::new()
         .bare(true)
@@ -180,30 +170,18 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .max(1);
             let open_h = OPEN_TEXT_TOP + lines as f32 * LINE_HEIGHT + OPEN_PAD_BOTTOM;
 
-            let (t, progress) = {
+            let t = {
                 let mut s = state.borrow_mut();
                 if !cut {
                     s.open = false;
                 }
-                let now = Instant::now();
-                let dt = now.duration_since(s.last_tick).as_secs_f32().min(0.1);
-                s.last_tick = now;
-                if !s.hovered && !p.reduce_motion {
-                    s.elapsed_secs = (s.elapsed_secs + dt).min(AUTO_HIDE_SECS);
-                }
-                let progress = if p.reduce_motion {
-                    1.0
-                } else {
-                    (1.0 - s.elapsed_secs / AUTO_HIDE_SECS).clamp(0.0, 1.0)
-                };
                 let target = if s.open { 1.0 } else { 0.0 };
                 let t = s.morph.step(target, p.reduce_motion);
-                let counting = !s.hovered && !p.reduce_motion && progress > 0.0;
-                if s.morph.moving() || counting {
+                if s.morph.moving() {
                     window.request_animation_frame();
                     cx.notify();
                 }
-                (t, progress)
+                t
             };
             // Size and position may overshoot a hair with the spring; the
             // fades may not.
@@ -217,38 +195,35 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 Kind::Error => (IconName::CircleX, p.danger),
             };
             let border_color = match kind {
-                Kind::Warning | Kind::Error => color.opacity(if p.dark { 0.34 } else { 0.28 }),
-                Kind::Done | Kind::Info => p.floating_border(),
+                Kind::Warning | Kind::Error => Some(color.opacity(if p.dark { 0.34 } else { 0.28 })),
+                Kind::Done | Kind::Info => None,
             };
+            let border = if border_color.is_some() { BORDER } else { 0.0 };
 
             let card_w = lerp(closed_w, MAX_WIDTH).max(HEIGHT);
             let card_h = lerp(HEIGHT, open_h).max(HEIGHT);
             let radius = lerp(RADIUS, OPEN_RADIUS);
-            note.style().refine(
-                &Card::default()
-                    .w(px(card_w))
-                    .h(px(card_h))
-                    .mx_auto()
-                    .rounded(px(radius))
-                    .bg(p.surface_overlay)
-                    .border_1()
-                    .border_color(border_color)
-                    .shadow(p.floating_shadows())
-                    .0,
-            );
+            let mut card = Card::default()
+                .w(px(card_w))
+                .h(px(card_h))
+                .mx_auto()
+                .rounded(px(radius))
+                .bg(p.surface_overlay)
+                .shadow(p.elevation_popover());
+            if let Some(bc) = border_color {
+                card = card.border_1().border_color(bc);
+            }
+            note.style().refine(&card.0);
             // The message's path from beside the icon to its own row.
             let text_left = lerp(BESIDE, OPEN_PAD_X);
             let text_top = lerp((HEIGHT - LINE_HEIGHT) / 2.0, OPEN_TEXT_TOP);
             let text = |el: Div, h: f32| {
-                layer(el, text_left - BORDER, text_top - BORDER, h)
+                layer(el, text_left - border, text_top - border, h)
                     .text_size(px(TEXT_SIZE))
                     .line_height(px(LINE_HEIGHT))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
             };
-            let inner_w = (card_w - BORDER * 2.0).max(0.0);
-            let progress_w = (inner_w - PROGRESS_INSET_X * 2.0).max(0.0);
-            let progress_alpha = if p.reduce_motion { 0.35 } else { 0.65 };
 
             let hover_state = state.clone();
             let click_state = state.clone();
@@ -263,17 +238,9 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .overflow_hidden()
                 .rounded(px(radius))
                 .when(cut, |el| el.cursor_pointer())
-                // Overhead specular top-edge rim highlight in dark mode.
-                .when(p.dark, |el| {
-                    el.child(
-                        layer(div(), 0.0, 0.0, 1.0)
-                            .w_full()
-                            .bg(p.specular_rim()),
-                    )
-                })
                 // The kind's icon in a 24x24 circular tonal disc.
                 .child(
-                    layer(div(), INSET - BORDER, INSET - BORDER, ICON_DISC_SIZE)
+                    layer(div(), INSET - border, INSET - border, ICON_DISC_SIZE)
                         .w(px(ICON_DISC_SIZE))
                         .rounded_full()
                         .bg(color.opacity(0.16))
@@ -285,7 +252,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 // Opened, the header names the kind between the icons.
                 .when(cut && fade > 0.0, |el| {
                     el.child(
-                        layer(div(), BESIDE - BORDER, (HEIGHT - LINE_HEIGHT) / 2.0 - BORDER, LINE_HEIGHT)
+                        layer(div(), BESIDE - border, (HEIGHT - LINE_HEIGHT) / 2.0 - border, LINE_HEIGHT)
                             .text_size(px(12.0))
                             .line_height(px(LINE_HEIGHT))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -315,7 +282,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 })
                 // Close, `INSET` from the top and the right.
                 .child(
-                    layer(div(), card_w - BORDER - INSET - ICON_DISC_SIZE, INSET - BORDER, ICON_DISC_SIZE)
+                    layer(div(), card_w - border - INSET - ICON_DISC_SIZE, INSET - border, ICON_DISC_SIZE)
                         .id("markview-toast-close")
                         .w(px(ICON_DISC_SIZE))
                         .rounded_full()
@@ -332,13 +299,6 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             cx.stop_propagation();
                             this.dismiss(window, cx);
                         })),
-                )
-                // Subtle 2px bottom auto-dismiss progress hairline in normal flow, inset inside capsule ends.
-                .child(
-                    layer(div(), PROGRESS_INSET_X, card_h - BORDER * 2.0 - PROGRESS_HEIGHT, PROGRESS_HEIGHT)
-                        .w(px(progress_w * progress))
-                        .rounded_full()
-                        .bg(color.opacity(progress_alpha)),
                 )
                 .on_hover(move |hovered, _, cx| {
                     let epoch = {

@@ -2,11 +2,9 @@
 
 use std::time::Duration;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ParentElement as _,
     Animation, AnimationExt as _, AnyElement, App, Div, ElementId,
-    InteractiveElement as _, IntoElement, SharedString, Styled as _, div, hsla, px,
+    InteractiveElement as _, IntoElement, SharedString, Styled as _, div, px,
 };
 
 use super::theme::ActiveEditorTheme;
@@ -51,18 +49,7 @@ pub fn popover_surface(cx: &App) -> Div {
         .rounded(px(crate::theme::RADIUS_CARD))
         .border_1()
         .border_color(p.floating_border())
-        .shadow(p.floating_shadows())
-        .when(p.dark, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(p.specular_rim()),
-            )
-        })
+        .shadow(p.elevation_popover())
         .p(cx.editor_theme().rems(0.375))
 }
 
@@ -115,10 +102,10 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
 /// A toolbar button: 28px circular disc, ghost by default, distinct active pill disc.
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let p = crate::theme::Palette::current(cx);
-    let (active_bg, active_fg, active_ring) = if p.dark {
-        (p.surface_overlay, p.accent, hsla(0., 0., 1., 0.14))
+    let (active_bg, active_fg) = if p.dark {
+        (p.surface_overlay, p.accent)
     } else {
-        (p.bg, p.on_primary_container, p.on_primary_container.opacity(0.14))
+        (p.bg, p.on_primary_container)
     };
     let button = div()
         .id(id)
@@ -132,8 +119,6 @@ pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App
         button
             .bg(active_bg)
             .text_color(active_fg)
-            .border_1()
-            .border_color(active_ring)
     } else {
         button
             .text_color(p.on_primary_container)

@@ -181,19 +181,14 @@ impl Stepper {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
         let resting = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { p.ink(0.05) };
-        let raised = if p.dark { p.surface_overlay } else { white() };
+        let hover = p.element_hover;
         let sunk = p.element_active;
-        let shadow = vec![
-            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.10 }))
-                .blur_radius(px(2.0)),
-        ];
         div()
             .id(SharedString::from(format!("{}-{}", self.id, if delta < 0 { "down" } else { "up" })))
             .flex_none()
             .w(px(BUTTON_WIDTH))
             .h(px(HEIGHT - INSET * 2.0))
-            .when(held, |el| el.rounded(px(8.0)))
-            .when(!held, |el| el.rounded_full())
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
@@ -202,7 +197,7 @@ impl Stepper {
             .when(enabled && !held, |el| {
                 el.bg(resting)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(raised).shadow(shadow.clone()))
+                    .hover(move |s| s.bg(hover))
             })
             .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0)))
             .on_mouse_down(
@@ -304,8 +299,6 @@ impl Render for Stepper {
                     .px(px(INSET))
                     .rounded(px(RADIUS))
                     .bg(p.surface_raised)
-                    .border_1()
-                    .border_color(p.border.opacity(0.55))
                     .child(self.button(-1, &p, cx))
                     .child(rolling)
                     .child(self.button(1, &p, cx)),
@@ -320,12 +313,7 @@ impl Render for Stepper {
                         .bottom(px(-3.0))
                         .rounded(px(RADIUS + 3.0))
                         .border_2()
-                        .border_color(p.accent_luminous)
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
-                                .blur_radius(px(8.0))
-                                .spread_radius(px(1.0)),
-                        ]),
+                        .border_color(p.accent),
                 )
             })
     }

@@ -157,8 +157,7 @@ impl Workspace {
             // the current one stay, with the hover wash on a layer of its
             // own. Rows are a fixed height, so the panel sizes to them.
             let max_h = window.viewport_size().height * 0.7;
-            let header_total = HEADER_HEIGHT + 1.0;
-            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING + header_total).min(max_h);
+            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING + HEADER_HEIGHT).min(max_h);
             let key = crate::hover::key((
                 self.outline.iter().map(|entry| (entry.level, entry.text.as_str())).collect::<Vec<_>>(),
                 active,
@@ -173,8 +172,6 @@ impl Workspace {
                 .px(px(14.0))
                 .items_center()
                 .justify_between()
-                .border_b_1()
-                .border_color(p.border.opacity(0.65))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -199,26 +196,11 @@ impl Workspace {
                 .map(|this| if on_right { this.mr(px(-shift)) } else { this.ml(px(-shift)) })
                 .w(px(PANEL_WIDTH))
                 .h(rows_h)
-                // Tonal floating surface with concentric RADIUS_SHEET corners and dark specular rim.
+                // Tonal floating surface with concentric RADIUS_SHEET corners.
                 .rounded(px(RADIUS_SHEET))
                 .bg(p.surface_overlay)
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
-                    BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.06 })).blur_radius(px(6.)),
-                    BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., if p.dark { 0.16 } else { 0.04 })).blur_radius(px(2.)),
-                ])
+                .shadow(p.elevation_popover())
                 .overflow_hidden()
-                .when(p.dark, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(RADIUS_SHEET))
-                            .right(px(RADIUS_SHEET))
-                            .h(px(1.0))
-                            .bg(hsla(0.0, 0.0, 1.0, 0.16)),
-                    )
-                })
                 .child(header)
                 .child(
                     div()
@@ -367,7 +349,6 @@ impl Workspace {
         let active = self.active_outline_entry(cx);
         let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
         let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
-        let guide_color = p.border.opacity(0.65);
         let rows: Vec<_> = self
             .outline
             .iter()
@@ -396,17 +377,6 @@ impl Workspace {
                     .text_size(px(font_size))
                     .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
                     .text_color(if current { p.on_secondary_container } else { base_color })
-                    .when(d >= 1.0, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(px(10. + (d - 1.0) * 12. + 3.0))
-                                .w(px(1.0))
-                                .bg(guide_color),
-                        )
-                    })
                     .when(current, |this| this.bg(p.secondary_container))
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))

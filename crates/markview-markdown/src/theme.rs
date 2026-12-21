@@ -311,12 +311,12 @@ impl Palette {
         let accent_luminous = a.accent.luminous(true);
         let strong = mix(accent, black(), 0.18);
         let text = hex_hsla(0xf0f1f4);
-        let shell_bg = tint_neutral(0.041, accent.h, 0.065);
+        let shell_bg = tint_neutral(0.045, accent.h, 0.06);
         let bg = hex_hsla(0x131417);
-        let surface = tint_neutral(0.063, accent.h, 0.065);
-        let surface_card = tint_neutral(0.135, accent.h, 0.075);
-        let surface_raised = tint_neutral(0.178, accent.h, 0.085);
-        let surface_overlay = tint_neutral(0.149, accent.h, 0.080);
+        let surface = tint_neutral(0.068, accent.h, 0.06);
+        let surface_card = tint_neutral(0.112, accent.h, 0.065);
+        let surface_raised = tint_neutral(0.142, accent.h, 0.07);
+        let surface_overlay = tint_neutral(0.168, accent.h, 0.075);
         let primary_container = hsla(accent.h, (accent.s * 0.54).min(0.64), 0.23, 1.0);
         let on_primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.82).min(0.92), 0.88, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.42).min(0.52), 0.19, 1.0);
@@ -381,11 +381,11 @@ impl Palette {
         let accent = a.accent.color(false);
         let accent_luminous = a.accent.luminous(false);
         let text = hex_hsla(0x1b1e24);
-        let shell_bg = tint_neutral(0.953, accent.h, 0.16);
-        let surface = tint_neutral(0.958, accent.h, 0.15);
-        let surface_card = tint_neutral(0.961, accent.h, 0.14);
-        let surface_raised = tint_neutral(0.922, accent.h, 0.18);
-        let surface_overlay = tint_neutral(0.986, accent.h, 0.10);
+        let shell_bg = tint_neutral(0.965, accent.h, 0.055);
+        let surface = tint_neutral(0.960, accent.h, 0.055);
+        let surface_card = tint_neutral(0.945, accent.h, 0.065);
+        let surface_raised = tint_neutral(0.985, accent.h, 0.035);
+        let surface_overlay = tint_neutral(0.994, accent.h, 0.025);
         let primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.76).min(0.88), 0.90, 1.0);
         let on_primary_container = hsla(accent.h, (accent.s * 0.92).min(0.96), 0.26, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.68).min(0.82), 0.92, 1.0);
@@ -454,32 +454,40 @@ impl Palette {
     /// Subtle perimeter border for floating popovers, menus, and toasts.
     pub fn floating_border(&self) -> Hsla {
         if self.dark {
-            hsla(0.0, 0.0, 1.0, 0.06)
+            hsla(0.0, 0.0, 1.0, 0.08)
         } else {
-            self.border
+            self.border.opacity(0.65)
         }
     }
 
-    /// Two-tier ambient + tight contact elevation shadow calibrated for dark
-    /// and light surfaces.
+    /// Two-tier ambient + tight contact elevation shadow for popovers, menus,
+    /// toolbars, and toasts.
+    pub fn elevation_popover(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(px(0.0), px(6.0), hsla(0.0, 0.0, 0.0, if self.dark { 0.30 } else { 0.09 }))
+                .blur_radius(px(20.0))
+                .spread_radius(px(-4.0)),
+            BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, if self.dark { 0.18 } else { 0.05 }))
+                .blur_radius(px(6.0))
+                .spread_radius(px(0.0)),
+        ]
+    }
+
+    /// Two-tier ambient + tight contact elevation shadow for dialogs and modals.
+    pub fn elevation_modal(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(px(0.0), px(16.0), hsla(0.0, 0.0, 0.0, if self.dark { 0.38 } else { 0.12 }))
+                .blur_radius(px(40.0))
+                .spread_radius(px(-8.0)),
+            BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if self.dark { 0.22 } else { 0.06 }))
+                .blur_radius(px(12.0))
+                .spread_radius(px(-2.0)),
+        ]
+    }
+
+    /// Backward-compatible alias for [`Self::elevation_popover`].
     pub fn floating_shadows(&self) -> Vec<BoxShadow> {
-        if self.dark {
-            vec![
-                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.44))
-                    .blur_radius(px(32.0))
-                    .spread_radius(px(-4.0)),
-                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.28))
-                    .blur_radius(px(8.0)),
-            ]
-        } else {
-            vec![
-                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.14))
-                    .blur_radius(px(32.0))
-                    .spread_radius(px(-4.0)),
-                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.08))
-                    .blur_radius(px(8.0)),
-            ]
-        }
+        self.elevation_popover()
     }
 
     /// Translucent fill ink: soft white on dark, soft black on light. Alphas
