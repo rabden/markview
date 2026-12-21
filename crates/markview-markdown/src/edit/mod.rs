@@ -230,6 +230,10 @@ impl Render for MarkdownEditor {
 pub fn style(cx: &mut App) {
     use crate::editor::EditorTheme;
     let p = crate::theme::Palette::of(cx).clone();
+    let sel_wash = p.accent.opacity(if p.dark { 0.34 } else { 0.22 });
+    gpui_kit::component::Theme::update(cx, move |theme| {
+        theme.colors.selection = sel_wash;
+    });
     EditorTheme::customize(cx, move |tokens, kit| {
         let mut base = kit.clone();
         base.font_size = px(p.md_text_size);
@@ -259,7 +263,8 @@ pub fn style(cx: &mut App) {
         tokens.callout_background = p.accent.opacity(if p.dark { 0.12 } else { 0.07 });
         // Tables keep gpui-notion's own look, framed with a tinted header;
         // the preview draws the same.
-        tokens.table_header_background = p.accent.opacity(if p.dark { 0.09 } else { 0.06 });
+        tokens.table_header_background = p.accent.opacity(if p.dark { 0.11 } else { 0.075 });
+        tokens.table_rule = p.border_strong.opacity(if p.dark { 0.85 } else { 0.90 });
         tokens.reduce_motion = p.reduce_motion;
     });
 }

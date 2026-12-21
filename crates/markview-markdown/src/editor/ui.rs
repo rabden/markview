@@ -57,7 +57,7 @@ pub fn popover_surface(cx: &App) -> Div {
 }
 
 /// How long a floating surface takes to ease in.
-const POP_IN: Duration = Duration::from_millis(140);
+const POP_IN: Duration = Duration::from_millis(90);
 
 /// The entrance every floating surface shares: a short fade with a few
 /// pixels of travel toward where it rests (negative comes down from above,
@@ -105,10 +105,10 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
 /// A toolbar button: 28px circular disc, ghost by default, distinct active pill disc.
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let p = crate::theme::Palette::current(cx);
-    let (active_bg, active_fg) = if p.dark {
-        (p.accent, p.on_accent)
+    let (active_bg, active_fg, active_ring) = if p.dark {
+        (p.accent.opacity(0.92), p.on_accent, hsla(0., 0., 1., 0.18))
     } else {
-        (p.bg, p.accent)
+        (p.bg, p.accent, p.accent.opacity(0.22))
     };
     let button = div()
         .id(id)
@@ -119,7 +119,11 @@ pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App
         .rounded(px(crate::theme::RADIUS_PILL))
         .cursor_pointer();
     if active {
-        button.bg(active_bg).text_color(active_fg)
+        button
+            .bg(active_bg)
+            .text_color(active_fg)
+            .border_1()
+            .border_color(active_ring)
     } else {
         button
             .text_color(p.on_primary_container)

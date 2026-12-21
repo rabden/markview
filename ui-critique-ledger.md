@@ -100,3 +100,28 @@ Critique screenshots: `/tmp/m3_critique/` (16 full-res `1280×800` panels + 13 `
 - **Evidence:** `13_cobalt_diagrams_dark.png` (only decision diamond tinted, rectangles neutral gray), `15_green_tables_light.png` (table headers flat neutral gray next to tinted green inline code).
 - **Code:** `crates/markview-markdown/src/render/mermaid.rs:44-70,188-192`; `crates/markview-markdown/src/edit/mod.rs:262` (`table_header_background = p.ink(0.03)`).
 - **Fix:** Tint `table_header_background` with `p.accent.opacity(if p.dark { 0.09 } else { 0.06 })`. Give plain Mermaid rectangle strokes a whisper of accent (`theme.border_strong.blend(theme.accent.opacity(0.18))`).
+
+
+---
+
+# Round 2 Deep Design Audit Ledger (`272c235` baseline)
+
+Independent captures, 3×–4× macro cutouts, and `reduce_motion=False` animation GIFs/filmstrips in `audit_r2/{shell,settings,editor}/`.
+
+| ID | Priority | Domain | Title | Status |
+|---|---|---|---|---|
+| R2-SHELL-1 | P0 | Shell & Motion | Inset sheet corners destroyed (90° top corners + jagged bottom overhang) | verified |
+| R2-SHELL-2 | P0 | Shell & Motion | `HoverLayer` wash completely invisible on sidebar library rows | verified |
+| R2-SHELL-3 | P1 | Shell & Motion | Mismatched radii on adjacent `New file` (`RADIUS_CARD`) vs `Open` (`RADIUS_PILL`) | verified |
+| R2-SHELL-4 | P1 | Shell & Motion | Docked sidebar breakpoint (`680px`) cramps narrow windows vs `roomy()` (`820px`) | verified |
+| R2-SHELL-5 | P2 | Shell & Motion | Redundant `short_dir` + silent overflow on TopBar homescreen; `Edit` tooltip overlaps `mode-tabs` | verified |
+| R2-SET-1 | P1 | Settings & Controls | Unclipped 90° square top-left corner on Settings dialog nav rail | verified |
+| R2-SET-2 | P1 | Settings & Controls | Disabled dependent `Check grammar` switch appears visually ON (brighter than parent OFF) | verified |
+| R2-SET-3 | P1 | Settings & Controls | `Appearance` tab slices `Motion` row in half above the fold at `720px` | verified |
+| R2-SET-4 | P1 | Settings & Controls | Double-alpha ghosting during `Select` open + missing separator before first group | verified |
+| R2-SET-5 | P2 | Settings & Controls | Desynchronized nav text color jump ahead of spring-sliding `nav_plate` pill | verified |
+| R2-EDIT-1 | P1 | Editor & Typography | Weak selection highlight wash, delayed toolbar `POP_IN`, & active-`B` disc asymmetry | verified |
+| R2-EDIT-2 | P1 | Editor & Typography | Slash menu frame-0 plate delay, gutter `+` focus handoff, & tight group header spacing | verified |
+| R2-EDIT-3 | P1 | Editor & Typography | Live TeX popover lacks active equation focus frame & detached centered-block gutter | verified |
+| R2-EDIT-4 | P2 | Editor & Typography | Table cell toolbar occludes row above, crowded top-left gutter, & faint header divider | verified |
+| R2-EDIT-5 | P2 | Editor & Typography | Mermaid edge label pills look patched (`self.canvas` sticker vs `theme.bg`) | verified |

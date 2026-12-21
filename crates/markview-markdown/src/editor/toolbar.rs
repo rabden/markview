@@ -170,12 +170,13 @@ impl super::view::NotionEditor {
                     )
             })));
 
+        let toolbar_offset = if in_cell { px(14.) } else { px(10.) };
         Some(
             deferred(
                 gpui_kit::base::Positioner::side(selection_bounds)
                     .placement(gpui_kit::base::Placement::Top)
                     .align(gpui_kit::base::Align::Start)
-                    .offset(px(10.))
+                    .offset(toolbar_offset)
                     .margin(cx.editor_theme().rems(0.5))
                     .occlude()
                     .child(ui::pop_in("toolbar-enter", div().child(toolbar), 4., cx))
@@ -614,14 +615,19 @@ fn toolbar_separator(cx: &App) -> impl IntoElement {
 }
 
 fn toolbar_pill_wrap(active: bool, p: crate::theme::Palette) -> gpui_kit::Div {
-    let (active_bg, active_fg) = if p.dark {
-        (p.accent, p.on_accent)
+    let (active_bg, active_fg, active_ring) = if p.dark {
+        (p.accent.opacity(0.92), p.on_accent, hsla(0., 0., 1., 0.18))
     } else {
-        (p.bg, p.accent)
+        (p.bg, p.accent, p.accent.opacity(0.22))
     };
     div()
         .rounded(px(crate::theme::RADIUS_PILL))
-        .when(active, |this| this.bg(active_bg).text_color(active_fg))
+        .when(active, |this| {
+            this.bg(active_bg)
+                .text_color(active_fg)
+                .border_1()
+                .border_color(active_ring)
+        })
         .when(!active, |this| {
             this.text_color(p.on_primary_container)
                 .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))

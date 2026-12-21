@@ -115,11 +115,13 @@ impl NotionEditor {
         // markview: a selected block keeps its handle showing, as in Notion.
         if !self.always_show_gutter && menu.is_none() && !self.selected.contains(&id) {
             // markview: the controls come up quiet while the pointer is on
-            // the block, and full strength once it reaches them, so a page
+            // the block (slightly stronger for centered multiline source
+            // blocks), and full strength once it reaches them, so a page
             // read with the mouse resting on it is not dotted with handles.
+            let hover_opacity = if caps.multiline && !caps.marks { 0.78 } else { 0.5 };
             controls = controls
                 .invisible()
-                .group_hover(group_name(id), |this| this.visible().opacity(0.5))
+                .group_hover(group_name(id), move |this| this.visible().opacity(hover_opacity))
                 .hover(|this| this.opacity(1.));
         }
 
@@ -219,6 +221,10 @@ impl NotionEditor {
         let new_id = self.insert_block(ix + 1, super::block::BlockContent::paragraph(""), window, cx);
         self.focus_block(new_id, Caret::Start, window, cx);
         self.open_slash_menu(window, cx);
+        if let Some(new_ix) = self.index_of(new_id) {
+            let handle = self.blocks[new_ix].state.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
     }
 
     /// Select a block as a node, as clicking the drag handle does.

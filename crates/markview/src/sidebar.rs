@@ -15,14 +15,14 @@ use super::{Doc, HEADER_HEIGHT, NewFile, Open, OpenSettings, Save, ToggleSidebar
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
+use crate::theme::{Palette, RADIUS_PILL, RADIUS_SHEET};
 use gpui_ce_motion::Motion;
 
 /// zeron's sidebar width.
 pub(super) const SIDEBAR_WIDTH: f32 = 260.0;
 /// Below this content width (excluding client-side shadow paddings), the
 /// sidebar floats over the document as a drawer so the main pane stays usable.
-const SIDEBAR_DOCK_MIN_WIDTH: f32 = 680.0;
+const SIDEBAR_DOCK_MIN_WIDTH: f32 = 880.0;
 
 /// Per-frame snapshot of the sidebar animation, sampled once before layout so
 /// the sidebar, header, main pane, and outline rail stay strictly in sync.
@@ -191,7 +191,7 @@ impl Workspace {
                             .gap(px(8.))
                             .items_center()
                             .justify_center()
-                            .rounded(px(RADIUS_CARD))
+                            .rounded(px(RADIUS_PILL))
                             .bg(p.primary_container)
                             .text_color(p.on_primary_container)
                             .text_size(px(13.5))
@@ -347,6 +347,7 @@ impl Workspace {
         TitleBar::new()
             .h(px(HEADER_HEIGHT))
             .pl(px(pad_left))
+            .rounded_t(px(RADIUS_SHEET))
             .bg(p.bg)
             .border_b_0()
             .child(

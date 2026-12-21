@@ -109,6 +109,7 @@ impl Render for HoverLayer {
         let target_opacity = if active_row.is_some() { 1.0 } else { 0.0 };
         let opacity_frame = self.effects_opacity.sample(
             Motion::new(MotionTarget::default().opacity(target_opacity))
+                .initial(MotionTarget::default().opacity(0.0))
                 .transition(motion::effects()),
             reduced,
         );
@@ -121,7 +122,8 @@ impl Render for HoverLayer {
             }
             return canvas(|_, _, _| {}, |_, _, _, _| {})
                 .absolute()
-                .inset_0();
+                .inset_0()
+                .size_full();
         };
 
         let target_y = f32::from(anchor.origin.y);
@@ -171,6 +173,7 @@ impl Render for HoverLayer {
         )
         .absolute()
         .inset_0()
+        .size_full()
     }
 }
 
@@ -198,7 +201,7 @@ impl HoverList {
     /// The hover layer, to place under the rows: absolutely placed over the
     /// box the list scrolls in, which clips the wash.
     pub fn layer_element(&mut self, cx: &mut App) -> AnyElement {
-        div().absolute().inset_0().child(self.layer(cx)).into_any_element()
+        div().absolute().inset_0().size_full().child(self.layer(cx)).into_any_element()
     }
 
     /// The rows, drawn again from the last frame while `key` is the key they
@@ -239,7 +242,8 @@ impl HoverList {
                 |_, _, _, _| {},
             )
             .absolute()
-            .inset_0(),
+            .inset_0()
+            .size_full(),
         )
         .on_hover(move |hovered, _, cx| {
             layer.update(cx, |layer, cx| layer.set(ix, *hovered, cx));

@@ -135,7 +135,7 @@ impl Select {
         let grouped = choices.iter().any(|c| c.group != choices[0].group);
         for (ix, choice) in choices.iter().enumerate() {
             if grouped && choice.group != group {
-                if group.is_some() {
+                if ix > 0 {
                     entries.push(Entry::Separator);
                 }
                 group = choice.group.clone();
@@ -617,7 +617,7 @@ impl Select {
             .mt(px(clip_top))
             .overflow_hidden()
             .rounded(px(PANEL_RADIUS))
-            .bg(surface.opacity(alpha))
+            .bg(surface)
             .border_1()
             .border_color(hairline.opacity(hairline.a * alpha))
             .shadow(shadow)

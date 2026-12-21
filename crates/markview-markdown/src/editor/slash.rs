@@ -404,11 +404,30 @@ impl NotionEditor {
                     }
                     out
                 }
-                // Not measured yet (the first frame): draw nothing, and come
-                // back once the rows have been laid out.
+                // Not measured yet (the first frame): seed from `menu_row`
+                // height and estimated preceding header/row heights so the
+                // highlight plate renders immediately on frame 0.
                 None => {
+                    let row_h = f32::from(theme.rems(2.));
+                    let sep_h = 1.0 + f32::from(theme.rems(0.375));
+                    let header_h = f32::from(theme.rems(0.75)) + 2.0 + f32::from(theme.ui_small_text_size) * 1.4;
+                    let mut est_y = 0.0;
+                    let mut g = "";
+                    for (index, item) in items.iter().enumerate() {
+                        if item.group() != g {
+                            if !g.is_empty() {
+                                est_y += sep_h;
+                            }
+                            est_y += header_h;
+                            g = item.group();
+                        }
+                        if index == menu.selected {
+                            break;
+                        }
+                        est_y += row_h;
+                    }
                     cx.notify();
-                    (0.0, 0.0)
+                    (est_y, row_h)
                 }
             }
         };
@@ -449,7 +468,7 @@ impl NotionEditor {
                     div()
                         .px(theme.rems(0.5))
                         .pt(theme.rems(0.5))
-                        .pb(theme.rems(0.25))
+                        .pb(theme.rems(0.25) + px(2.))
                         .text_size(theme.ui_small_text_size)
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(p.text_muted.opacity(0.85))
@@ -548,6 +567,7 @@ impl NotionEditor {
                         "suggestion-menu-enter",
                         div().child(
                             ui::popover_surface(cx)
+                                .px(px(6.))
                                 .w(theme.rems(20.))
                                 .max_h(theme.rems(22.5))
                                 .id("suggestion-menu")

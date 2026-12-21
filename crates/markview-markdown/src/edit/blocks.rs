@@ -104,6 +104,14 @@ fn source_block(
         .child(
             div()
                 .w_full()
+                .rounded(px(crate::theme::RADIUS_CONTROL))
+                .border_1()
+                .when(ctx.focused, |this| {
+                    let p = crate::theme::Palette::current(cx);
+                    this.bg(p.accent.opacity(if p.dark { 0.08 } else { 0.05 }))
+                        .border_color(p.accent.opacity(0.35))
+                })
+                .when(!ctx.focused, |this| this.border_color(transparent_black()))
                 .when(editable, |this| {
                     this.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         // Ahead of the page, which would take the focus back.

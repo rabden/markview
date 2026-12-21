@@ -19,6 +19,7 @@ pub struct Palette {
     dark: bool,
     font: String,
     canvas: Color,
+    edge_label_bg: Color,
     node: Color,
     group: Color,
     text: Color,
@@ -58,6 +59,7 @@ impl Palette {
             // keeps labels inside the boxes it sizes.
             font: theme.font_mono.to_string(),
             canvas: color(canvas, theme.bg),
+            edge_label_bg: color(theme.bg, theme.bg),
             node: color(node, canvas),
             group: color(theme.ink(0.03), canvas),
             text: color(theme.text, node),
@@ -88,7 +90,7 @@ impl Palette {
         theme.node_text = self.text;
         theme.edge_stroke = self.line;
         theme.edge_label_text = self.label;
-        theme.edge_label_bg = self.canvas;
+        theme.edge_label_bg = self.edge_label_bg;
         theme.start_fill = self.text;
         theme.end_inner_fill = self.accent_line;
         theme.composite_fill = self.group;

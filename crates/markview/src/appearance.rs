@@ -1,5 +1,5 @@
-//! Settings: one dialog with four sections, Appearance, Reading, Keyboard
-//! and About.
+//! Settings: one dialog with five sections, Appearance, Reading, Writing,
+//! Keyboard and About.
 //!
 //! The left column lists the sections; the right shows one at a time, in
 //! labelled cards of rows (a title, a line of help, a control). Every control
@@ -124,7 +124,7 @@ const COMPACT_BELOW: f32 = 720.0;
 const CARDS: usize = 8;
 const ROWS_PER_CARD: usize = 16;
 /// Space above the page header, inside the scrolled content.
-const PAGE_PAD_TOP: f32 = 22.0;
+const PAGE_PAD_TOP: f32 = 18.0;
 /// Room kept above and below a control scrolled into view.
 const REVEAL_MARGIN: f32 = 12.0;
 /// One arrow-key step in the content pane.
@@ -785,6 +785,7 @@ impl SettingsDialog {
             }))
             .flex_none()
             .h_full()
+            .rounded_l(px(RADIUS_DIALOG))
             .bg(p.shell_bg)
             .px(px(12.0))
             .when(compact, |el| el.pt(px(18.0)))
@@ -808,6 +809,9 @@ impl SettingsDialog {
             .children(Section::ALL.into_iter().enumerate().map(|(ix, section)| {
                 let active = section == self.section;
                 let focused = self.nav_focus[ix].is_focused(window);
+                let row_y = ix as f32 * (NAV_ROW + NAV_GAP);
+                let under = (1.0 - (plate_y - row_y).abs() / (NAV_ROW + NAV_GAP)).clamp(0.0, 1.0);
+                let fg = select::mix(p.text_muted, p.on_secondary_container, under);
                 h_flex()
                     .id(SharedString::from(format!("section-{}", section.title())))
                     .track_focus(&tab_stop(&self.nav_focus[ix], active))
@@ -826,16 +830,16 @@ impl SettingsDialog {
                     .rounded(px(RADIUS_PILL))
                     .text_size(px(13.5))
                     .cursor_pointer()
-                    .when(active, |el| el.text_color(p.on_secondary_container).font_weight(FontWeight::SEMIBOLD))
+                    .text_color(fg)
+                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .when(!active, |el| {
-                        el.text_color(p.text_muted)
-                            .hover(|style| style.bg(p.element_hover).text_color(p.text))
+                        el.hover(|style| style.bg(p.element_hover).text_color(p.text))
                     })
                     .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
                     .child(
                         Icon::new(section.icon())
                             .size(px(16.0))
-                            .text_color(if active { p.on_secondary_container } else { p.text_muted }),
+                            .text_color(fg),
                     )
                     .when(!compact, |el| el.child(section.title()))
                     .when(compact, |el| {
@@ -1064,7 +1068,7 @@ impl SettingsDialog {
             .child(
                 div()
                     .w_full()
-                    .h(px(54.0))
+                    .h(px(44.0))
                     .flex_none()
                     .rounded(px(8.0))
                     .overflow_hidden()
@@ -1406,7 +1410,7 @@ impl SettingsDialog {
                 }
             });
         let grammar = Switch::new("grammar-check")
-            .checked(s.grammar_check && has_grammar)
+            .checked(s.spellcheck && s.grammar_check && has_grammar)
             .disabled(grammar_disabled)
             .color(if grammar_disabled { p.text_faint } else { p.accent })
             .accessibility_label("Check grammar and style")
@@ -1506,8 +1510,8 @@ impl SettingsDialog {
                     h_flex()
                         .flex_wrap()
                         .px(px(18.0))
-                        .py(px(13.0))
-                        .min_h(px(60.0))
+                        .py(px(10.0))
+                        .min_h(px(52.0))
                         .gap_x(px(20.0))
                         .gap_y(px(10.0))
                         .child(
@@ -1516,7 +1520,12 @@ impl SettingsDialog {
                                 .flex_1()
                                 .min_w(px(180.0)),
                         )
-                        .child(div().flex_none().child(grammar))
+                        .child(
+                            div()
+                                .flex_none()
+                                .when(grammar_disabled, |el| el.opacity(0.45))
+                                .child(grammar),
+                        )
                         .into_any_element(),
                     row(
                         "Language",
@@ -1709,7 +1718,7 @@ impl Render for SettingsDialog {
             .px(px(if is_compact(window) { 14.0 } else { 28.0 }))
             .pt(px(PAGE_PAD_TOP))
             .pb(px(28.0))
-            .gap(px(22.0))
+            .gap(px(16.0))
             .children(children)
             .on_action(cx.listener(|this, _: &ScrollUp, _, cx| this.scroll_by(-SCROLL_STEP, cx)))
             .on_action(cx.listener(|this, _: &ScrollDown, _, cx| this.scroll_by(SCROLL_STEP, cx)))
@@ -1801,6 +1810,7 @@ impl Render for SettingsDialog {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .rounded_r(px(RADIUS_DIALOG))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if this.rail.set_list_hovered(*hovered) {
                             cx.notify();
@@ -1909,8 +1919,8 @@ fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &P
     h_flex()
         .flex_wrap()
         .px(px(18.0))
-        .py(px(13.0))
-        .min_h(px(60.0))
+        .py(px(10.0))
+        .min_h(px(52.0))
         .gap_x(px(20.0))
         .gap_y(px(10.0))
         .child(label(title, help, p).flex_1().min_w(px(180.0)))
@@ -1921,9 +1931,9 @@ fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &P
 fn stacked_row(title: &'static str, help: &'static str, control: impl IntoElement, p: &Palette) -> impl IntoElement {
     v_flex()
         .px(px(18.0))
-        .pt(px(13.0))
-        .pb(px(16.0))
-        .gap(px(12.0))
+        .pt(px(10.0))
+        .pb(px(12.0))
+        .gap(px(8.0))
         .child(label(title, help, p))
         .child(control)
 }

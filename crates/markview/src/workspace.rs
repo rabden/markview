@@ -1981,10 +1981,12 @@ impl Workspace {
                 })
                 .child(Icon::new(icon).size(px(ICON)).text_color(ink))
                 .when(labeled, |el| el.child(label))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(label)
-                        .action(&ToggleMode, None)
-                        .build(window, cx)
+                .when(!chosen, |el| {
+                    el.tooltip(move |window, cx| {
+                        Tooltip::new(label)
+                            .action(&ToggleMode, None)
+                            .build(window, cx)
+                    })
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
@@ -2015,6 +2017,7 @@ impl Workspace {
         TitleBar::new()
             .h(px(HEADER_HEIGHT))
             .pl(px(14.))
+            .rounded_t(px(RADIUS_SHEET))
             .bg(p.bg)
             .border_b_0()
             .child(
@@ -2484,22 +2487,46 @@ impl Workspace {
                     })
                     .when(show_library, |this| {
                         let hover = p.element_hover;
-                        let count = self.library.len().min(6);
+                        let visible: Vec<PathBuf> = self.library.iter().take(6).cloned().collect();
+                        let count = visible.len();
+                        let overflow = self.library.len().saturating_sub(count);
+                        let first_dir = visible.first().and_then(|path| path.parent()).map(short_dir);
+                        let shared_dir = first_dir.filter(|dir| {
+                            visible
+                                .iter()
+                                .all(|path| path.parent().map(short_dir).as_deref() == Some(dir.as_str()))
+                        });
+                        let show_row_dir = shared_dir.is_none();
                         this.child(
                             v_flex()
                                 .w(px(460.))
                                 .max_w_full()
                                 .gap(px(3.))
                                 .child(
-                                    div()
+                                    h_flex()
                                         .px(px(14.))
                                         .pb(px(5.))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text_faint)
-                                        .child("Library"),
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text_faint)
+                                                .child("Library"),
+                                        )
+                                        .children(shared_dir.map(|dir| {
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .text_color(p.text_faint.opacity(0.8))
+                                                .child(dir)
+                                        })),
                                 )
-                                .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
+                                .children(visible.into_iter().enumerate().map(|(i, path)| {
                                     let name = library_name(&path);
                                     let dir = path.parent().map(short_dir).unwrap_or_default();
                                     let full_tip = path.display().to_string();
@@ -2530,17 +2557,28 @@ impl Workspace {
                                             Tooltip::new(full_tip.clone()).build(window, cx)
                                         })
                                         .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
-                                        .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name))
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
+                                                .when(show_row_dir, |el| el.flex_none().max_w(px(220.)))
+                                                .when(!show_row_dir, |el| el.flex_1().min_w_0())
                                                 .truncate()
-                                                .text_right()
-                                                .text_size(px(12.5))
-                                                .text_color(p.text_faint)
-                                                .child(dir),
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text)
+                                                .child(name),
                                         )
+                                        .when(show_row_dir, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_right()
+                                                    .text_size(px(12.5))
+                                                    .text_color(p.text_faint)
+                                                    .child(dir),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .flex_none()
@@ -2551,7 +2589,17 @@ impl Workspace {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_recent(path.clone(), window, cx)
                                         }))
-                                })),
+                                }))
+                                .when(overflow > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(16.))
+                                            .pt(px(5.))
+                                            .text_size(px(12.))
+                                            .text_color(p.text_faint)
+                                            .child(format!("+{overflow} more")),
+                                    )
+                                }),
                         )
                     }),
             )
@@ -2996,10 +3044,11 @@ impl Render for Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
+                                    .rounded_b(px(RADIUS_SHEET))
                                     .overflow_hidden()
                                     .relative()
                                     .pr(px(reserve))
-                                    .pb(px(8.))
+                                    .pb(px(16.))
                                     .child(body)
                                     .children(rail)
                                     .children(recents),
