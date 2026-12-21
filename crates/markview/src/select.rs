@@ -1,12 +1,12 @@
-//! A pop-up list in the macOS style, for choosing one of a few named
-//! options: the font pickers in Settings.
+//! A spring-driven pop-up list for choosing one of a few named options:
+//! the font pickers in Settings.
 //!
-//! The trigger is a soft, borderless field showing the current choice (in
-//! its own typeface) and an up-down chevron. Pressing it opens the list
-//! with the current option lying exactly over the trigger, unfolding up and
-//! down from that row; the list keeps the trigger's text column, so nothing
-//! jumps. A highlight plate glides between rows on a spring. Choosing an
-//! option blinks its row once, as macOS does, then the list fades.
+//! The trigger is a soft field showing the current choice (in its own
+//! typeface) and an up-down chevron. Pressing it opens the list with the
+//! current option lying exactly over the trigger, unfolding up and down from
+//! that row; the list keeps the trigger's text column, so nothing jumps. A
+//! highlight plate glides between rows on a spring. Choosing an option blinks
+//! its row once, then the list exits on a spring.
 //!
 //! Mouse: press and release to open, then click; or press, drag onto an
 //! option and release. Keyboard: Space, Enter or the arrow keys open it;
@@ -66,10 +66,9 @@ const WINDOW_MARGIN: f32 = 8.0;
 /// A release this soon after the press that opened the list, without a
 /// move, is the end of that click and does not choose.
 const CLICK_GRACE: Duration = Duration::from_millis(250);
-/// The chosen row blinks off, then on, then the list fades.
+/// The chosen row blinks off, then on, then the list exits on a spring.
 const BLINK_OFF: Duration = Duration::from_millis(70);
 const BLINK_ON: Duration = Duration::from_millis(140);
-const FADE_OUT: Duration = Duration::from_millis(130);
 /// Typed letters reset after this pause.
 const TYPEAHEAD_RESET: Duration = Duration::from_millis(800);
 
@@ -159,7 +158,7 @@ impl Select {
             moved: false,
             highlight: 0,
             opened_with: 0,
-            plate: Spring::with(0.0, 700.0, 0.86),
+            plate: Spring::with(0.0, 550.0, 0.85),
             reveal: Spring::with(0.0, 520.0, 1.0),
             picked: None,
             closing: None,
@@ -415,23 +414,17 @@ impl Select {
                 self.closing = Some(now);
             }
         }
-        let fade = match self.closing {
-            Some(at) => {
-                let t = now.duration_since(at).as_secs_f32() / FADE_OUT.as_secs_f32();
-                if reduced || t >= 1.0 {
-                    self.open = false;
-                    self.closing = None;
-                    self.picked = None;
-                    return None;
-                }
-                1.0 - t
-            }
-            None => 1.0,
-        };
-
-        let reveal = self.reveal.step(1.0, reduced);
+        let closing = self.closing.is_some();
+        let target = if closing { 0.0 } else { 1.0 };
+        let reveal = self.reveal.step(target, reduced);
+        if closing && (reduced || (!self.reveal.moving() && self.reveal.value() <= 0.01)) {
+            self.open = false;
+            self.closing = None;
+            self.picked = None;
+            return None;
+        }
         let plate_y = self.plate.step(self.row_top(self.highlight), reduced);
-        if self.reveal.moving() || self.plate.moving() || self.picked.is_some() || self.closing.is_some() {
+        if self.reveal.moving() || self.plate.moving() || self.picked.is_some() || closing {
             window.request_animation_frame();
             cx.notify();
         }
@@ -463,7 +456,7 @@ impl Select {
             let lerp = |a: f32, b: f32| a + (b - a) * reveal;
             (lerp(row_at, 0.0).max(0.0), lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h + 2.0))
         };
-        let alpha = (reveal * 2.5).clamp(0.0, 1.0) * fade;
+        let alpha = (reveal * 2.5).clamp(0.0, 1.0);
 
         let (surface, hairline) = (p.surface_overlay, p.floating_border());
         let shadow = p
@@ -666,17 +659,11 @@ impl Render for Select {
         let active_border = p.accent.opacity(0.35);
         self.measure_optical(&p.font_sans, window);
         let widest_row = self.max_choice_width(&p.font_sans, window);
-        let active_width = choice
-            .as_ref()
-            .map(|c| {
-                let family = c.family.as_ref().unwrap_or(&p.font_sans);
-                Self::measure_text_width(&c.name, family, self.text_size_of(self.current), FontWeight::NORMAL, window)
-            })
-            .unwrap_or(0.0);
         let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0);
-        let trigger_width = (active_width + TRIGGER_PAD_X + 6.0 + 13.0 + 10.0 + 4.0)
+        let trigger_width = (widest_row + TRIGGER_PAD_X + 6.0 + 13.0 + 10.0 + 4.0)
             .ceil()
             .clamp(200.0, max_trigger_w);
+        let trigger_radius = if open { 10.0 } else { TRIGGER_RADIUS };
         let panel = self.render_panel(widest_row, window, cx);
 
         div()
@@ -685,6 +672,8 @@ impl Render for Select {
             .child(
                 h_flex()
                     .id(self.id.clone())
+                    .relative()
+                    .overflow_hidden()
                     .track_focus(&self.focus.clone().tab_index(0).tab_stop(true))
                     .key_context(CONTEXT)
                     .role(Role::ComboBox)
@@ -705,17 +694,29 @@ impl Render for Select {
                     .pl(px(TRIGGER_PAD_X))
                     .pr(px(10.0))
                     .gap(px(6.0))
-                    .rounded(px(TRIGGER_RADIUS))
+                    .rounded(px(trigger_radius))
                     .bg(if open { pressed } else { rest })
                     .border_1()
                     .border_color(if open { p.accent.opacity(0.5) } else { p.border.opacity(0.55) })
                     .when(!open, |el| el.hover(move |s| s.bg(hover)))
                     .active(move |s| {
                         s.bg(pressed)
+                            .rounded(px(10.0))
                             .border_color(active_border)
                             .opacity(0.92)
                     })
                     .cursor_pointer()
+                    .when(p.dark, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(1.0))
+                                .bg(p.specular_rim()),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -761,7 +762,7 @@ impl Render for Select {
                         .left(px(-3.0))
                         .right(px(-3.0))
                         .bottom(px(-3.0))
-                        .rounded(px(TRIGGER_RADIUS + 3.0))
+                        .rounded(px(trigger_radius + 3.0))
                         .border_2()
                         .border_color(p.accent_luminous)
                         .shadow(vec![

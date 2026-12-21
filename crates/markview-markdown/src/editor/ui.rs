@@ -116,9 +116,9 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let p = crate::theme::Palette::current(cx);
     let (active_bg, active_fg, active_ring) = if p.dark {
-        (p.accent.opacity(0.92), p.on_accent, hsla(0., 0., 1., 0.18))
+        (p.surface_overlay, p.accent, hsla(0., 0., 1., 0.14))
     } else {
-        (p.bg, p.accent, p.accent.opacity(0.22))
+        (p.bg, p.on_primary_container, p.on_primary_container.opacity(0.14))
     };
     let button = div()
         .id(id)

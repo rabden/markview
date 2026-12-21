@@ -108,7 +108,7 @@ impl Workspace {
                         Icon::new(Icons::FilePen)
                             .flex_none()
                             .size(px(15.0))
-                            .text_color(if is_current { p.accent } else { p.text_muted }),
+                            .text_color(if is_current { p.on_secondary_container } else { p.text_muted }),
                     )
                     .child(
                         div()
@@ -116,8 +116,8 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.0))
-                            .text_color(p.text)
-                            .when(is_current, |this| this.font_weight(FontWeight::MEDIUM))
+                            .text_color(if is_current { p.on_secondary_container } else { p.text })
+                            .when(is_current, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .child(d.title.clone()),
                     )
                     .child(

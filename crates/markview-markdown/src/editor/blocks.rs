@@ -119,7 +119,6 @@ impl BlockSpec for Heading {
             .flex_none()
             .h(px(22.))
             .px(px(6.))
-            .ml(px(6.))
             .rounded(px(crate::theme::RADIUS_PILL))
             .flex()
             .items_center()
@@ -132,6 +131,9 @@ impl BlockSpec for Heading {
                     .group_hover(super::view::group_name(id), |this| this.visible())
             })
             .hover(|this| this.bg(p.ink(0.05)).text_color(p.accent))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Copy heading link").build(window, cx)
+            })
             .on_click(move |_, _window, cx| {
                 cx.stop_propagation();
                 let _ = editor.update(cx, |editor, cx| editor.copy_heading_anchor(id, cx));
@@ -144,11 +146,20 @@ impl BlockSpec for Heading {
             } else {
                 div().child("#").into_any_element()
             });
+        let anchor_wrap = div()
+            .absolute()
+            .left(px(-28.))
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .child(anchor_btn);
         h_flex()
+            .relative()
             .w_full()
             .items_center()
+            .child(anchor_wrap)
             .child(div().flex_1().min_w(px(0.)).child(content))
-            .child(anchor_btn)
             .into_any_element()
     }
 
@@ -1121,7 +1132,7 @@ impl BlockSpec for Table {
             // markview: less the column controls above the table and the
             // add-row bar below it, which reach into the gaps.
             margin_top: theme.section_gap - theme.rems(1.375),
-            margin_bottom: -theme.rems(1.25),
+            margin_bottom: -theme.rems(1.375),
             ..BlockLayout::new(theme)
         }
     }
@@ -1160,7 +1171,7 @@ impl BlockSpec for Table {
         // bottom and the add-column bar down the right, inside the frame.
         let side = ctx.theme.rems(1.375);
         let gap = ctx.theme.rems(0.125);
-        let bar = ctx.theme.rems(1.25);
+        let bar = ctx.theme.rems(1.375);
         let column_controls = h_flex()
             .pl(px(1.))
             .pr(px(1.))
@@ -1408,14 +1419,26 @@ fn column_control(
         .child(
             div()
                 .id(("drop-column", column))
-                .size(px(20.))
-                .rounded(px(crate::theme::RADIUS_PILL))
+                .size(px(22.))
+                .rounded_full()
+                .bg(p.ink(0.04))
+                .border_1()
+                .border_color(p.border.opacity(0.45))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .text_color(p.text_muted)
-                .hover(|this| this.bg(p.danger.opacity(0.12)).text_color(p.danger))
+                .opacity(0.55)
+                .hover(|this| {
+                    this.opacity(1.0)
+                        .bg(p.danger.opacity(0.12))
+                        .border_color(p.danger.opacity(0.35))
+                        .text_color(p.danger)
+                })
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Remove column").build(window, cx)
+                })
                 .on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| editor.remove_column(id, column, window, cx));
                 })
@@ -1556,14 +1579,26 @@ fn row_control(
         .child(
             div()
                 .id(("drop-row", row))
-                .size(px(20.))
-                .rounded(px(crate::theme::RADIUS_PILL))
+                .size(px(22.))
+                .rounded_full()
+                .bg(p.ink(0.04))
+                .border_1()
+                .border_color(p.border.opacity(0.45))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .text_color(p.text_muted)
-                .hover(|this| this.bg(p.danger.opacity(0.12)).text_color(p.danger))
+                .opacity(0.55)
+                .hover(|this| {
+                    this.opacity(1.0)
+                        .bg(p.danger.opacity(0.12))
+                        .border_color(p.danger.opacity(0.35))
+                        .text_color(p.danger)
+                })
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Remove row").build(window, cx)
+                })
                 .on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| editor.remove_row(id, row, window, cx));
                 })
@@ -1582,7 +1617,7 @@ fn add_row_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
     let rows = ctx.grid.map(super::grid::CellGrid::rows).unwrap_or(1);
     div()
         .w_full()
-        .h(ctx.theme.rems(1.25))
+        .h(ctx.theme.rems(1.375))
         .mt(px(4.))
         .rounded(px(crate::theme::RADIUS_PILL))
         .border_1()
@@ -1602,12 +1637,15 @@ fn add_row_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
             })
         })
         .hover(|this| {
-            this.border_color(p.accent)
+            this.border_color(p.accent.opacity(0.75))
                 .bg(p.accent.opacity(0.08))
                 .text_color(p.accent)
         })
         .child(SharedString::from("+ Row"))
         .id(("add-row", id.0 as usize))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Add row").build(window, cx)
+        })
         .test_support()
         .on_click(move |_, window, cx| {
             let _ = editor.update(cx, |editor, cx| {
@@ -1644,7 +1682,7 @@ fn add_column_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
             })
         })
         .hover(|this| {
-            this.border_color(p.accent)
+            this.border_color(p.accent.opacity(0.75))
                 .bg(p.accent.opacity(0.08))
                 .text_color(p.accent)
         })
@@ -1653,6 +1691,9 @@ fn add_column_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
                 .size(px(12.)),
         )
         .id(("add-column", id.0 as usize))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Add column").build(window, cx)
+        })
         .test_support()
         .on_click(move |_, window, cx| {
             let _ = editor.update(cx, |editor, cx| {

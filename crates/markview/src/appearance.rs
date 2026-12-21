@@ -22,7 +22,6 @@ use std::rc::Rc;
 use gpui_kit::accesskit::Role;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -132,7 +131,7 @@ const REVEAL_MARGIN: f32 = 12.0;
 const SCROLL_STEP: f32 = 48.0;
 /// Connected button group (segmented controls): matches Select & Stepper height.
 const SEGMENT_HEIGHT: f32 = 32.0;
-const SEGMENT_GAP: f32 = 3.0;
+const SEGMENT_GAP: f32 = 2.0;
 const SEGMENT_TEXT: f32 = 13.0;
 const SEGMENT_PAD_X: f32 = 14.0;
 const SEGMENT_MIN_WIDTH: f32 = 64.0;
@@ -886,11 +885,11 @@ impl SettingsDialog {
 
     }
 
-    /// An M3 Expressive Connected Button Group: `gap(3px)` between options,
+    /// An M3 Expressive Connected Button Group: `gap(2px)` between options,
     /// unselected items use `surface_raised` with tight `RADIUS_SEGMENT_INNER`
     /// inner corners (and `RADIUS_PILL` outer corners on first/last), while
-    /// the selected option morphs into a full pill filled with `accent` and
-    /// `on_accent`.
+    /// the selected option morphs smoothly into a full pill filled with
+    /// `accent` and `on_accent`.
     fn segmented(
         &self,
         choice: Choice,
@@ -903,7 +902,6 @@ impl SettingsDialog {
         let p = Palette::of(cx).clone();
         let handles = self.choice_handles(choice).to_vec();
         let count = labels.len();
-        let focused = handles.iter().any(|h| h.is_focused(window));
 
         // Every segment as wide as the widest label, measured in the face
         // it is drawn in (the chosen one is medium, so measure that).
@@ -935,6 +933,26 @@ impl SettingsDialog {
         let segments = labels.iter().enumerate().map(|(ix, label)| {
             let chosen = ix == selected;
             let handle = &handles[ix];
+            let seg_focused = handle.is_focused(window);
+            let target_inner = if chosen || count == 1 {
+                RADIUS_PILL
+            } else {
+                RADIUS_SEGMENT_INNER
+            };
+            let inner_r = {
+                let mut marks = self.card_marks.borrow_mut();
+                let spring = marks
+                    .entry(format!("seg-r-{choice:?}-{ix}"))
+                    .or_insert_with(|| Spring::with(target_inner, 380.0, 0.8));
+                let r = spring.step(target_inner, p.reduce_motion);
+                if spring.moving() {
+                    window.request_animation_frame();
+                }
+                r.clamp(RADIUS_SEGMENT_INNER, RADIUS_PILL)
+            };
+            if (inner_r - target_inner).abs() > 0.05 {
+                cx.notify();
+            }
             div()
                 .id(SharedString::from(format!("{choice:?}-{ix}")))
                 .track_focus(&tab_stop(handle, chosen))
@@ -952,14 +970,14 @@ impl SettingsDialog {
                 .h(px(SEGMENT_HEIGHT))
                 .flex_none()
                 .map(|el| {
-                    if chosen || count == 1 {
+                    if count == 1 {
                         el.rounded(px(RADIUS_PILL))
                     } else if ix == 0 {
-                        el.rounded_l(px(RADIUS_PILL)).rounded_r(px(RADIUS_SEGMENT_INNER))
+                        el.rounded_l(px(RADIUS_PILL)).rounded_r(px(inner_r))
                     } else if ix == count - 1 {
-                        el.rounded_l(px(RADIUS_SEGMENT_INNER)).rounded_r(px(RADIUS_PILL))
+                        el.rounded_l(px(inner_r)).rounded_r(px(RADIUS_PILL))
                     } else {
-                        el.rounded(px(RADIUS_SEGMENT_INNER))
+                        el.rounded(px(inner_r))
                     }
                 })
                 .bg(if chosen { p.accent } else { p.surface_raised })
@@ -971,11 +989,39 @@ impl SettingsDialog {
                     let active_bg = composite_over(p.surface_raised, p.element_active);
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(move |style| style.bg(active_bg).pt(px(1.0)))
+                        .active(move |style| style.bg(active_bg).rounded(px(RADIUS_CONTROL)))
                 })
                 .when(chosen, |el| {
                     el.cursor_pointer()
-                        .active(|style| style.opacity(0.86).pt(px(1.0)))
+                        .active(|style| style.opacity(0.86).rounded(px(RADIUS_CONTROL)))
+                })
+                .when(seg_focused && self.keyboard_nav, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-3.0))
+                            .left(px(-3.0))
+                            .right(px(-3.0))
+                            .bottom(px(-3.0))
+                            .map(|ring| {
+                                if count == 1 {
+                                    ring.rounded(px(RADIUS_PILL + 3.0))
+                                } else if ix == 0 {
+                                    ring.rounded_l(px(RADIUS_PILL + 3.0)).rounded_r(px(inner_r + 3.0))
+                                } else if ix == count - 1 {
+                                    ring.rounded_l(px(inner_r + 3.0)).rounded_r(px(RADIUS_PILL + 3.0))
+                                } else {
+                                    ring.rounded(px(inner_r + 3.0))
+                                }
+                            })
+                            .border_2()
+                            .border_color(p.accent_luminous)
+                            .shadow(vec![
+                                BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
+                                    .blur_radius(px(8.0))
+                                    .spread_radius(px(1.0)),
+                            ]),
+                    )
                 })
                 .child(*label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -987,7 +1033,7 @@ impl SettingsDialog {
                 .on_action(cx.listener(move |this, _: &ChoiceSelect, window, cx| this.select_focused(choice, window, cx)))
         });
 
-        let group = h_flex()
+        h_flex()
             .id(SharedString::from(format!("{choice:?}-track")))
             .role(Role::RadioGroup)
             .aria_label(title)
@@ -995,29 +1041,7 @@ impl SettingsDialog {
             .flex_none()
             .h(px(SEGMENT_HEIGHT))
             .gap(px(SEGMENT_GAP))
-            .children(segments);
-
-        div()
-            .relative()
-            .child(group)
-            .when(focused && self.keyboard_nav, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(-3.0))
-                        .left(px(-3.0))
-                        .right(px(-3.0))
-                        .bottom(px(-3.0))
-                        .rounded(px(RADIUS_PILL))
-                        .border_2()
-                        .border_color(p.accent_luminous)
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
-                                .blur_radius(px(8.0))
-                                .spread_radius(px(1.0)),
-                        ]),
-                )
-            })
+            .children(segments)
             .into_any_element()
     }
 
@@ -1644,6 +1668,7 @@ impl SettingsDialog {
                     .py(px(2.0))
                     .rounded(px(RADIUS_PILL))
                     .bg(if has_query { p.accent_wash } else { p.surface_raised })
+                    .font_family(p.font_mono.clone())
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if has_query { p.accent } else { p.text_muted })
@@ -1731,7 +1756,7 @@ impl SettingsDialog {
                         .child(div().flex_1().text_size(px(13.0)).text_color(p.text).child(label))
                         .child(
                             h_flex().flex_none().items_center().gap(px(4.0)).children(
-                                keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(Kbd::new),
+                                keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(|ks| keycap(&ks, &p)),
                             ),
                         )
                         .into_any_element()
@@ -1784,12 +1809,37 @@ impl SettingsDialog {
                 let path_copied = self.path_copied.clone();
                 let copy_epoch = self.copy_epoch.clone();
                 el.child(
-                    Button::new("about-copy-path")
-                        .icon(Icon::new(if copied { Icons::Check } else { Icons::Copy }))
-                        .label(if copied { "Copied" } else { "Copy path" })
-                        .ghost()
-                        .xsmall()
-                        .accessibility_label("Copy settings file path")
+                    h_flex()
+                        .id("about-copy-path")
+                        .role(Role::Button)
+                        .aria_label("Copy settings file path")
+                        .flex_none()
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .gap(px(5.0))
+                        .items_center()
+                        .rounded(px(RADIUS_PILL))
+                        .bg(if copied {
+                            p.success.opacity(if p.dark { 0.20 } else { 0.12 })
+                        } else {
+                            p.surface_raised
+                        })
+                        .border_1()
+                        .border_color(if copied {
+                            p.success.opacity(0.45)
+                        } else {
+                            p.border.opacity(0.75)
+                        })
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if copied { p.success } else { p.text_muted })
+                        .cursor_pointer()
+                        .when(!copied, |el| {
+                            let hover_bg = composite_over(p.surface_raised, p.element_hover);
+                            el.hover(move |style| style.bg(hover_bg).text_color(p.text))
+                        })
+                        .child(Icon::new(if copied { Icons::Check } else { Icons::Copy }).size(px(12.5)))
+                        .child(if copied { "Copied" } else { "Copy path" })
                         .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path_to_copy.clone()));
                             window.push_notification(markview_markdown::toast::done("Settings path copied"), cx);
@@ -1914,7 +1964,15 @@ impl SettingsDialog {
                     .gap(px(8.0))
                     .child(spec_chip("Engine", "Rust"))
                     .child(spec_chip("Renderer", "GPUI + gpui-kit"))
-                    .child(spec_chip("Platform", std::env::consts::OS)),
+                    .child(spec_chip(
+                        "Platform",
+                        match std::env::consts::OS {
+                            "linux" => "Linux",
+                            "macos" => "macOS",
+                            "windows" => "Windows",
+                            other => other,
+                        },
+                    )),
             );
 
         vec![
@@ -2311,6 +2369,76 @@ fn specular_rim(p: &Palette) -> Hsla {
     }
 }
 
+/// Tactile mechanical-style keycap sequence for the Keyboard shortcuts page:
+/// modifiers in muted ink, primary key in full ink, joined by quiet `+`.
+fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
+    let mut parts: Vec<(&str, String)> = Vec::new();
+    if ks.modifiers.control {
+        parts.push(("mod", "Ctrl".to_string()));
+    }
+    if ks.modifiers.alt {
+        parts.push(("mod", "Alt".to_string()));
+    }
+    if ks.modifiers.shift {
+        parts.push(("mod", "Shift".to_string()));
+    }
+    if ks.modifiers.platform {
+        parts.push(("mod", if cfg!(target_os = "macos") { "Cmd" } else { "Super" }.to_string()));
+    }
+    let key_label = match ks.key.as_str() {
+        "up" => "↑".to_string(),
+        "down" => "↓".to_string(),
+        "left" => "←".to_string(),
+        "right" => "→".to_string(),
+        "escape" => "Esc".to_string(),
+        "tab" => "Tab".to_string(),
+        "enter" => "Enter".to_string(),
+        "space" => "Space".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "pageup" => "PgUp".to_string(),
+        "pagedown" => "PgDn".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic() => k.to_ascii_uppercase(),
+        k => k.to_string(),
+    };
+    parts.push(("key", key_label));
+
+    let bevel = if p.dark {
+        hsla(0.0, 0.0, 0.0, 0.45)
+    } else {
+        p.ink(0.18)
+    };
+    let mut row = h_flex().flex_none().items_center().gap(px(3.0));
+    for (ix, (kind, text)) in parts.into_iter().enumerate() {
+        if ix > 0 {
+            row = row.child(div().text_size(px(10.0)).text_color(p.text_faint).child("+"));
+        }
+        let is_mod = kind == "mod";
+        row = row.child(
+            div()
+                .relative()
+                .overflow_hidden()
+                .h(px(22.0))
+                .px(px(6.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .bg(p.surface_raised)
+                .border_1()
+                .border_color(p.border.opacity(0.85))
+                .font_family(p.font_mono.clone())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_mod { p.text_muted } else { p.text })
+                .child(text)
+                .child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(bevel)),
+        );
+    }
+    row.into_any_element()
+}
+
 /// Framed paper specimen nested in a `p.shell_bg` well mirroring the main app
 /// shell, so every Reading choice shows its live effect in context.
 fn sample(p: &Palette) -> impl IntoElement {
@@ -2386,7 +2514,7 @@ fn sample(p: &Palette) -> impl IntoElement {
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text_muted)
-                                .child(format!("{:.0} px · {:.0} px", p.md_text_size, p.content_width)),
+                                .child(format!("{:.0} px text · {:.0} px col", p.md_text_size, p.content_width)),
                         ),
                 )
                 .child(

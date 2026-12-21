@@ -47,7 +47,7 @@ const HEIGHT: f32 = 32.0;
 const RADIUS: f32 = RADIUS_PILL;
 const INSET: f32 = 2.0;
 const BUTTON_WIDTH: f32 = HEIGHT - INSET * 2.0;
-const VALUE_WIDTH: f32 = 58.0;
+const VALUE_WIDTH: f32 = 66.0;
 const LINE: f32 = 18.0;
 /// Holding a button: the pause before it repeats, then the repeat rate.
 const HOLD_DELAY: Duration = Duration::from_millis(420);
@@ -93,7 +93,7 @@ impl Stepper {
             focus: cx.focus_handle(),
             previous: 0,
             direction: 1.0,
-            roll: Spring::with(1.0, 520.0, 0.78),
+            roll: Spring::with(1.0, 380.0, 0.8),
             hold: Rc::new(Cell::new(0)),
             pressed: None,
             wheel: 0.0,
@@ -180,6 +180,7 @@ impl Stepper {
     fn button(&self, delta: isize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
+        let resting = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { p.ink(0.05) };
         let raised = if p.dark { p.surface_overlay } else { white() };
         let sunk = p.element_active;
         let shadow = vec![
@@ -191,14 +192,17 @@ impl Stepper {
             .flex_none()
             .w(px(BUTTON_WIDTH))
             .h(px(HEIGHT - INSET * 2.0))
-            .rounded_full()
+            .when(held, |el| el.rounded(px(8.0)))
+            .when(!held, |el| el.rounded_full())
             .flex()
             .items_center()
             .justify_center()
             .text_color(if enabled { p.text } else { p.text_faint.opacity(0.6) })
             .when(held, |el| el.bg(sunk))
             .when(enabled && !held, |el| {
-                el.cursor_pointer().hover(move |s| s.bg(raised).shadow(shadow.clone()))
+                el.bg(resting)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(raised).shadow(shadow.clone()))
             })
             .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0)))
             .on_mouse_down(
@@ -225,6 +229,7 @@ impl Render for Stepper {
         // The roll: the old number leaves one way while the new one arrives
         // from the other; both in flow, each giving its line back.
         let travel = LINE * 0.9;
+        let t_clamped = t.clamp(0.0, 1.0);
         let number = |text: SharedString, y: f32, alpha: f32| {
             div()
                 .flex_none()
@@ -246,17 +251,26 @@ impl Render for Stepper {
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(22.0))
+                    .w(px(34.0))
                     .h(px(LINE))
                     .overflow_hidden()
+                    .font_family(p.font_mono.clone())
                     .text_size(px(13.5))
                     .line_height(px(LINE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .when(t < 1.0, |el| {
-                        el.child(number(self.number(self.previous), -self.direction * travel * t, 1.0 - t * 1.4))
+                    .when(t_clamped < 1.0, |el| {
+                        el.child(number(
+                            self.number(self.previous),
+                            -self.direction * travel * t,
+                            (1.0 - t_clamped * 1.4).clamp(0.0, 1.0),
+                        ))
                     })
-                    .child(number(self.number(self.current), self.direction * travel * (1.0 - t), t * 1.4)),
+                    .child(number(
+                        self.number(self.current),
+                        self.direction * travel * (1.0 - t),
+                        (t_clamped * 1.4).clamp(0.0, 1.0),
+                    )),
             )
             .child(div().text_size(px(12.0)).text_color(p.text_muted).child(self.unit.clone()));
 

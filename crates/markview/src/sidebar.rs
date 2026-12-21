@@ -124,10 +124,15 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(p.text)
                 .hover(move |style| style.bg(hover))
+                .active(|style| style.opacity(0.84))
                 .child(Icon::new(icon).flex_none().size(px(15.)).text_color(p.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let library = (!self.library.is_empty() || !self.drafts.is_empty()).then(|| self.library_list(false, cx));
+        let scroll_y = f32::from(self.sidebar_scroll.offset().y);
+        let max_scroll = f32::from(self.sidebar_scroll.max_offset().y);
+        let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
+        let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
 
         let top = h_flex()
             .id("sidebar-top")
@@ -168,6 +173,7 @@ impl Workspace {
             ));
 
         let open_hover = p.element_hover;
+        let open_active = p.secondary_container.opacity(0.75);
         let content = v_flex()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
@@ -179,7 +185,7 @@ impl Workspace {
                     .px(px(12.))
                     .pt(px(6.))
                     .pb(px(6.))
-                    .gap(px(8.))
+                    .gap(px(2.))
                     .items_center()
                     .child(
                         h_flex()
@@ -191,14 +197,15 @@ impl Workspace {
                             .gap(px(8.))
                             .items_center()
                             .justify_center()
-                            .rounded(px(RADIUS_PILL))
+                            .rounded_l(px(20.))
+                            .rounded_r(px(8.))
                             .bg(p.primary_container)
                             .text_color(p.on_primary_container)
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(|style| style.opacity(0.92))
-                            .active(|style| style.opacity(0.84))
+                            .active(|style| style.opacity(0.88).rounded_r(px(12.)))
                             .tooltip(|window, cx| {
                                 Tooltip::new("New Markdown file")
                                     .action(&NewFile, None)
@@ -217,13 +224,15 @@ impl Workspace {
                             .gap(px(6.))
                             .items_center()
                             .justify_center()
-                            .rounded(px(RADIUS_PILL))
+                            .rounded_l(px(8.))
+                            .rounded_r(px(20.))
                             .bg(p.surface_raised)
                             .text_color(p.text)
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(move |style| style.bg(open_hover))
+                            .active(move |style| style.bg(open_active).rounded_l(px(12.)))
                             .tooltip(|window, cx| {
                                 Tooltip::new("Open Markdown file")
                                     .action(&Open, None)
@@ -243,12 +252,12 @@ impl Workspace {
                         h_flex()
                             .id("sidebar-search-trigger")
                             .w_full()
-                            .h(px(32.))
+                            .h(px(34.))
                             .px(px(10.))
                             .gap(px(8.))
                             .items_center()
                             .rounded(px(RADIUS_PILL))
-                            .bg(p.surface_raised.opacity(0.65))
+                            .bg(p.surface_raised.opacity(if p.dark { 0.80 } else { 0.90 }))
                             .border_1()
                             .border_color(p.border.opacity(0.45))
                             .text_size(px(12.5))
@@ -256,7 +265,8 @@ impl Workspace {
                             .cursor_pointer()
                             .hover({
                                 let hover = p.element_hover;
-                                move |style| style.bg(hover)
+                                let hover_border = p.accent.opacity(0.35);
+                                move |style| style.bg(hover).border_color(hover_border)
                             })
                             .active(|style| style.opacity(0.86))
                             .child(Icon::new(Icons::Search).flex_none().size(px(13.)).text_color(p.text_faint))
@@ -271,7 +281,8 @@ impl Workspace {
                                     .border_1()
                                     .border_color(p.border.opacity(0.5))
                                     .text_size(px(10.5))
-                                    .text_color(p.text_faint)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_muted)
                                     .child("Ctrl+K"),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
@@ -287,34 +298,41 @@ impl Workspace {
                             .id("sidebar-scroll")
                             .size_full()
                             .overflow_hidden()
+                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                             .children(library),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(14.))
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(p.shell_bg, 0.0),
-                                linear_color_stop(p.shell_bg.opacity(0.0), 1.0),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(14.))
-                            .bg(linear_gradient(
-                                0.0,
-                                linear_color_stop(p.shell_bg, 0.0),
-                                linear_color_stop(p.shell_bg.opacity(0.0), 1.0),
-                            )),
-                    ),
+                    .when(top_alpha > 0.01, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(18.))
+                                .opacity(top_alpha)
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(p.shell_bg, 0.0),
+                                    linear_color_stop(p.shell_bg.opacity(0.0), 1.0),
+                                )),
+                        )
+                    })
+                    .when(bottom_alpha > 0.01, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(18.))
+                                .opacity(bottom_alpha)
+                                .bg(linear_gradient(
+                                    0.0,
+                                    linear_color_stop(p.shell_bg, 0.0),
+                                    linear_color_stop(p.shell_bg.opacity(0.0), 1.0),
+                                )),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -324,6 +342,20 @@ impl Workspace {
                     .p(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
+                            .active(|style| style.opacity(0.82))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Settings")
+                                    .action(&OpenSettings, None)
+                                    .build(window, cx)
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(p.font_mono.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_faint.opacity(0.85))
+                                    .child("Ctrl+,"),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             );
@@ -472,7 +504,12 @@ impl Workspace {
                                 // full path tooltip, click copies it.
                                 Some(full) => {
                                     let shown = full.display().to_string();
-                                    let tip = shown.clone();
+                                    let tip = if self.path_copied {
+                                        "Path copied".to_string()
+                                    } else {
+                                        shown.clone()
+                                    };
+                                    let copied = self.path_copied;
                                     let group: SharedString = "sidebar-header-name-pill".into();
                                     h_flex()
                                         .id("sidebar-header-name")
@@ -485,7 +522,8 @@ impl Workspace {
                                         .items_center()
                                         .rounded(px(RADIUS_PILL))
                                         .cursor_pointer()
-                                        .hover(move |style| style.bg(name_hover))
+                                        .when(copied, |style| style.bg(p.success.opacity(0.10)))
+                                        .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
                                         .active(|style| style.opacity(0.84))
                                         .child(
                                             div()
@@ -499,16 +537,20 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .opacity(0.0)
-                                                .group_hover(group, |style| style.opacity(1.0))
-                                                .child(Icon::new(Icons::Copy).size(px(12.)).text_color(p.text_faint)),
+                                                .when(!copied, |el| {
+                                                    el.opacity(0.0).group_hover(group, |style| style.opacity(1.0))
+                                                })
+                                                .child(
+                                                    Icon::new(if copied { Icons::Check } else { Icons::Copy })
+                                                        .size(px(12.))
+                                                        .text_color(if copied { p.success } else { p.text_faint }),
+                                                ),
                                         )
                                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(move |_, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(shown.clone()));
-                                            window.push_notification(markview_markdown::toast::done("File path copied"), cx);
-                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.copy_doc_path(shown.clone(), window, cx);
+                                        }))
                                         .into_any_element()
                                 }
                                 None => h_flex()
@@ -533,10 +575,12 @@ impl Workspace {
                                                 .px(px(7.))
                                                 .py(px(1.5))
                                                 .rounded(px(RADIUS_PILL))
-                                                .bg(p.primary_container)
+                                                .bg(p.secondary_container.opacity(0.85))
+                                                .border_1()
+                                                .border_color(p.border.opacity(0.6))
                                                 .text_size(px(10.5))
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.on_primary_container)
+                                                .text_color(p.on_secondary_container)
                                                 .child("Draft"),
                                         )
                                     })
@@ -552,15 +596,26 @@ impl Workspace {
                             .items_center()
                             .gap(px(6.))
                             .when(roomy && self.doc.is_some() && self.word_count > 0, |this| {
+                                let words = self.word_count;
+                                let mins = self.reading_mins;
+                                let stats_tip = format!("{words} words · ~{mins} min read (220 wpm)");
                                 this.child(
-                                    div()
+                                    h_flex()
+                                        .id("sidebar-reading-stats")
                                         .flex_none()
-                                        .px(px(8.))
-                                        .py(px(2.))
+                                        .h(px(24.))
+                                        .px(px(9.))
+                                        .items_center()
                                         .rounded(px(RADIUS_PILL))
+                                        .bg(p.ink(0.035))
+                                        .border_1()
+                                        .border_color(p.border.opacity(0.45))
                                         .text_size(px(11.5))
                                         .text_color(p.text_faint)
-                                        .child(format!("~{} min · {} w", self.reading_mins, self.word_count)),
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(stats_tip.clone()).build(window, cx)
+                                        })
+                                        .child(format!("~{mins} min · {words} w")),
                                 )
                             })
                             .when(dirty, |this| {

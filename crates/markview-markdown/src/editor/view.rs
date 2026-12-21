@@ -1108,6 +1108,18 @@ impl NotionEditor {
         (-f32::from(self.page_scroll.offset().y)).max(0.0)
     }
 
+    /// Current vertical scroll position as a fraction in `0.0..=1.0`, or `None`
+    /// when the document is not scrollable.
+    pub fn scroll_fraction(&self) -> Option<f32> {
+        let max_y = f32::from(self.page_scroll.max_offset().y);
+        if max_y > 1.0 {
+            let scroll_y = (-f32::from(self.page_scroll.offset().y)).max(0.0);
+            Some((scroll_y / max_y).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+
     /// Copy a code block's text to the clipboard and flash "Copied" feedback for ~1.6s.
     pub(crate) fn copy_code_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
         let Some(text) = self.block(id).map(|b| b.text.clone()) else {

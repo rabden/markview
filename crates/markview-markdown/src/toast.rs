@@ -41,7 +41,7 @@ const BOTTOM_MARGIN: f32 = 22.0;
 const TEXT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 20.0;
 /// The circular tonal icon disc behind the kind glyph, and the close plate.
-const ICON_DISC_SIZE: f32 = 22.0;
+const ICON_DISC_SIZE: f32 = 24.0;
 const ICON_SIZE: f32 = 13.0;
 const CLOSE_GLYPH: f32 = 11.0;
 /// From the card's edge to the icon disc, and to the close button.
@@ -54,15 +54,16 @@ const HEIGHT: f32 = INSET * 2.0 + ICON_DISC_SIZE;
 const BESIDE: f32 = INSET + ICON_DISC_SIZE + GAP;
 /// The opened toast: the message's own row, inset like the header's icons
 /// optically (text needs a little more air than an icon).
-const OPEN_PAD_X: f32 = 10.0;
+const OPEN_PAD_X: f32 = 14.0;
 const OPEN_TEXT_TOP: f32 = HEIGHT - 4.0;
 const OPEN_PAD_BOTTOM: f32 = 11.0;
 const RADIUS: f32 = HEIGHT / 2.0;
 /// The card's hairline; pieces are placed inside it.
 const BORDER: f32 = 1.0;
 const OPEN_RADIUS: f32 = 14.0;
-/// Bottom auto-dismiss progress hairline height.
+/// Bottom auto-dismiss progress hairline height and horizontal capsule inset.
 const PROGRESS_HEIGHT: f32 = 2.0;
+const PROGRESS_INSET_X: f32 = 14.0;
 /// Matches gpui-component's `NotificationList` autohide timeout (5 seconds).
 const AUTO_HIDE_SECS: f32 = 5.0;
 /// How long the pointer rests on a cut-off toast before it opens.
@@ -209,6 +210,17 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
             let lerp = |a: f32, b: f32| a + (b - a) * t;
             let fade = t.clamp(0.0, 1.0);
 
+            let (icon, color) = match kind {
+                Kind::Done => (IconName::CircleCheck, p.success),
+                Kind::Info => (IconName::Info, p.accent),
+                Kind::Warning => (IconName::TriangleAlert, p.warning),
+                Kind::Error => (IconName::CircleX, p.danger),
+            };
+            let border_color = match kind {
+                Kind::Warning | Kind::Error => color.opacity(if p.dark { 0.34 } else { 0.28 }),
+                Kind::Done | Kind::Info => p.floating_border(),
+            };
+
             let card_w = lerp(closed_w, MAX_WIDTH).max(HEIGHT);
             let card_h = lerp(HEIGHT, open_h).max(HEIGHT);
             let radius = lerp(RADIUS, OPEN_RADIUS);
@@ -220,17 +232,10 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                     .rounded(px(radius))
                     .bg(p.surface_overlay)
                     .border_1()
-                    .border_color(p.floating_border())
+                    .border_color(border_color)
                     .shadow(p.floating_shadows())
                     .0,
             );
-
-            let (icon, color) = match kind {
-                Kind::Done => (IconName::CircleCheck, p.success),
-                Kind::Info => (IconName::Info, p.accent),
-                Kind::Warning => (IconName::TriangleAlert, p.warning),
-                Kind::Error => (IconName::CircleX, p.danger),
-            };
             // The message's path from beside the icon to its own row.
             let text_left = lerp(BESIDE, OPEN_PAD_X);
             let text_top = lerp((HEIGHT - LINE_HEIGHT) / 2.0, OPEN_TEXT_TOP);
@@ -242,6 +247,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                     .text_color(p.text)
             };
             let inner_w = (card_w - BORDER * 2.0).max(0.0);
+            let progress_w = (inner_w - PROGRESS_INSET_X * 2.0).max(0.0);
             let progress_alpha = if p.reduce_motion { 0.35 } else { 0.65 };
 
             let hover_state = state.clone();
@@ -265,7 +271,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             .bg(p.specular_rim()),
                     )
                 })
-                // The kind's icon in a 22x22 circular tonal disc.
+                // The kind's icon in a 24x24 circular tonal disc.
                 .child(
                     layer(div(), INSET - BORDER, INSET - BORDER, ICON_DISC_SIZE)
                         .w(px(ICON_DISC_SIZE))
@@ -327,12 +333,42 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             this.dismiss(window, cx);
                         })),
                 )
-                // Subtle 2px bottom auto-dismiss progress hairline in normal flow.
+                // Subtle 2px bottom auto-dismiss progress hairline in normal flow, inset inside capsule ends.
                 .child(
-                    layer(div(), 0.0, card_h - BORDER * 2.0 - PROGRESS_HEIGHT, PROGRESS_HEIGHT)
-                        .w(px(inner_w * progress))
+                    layer(div(), PROGRESS_INSET_X, card_h - BORDER * 2.0 - PROGRESS_HEIGHT, PROGRESS_HEIGHT)
+                        .w(px(progress_w * progress))
+                        .rounded_full()
                         .bg(color.opacity(progress_alpha)),
                 )
+                .on_hover(move |hovered, _, cx| {
+                    let epoch = {
+                        let mut s = hover_state.borrow_mut();
+                        s.hovered = *hovered;
+                        s.hover_epoch += 1;
+                        if !*hovered {
+                            s.open = false;
+                        }
+                        s.hover_epoch
+                    };
+                    _ = entity.update(cx, |_, cx| cx.notify());
+                    if !*hovered || !cut {
+                        return;
+                    }
+                    let state = hover_state.clone();
+                    let entity = entity.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(HOVER_OPEN).await;
+                        {
+                            let mut s = state.borrow_mut();
+                            if s.hover_epoch != epoch || !s.hovered {
+                                return;
+                            }
+                            s.open = true;
+                        }
+                        _ = entity.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                })
                 .when(cut, |el| {
                     el.on_click(move |_, _, cx| {
                         {
@@ -341,35 +377,6 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             s.hover_epoch += 1;
                         }
                         _ = click_entity.update(cx, |_, cx| cx.notify());
-                    })
-                    .on_hover(move |hovered, _, cx| {
-                        let epoch = {
-                            let mut s = hover_state.borrow_mut();
-                            s.hovered = *hovered;
-                            s.hover_epoch += 1;
-                            if !*hovered {
-                                s.open = false;
-                            }
-                            s.hover_epoch
-                        };
-                        _ = entity.update(cx, |_, cx| cx.notify());
-                        if !*hovered {
-                            return;
-                        }
-                        let state = hover_state.clone();
-                        let entity = entity.clone();
-                        cx.spawn(async move |cx| {
-                            cx.background_executor().timer(HOVER_OPEN).await;
-                            {
-                                let mut s = state.borrow_mut();
-                                if s.hover_epoch != epoch || !s.hovered {
-                                    return;
-                                }
-                                s.open = true;
-                            }
-                            _ = entity.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
                     })
                 })
                 .into_any_element()

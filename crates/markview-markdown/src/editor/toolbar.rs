@@ -96,11 +96,12 @@ impl super::view::NotionEditor {
 
         let p = crate::theme::Palette::current(cx);
         let toolbar = div()
+            .h(px(38.))
             .rounded(px(crate::theme::RADIUS_PILL))
             .bg(p.primary_container)
             .text_color(p.on_primary_container)
             .border_1()
-            .border_color(p.accent_glow)
+            .border_color(p.on_primary_container.opacity(if p.dark { 0.16 } else { 0.10 }))
             .shadow(vec![
                 BoxShadow::new(px(0.), px(14.), hsla(0., 0., 0., if p.dark { 0.48 } else { 0.16 }))
                     .blur_radius(px(34.)),
@@ -110,14 +111,15 @@ impl super::view::NotionEditor {
             .flex()
             .flex_row()
             .items_center()
-            .gap(cx.editor_theme().rems(0.125))
-            .px(px(8.))
-            .py(px(5.))
+            .gap(px(2.))
+            .px(px(6.))
             .children(turn_into.map(|el| {
                 div()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
                     .rounded(px(crate::theme::RADIUS_PILL))
                     .text_color(p.on_primary_container)
-                    .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
                     .child(el)
             }))
             .when(has_turn_into && marks, |this| this.child(toolbar_separator(cx)))
@@ -144,9 +146,11 @@ impl super::view::NotionEditor {
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
                     div()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
                         .rounded(px(crate::theme::RADIUS_PILL))
                         .text_color(p.on_primary_container)
-                        .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
                         .child(
                             Button::new("comment")
                                 .ghost()
@@ -163,9 +167,11 @@ impl super::view::NotionEditor {
                 this.child(toolbar_separator(cx))
                     .child(
                         div()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
                             .rounded(px(crate::theme::RADIUS_PILL))
                             .text_color(p.on_primary_container)
-                            .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
                             .child(self.render_more_menu(&focus, cx)),
                     )
             })));
@@ -249,7 +255,7 @@ impl super::view::NotionEditor {
         let active = self.is_mark_active(&kind, cx);
         let p = crate::theme::Palette::current(cx);
         let fg = if active {
-            if p.dark { p.on_accent } else { p.accent }
+            if p.dark { p.accent } else { p.on_primary_container }
         } else {
             p.on_primary_container
         };
@@ -358,7 +364,7 @@ impl super::view::NotionEditor {
         let active = self.link_at_caret(cx).is_some();
         let p = crate::theme::Palette::current(cx);
         let fg = if active {
-            if p.dark { p.on_accent } else { p.accent }
+            if p.dark { p.accent } else { p.on_primary_container }
         } else {
             p.on_primary_container
         };
@@ -380,7 +386,7 @@ impl super::view::NotionEditor {
             // markview: one highlight, on or off.
             let active = self.active_marks(cx).iter().any(|kind| matches!(kind, MarkKind::Highlight(_)));
             let fg = if active {
-                if p.dark { p.on_accent } else { p.accent }
+                if p.dark { p.accent } else { p.on_primary_container }
             } else {
                 p.on_primary_container
             };
@@ -616,11 +622,12 @@ fn toolbar_separator(cx: &App) -> impl IntoElement {
 
 fn toolbar_pill_wrap(active: bool, p: crate::theme::Palette) -> gpui_kit::Div {
     let (active_bg, active_fg, active_ring) = if p.dark {
-        (p.accent.opacity(0.92), p.on_accent, hsla(0., 0., 1., 0.18))
+        (p.surface_overlay, p.accent, hsla(0., 0., 1., 0.14))
     } else {
-        (p.bg, p.accent, p.accent.opacity(0.22))
+        (p.bg, p.on_primary_container, p.on_primary_container.opacity(0.14))
     };
     div()
+        .h(px(28.))
         .rounded(px(crate::theme::RADIUS_PILL))
         .when(active, |this| {
             this.bg(active_bg)
@@ -628,10 +635,7 @@ fn toolbar_pill_wrap(active: bool, p: crate::theme::Palette) -> gpui_kit::Div {
                 .border_1()
                 .border_color(active_ring)
         })
-        .when(!active, |this| {
-            this.text_color(p.on_primary_container)
-                .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
-        })
+        .when(!active, |this| this.text_color(p.on_primary_container))
 }
 
 /// A palette entry: the color, then its name.

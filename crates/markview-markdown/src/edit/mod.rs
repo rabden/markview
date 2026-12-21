@@ -158,6 +158,18 @@ impl MarkdownEditor {
         (-f32::from(self.scroll.offset().y)).max(0.0)
     }
 
+    /// Current vertical scroll position as a fraction in `0.0..=1.0`, or `None`
+    /// when the document is not scrollable.
+    pub fn scroll_fraction(&self) -> Option<f32> {
+        let max_y = f32::from(self.scroll.max_offset().y);
+        if max_y > 1.0 {
+            let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+            Some((scroll_y / max_y).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+
     /// The index of the block at the top of the page.
     pub fn top_block(&self, cx: &App) -> Option<usize> {
         self.editor.read(cx).top_visible_block().map(|(ix, _)| ix)

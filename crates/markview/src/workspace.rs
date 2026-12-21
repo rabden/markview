@@ -263,15 +263,16 @@ impl Render for LibraryDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         h_flex()
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(34.))
+            .px(px(12.))
             .gap(px(8.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS_PILL))
             .border_1()
-            .border_color(p.border)
+            .border_color(p.accent.opacity(0.45))
             .bg(p.surface_overlay)
-            .shadow_md()
+            .shadow_lg()
             .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
             .child(Icon::new(Icons::FileText).size(px(14.)).text_color(p.text_muted))
             .child(self.name.clone())
@@ -375,25 +376,57 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
         .id(id)
         .relative()
         .flex_none()
-        .h(px(32.0))
+        .h(px(34.0))
         .px(px(12.0))
         .gap(px(9.0))
         .rounded(px(RADIUS_PILL))
         .cursor_pointer()
+        .active(|style| style.opacity(0.84))
         .when(current, |this| this.bg(p.secondary_container))
 }
 
-/// A small heading inside the library: "Drafts", "Files".
-fn library_section(label: &'static str, p: &Palette) -> Div {
-    div()
+/// A small heading inside the library: "Pinned", "Drafts", "Files".
+fn library_section(label: &'static str, count: usize, p: &Palette) -> Div {
+    h_flex()
         .flex_none()
-        .px(px(8.0))
+        .px(px(12.0))
         .pt(px(10.0))
         .pb(px(4.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_faint)
-        .child(label)
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_faint)
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(p.font_mono.clone())
+                .text_size(px(10.5))
+                .text_color(p.text_faint.opacity(0.8))
+                .child(count.to_string()),
+        )
+}
+
+/// A compact monospace keycap chip for shortcut hints.
+fn kbd_chip(label: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .flex_none()
+        .h(px(20.0))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .bg(p.ink(0.06))
+        .border_1()
+        .border_color(p.border.opacity(0.7))
+        .font_family(p.font_mono.clone())
+        .text_size(px(10.5))
+        .text_color(p.text_muted)
+        .child(label.into())
 }
 
 /// A name to save as gets `.md` unless it already ends in a Markdown or
@@ -564,6 +597,11 @@ pub struct Workspace {
     /// External file drag-drop overlay state.
     external_drag_over: bool,
     external_drag_clear: Task<()>,
+    /// Scroll handle for the sidebar library list (drives scroll-aware edge fades).
+    sidebar_scroll: ScrollHandle,
+    /// In-place copy confirmation state for the top-bar filename pill.
+    path_copied: bool,
+    path_copied_task: Task<()>,
 }
 
 impl Focusable for Workspace {
@@ -741,6 +779,9 @@ impl Workspace {
             reading_mins: 0,
             external_drag_over: false,
             external_drag_clear: Task::ready(()),
+            sidebar_scroll: ScrollHandle::new(),
+            path_copied: false,
+            path_copied_task: Task::ready(()),
         }
     }
 
@@ -892,6 +933,20 @@ impl Workspace {
             .unwrap_or((0, 0));
         self.word_count = words;
         self.reading_mins = mins;
+    }
+
+    /// Copy the active document's full path and show a 1.6s in-place check confirmation.
+    pub(super) fn copy_doc_path(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.path_copied = true;
+        self.path_copied_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            _ = this.update(cx, |this, cx| {
+                this.path_copied = false;
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     /// Write the draft a moment after the last change, so typing stays
@@ -1244,6 +1299,8 @@ impl Workspace {
         self.keep_error = None;
         self.word_count = 0;
         self.reading_mins = 0;
+        self.path_copied = false;
+        self.path_copied_task = Task::ready(());
         self.mode = Mode::Preview;
         self.update_title(window);
         cx.notify();
@@ -1722,7 +1779,8 @@ impl Workspace {
             .collect();
         let pinned_count = pinned_rows.len();
         let draft_count = draft_rows.len();
-        let mut all_rows: Vec<Stateful<Div>> = Vec::with_capacity(pinned_count + draft_count + file_rows.len());
+        let file_count = file_rows.len();
+        let mut all_rows: Vec<Stateful<Div>> = Vec::with_capacity(pinned_count + draft_count + file_count);
         all_rows.extend(pinned_rows);
         all_rows.extend(draft_rows);
         all_rows.extend(file_rows);
@@ -1738,18 +1796,18 @@ impl Workspace {
         if show_headers {
             let files_start = pinned_count + draft_count;
             if files_start < elements.len() {
-                elements.insert(files_start, library_section("Files", &p).into_any_element());
+                elements.insert(files_start, library_section("Files", file_count, &p).into_any_element());
             }
             if draft_count > 0 {
                 elements.insert(
                     pinned_count,
-                    library_section("Drafts", &p)
+                    library_section("Drafts", draft_count, &p)
                         .when(pinned_count == 0, |el| el.pt(px(4.)))
                         .into_any_element(),
                 );
             }
             if pinned_count > 0 {
-                elements.insert(0, library_section("Pinned", &p).pt(px(4.)).into_any_element());
+                elements.insert(0, library_section("Pinned", pinned_count, &p).pt(px(4.)).into_any_element());
             }
         }
         let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
@@ -1762,18 +1820,21 @@ impl Workspace {
                 .into_any_element()
         } else {
             list("sidebar-library")
+                .track_scroll(&self.sidebar_scroll)
                 .px(px(8.))
                 .pb(px(8.))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(14.))
-                        .pb(px(4.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_faint)
-                        .child("Library"),
-                )
+                .when(!show_headers, |el| {
+                    el.child(
+                        div()
+                            .px(px(12.))
+                            .pt(px(14.))
+                            .pb(px(4.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_faint)
+                            .child("Library"),
+                    )
+                })
                 .children(elements)
                 .into_any_element()
         }
@@ -1792,21 +1853,26 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = Palette::of(cx).clone();
         let name: SharedString = library_name(path).into();
+        let group: SharedString = format!("library-file-row-{ix}").into();
+        let pin_path = path.to_path_buf();
+        let menu_path = path.to_path_buf();
+        let btn_hover = p.ink(0.08);
         let line = |below: bool| {
-            div()
+            h_flex()
                 .absolute()
                 .left(px(4.))
                 .right(px(4.))
-                .h(px(2.))
-                .rounded_full()
-                .bg(p.accent)
-                .map(|el| if below { el.bottom(px(-1.5)) } else { el.top(px(-1.5)) })
+                .items_center()
+                .map(|el| if below { el.bottom(px(-3.)) } else { el.top(px(-3.)) })
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(p.accent))
+                .child(div().flex_1().h(px(2.)).rounded_full().bg(p.accent))
         };
         let drop_line = self
             .library_drop
             .filter(|(at, _)| *at == ix && cx.has_active_drag())
             .map(|(_, below)| line(below));
         library_row_shell(("library-file", ix).into(), current, &p)
+            .group(group.clone())
             .child(
                 Icon::new(if pinned { Icons::Pin } else { Icons::FileText })
                     .flex_none()
@@ -1828,6 +1894,71 @@ impl Workspace {
                     .text_color(if current { p.on_secondary_container } else { p.text })
                     .when(current, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .child(name.clone()),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .items_center()
+                    .opacity(0.0)
+                    .group_hover(group, |s| s.opacity(1.0))
+                    .child(
+                        div()
+                            .id(("library-pin-btn", ix))
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(btn_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin(&pin_path, cx);
+                            }))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if pinned { "Unpin" } else { "Pin to top" }).build(window, cx)
+                            })
+                            .child(
+                                Icon::new(Icons::Pin)
+                                    .size(px(12.5))
+                                    .text_color(if pinned {
+                                        p.accent
+                                    } else if current {
+                                        p.on_secondary_container
+                                    } else {
+                                        p.text_muted
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("library-more-btn", ix))
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(btn_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_recent_menu(menu_path.clone(), event.position, window, cx);
+                                }),
+                            )
+                            .tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
+                            .child(
+                                h_flex()
+                                    .gap(px(2.))
+                                    .items_center()
+                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted }))
+                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted }))
+                                    .child(div().size(px(2.5)).rounded_full().bg(if current { p.on_secondary_container } else { p.text_muted })),
+                            ),
+                    ),
             )
             .children(drop_line)
             .on_drag(LibraryDrag { path: path.to_path_buf(), name: name.clone() }, |drag, _, _, cx| {
@@ -2250,7 +2381,12 @@ impl Workspace {
                                     let filename = match doc.path.clone() {
                                         Some(path) => {
                                             let shown = path.display().to_string();
-                                            let in_tooltip = shown.clone();
+                                            let in_tooltip = if self.path_copied {
+                                                "Path copied".to_string()
+                                            } else {
+                                                shown.clone()
+                                            };
+                                            let copied = self.path_copied;
                                             let group: SharedString = "header-filename-pill".into();
                                             h_flex()
                                                 .id("header-filename")
@@ -2263,7 +2399,8 @@ impl Workspace {
                                                 .items_center()
                                                 .rounded(px(RADIUS_PILL))
                                                 .cursor_pointer()
-                                                .hover(move |style| style.bg(name_hover))
+                                                .when(copied, |style| style.bg(p.success.opacity(0.10)))
+                                                .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
                                                 .active(|style| style.opacity(0.84))
                                                 .child(
                                                     div()
@@ -2277,18 +2414,22 @@ impl Workspace {
                                                 .child(
                                                     div()
                                                         .flex_none()
-                                                        .opacity(0.0)
-                                                        .group_hover(group, |style| style.opacity(1.0))
-                                                        .child(Icon::new(Icons::Copy).size(px(12.)).text_color(p.text_faint)),
+                                                        .when(!copied, |el| {
+                                                            el.opacity(0.0).group_hover(group, |style| style.opacity(1.0))
+                                                        })
+                                                        .child(
+                                                            Icon::new(if copied { Icons::Check } else { Icons::Copy })
+                                                                .size(px(12.))
+                                                                .text_color(if copied { p.success } else { p.text_faint }),
+                                                        ),
                                                 )
                                                 .tooltip(move |window, cx| {
                                                     Tooltip::new(in_tooltip.clone()).build(window, cx)
                                                 })
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                .on_click(move |_, window, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(shown.clone()));
-                                                    window.push_notification(markview_markdown::toast::done("File path copied"), cx);
-                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.copy_doc_path(shown.clone(), window, cx);
+                                                }))
                                                 .into_any_element()
                                         }
                                         None => h_flex()
@@ -2312,10 +2453,12 @@ impl Workspace {
                                                     .px(px(7.))
                                                     .py(px(1.5))
                                                     .rounded(px(RADIUS_PILL))
-                                                    .bg(p.primary_container)
+                                                    .bg(p.secondary_container.opacity(0.85))
+                                                    .border_1()
+                                                    .border_color(p.border.opacity(0.6))
                                                     .text_size(px(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.on_primary_container)
+                                                    .text_color(p.on_secondary_container)
                                                     .child("Draft"),
                                             )
                                             .tooltip(|window, cx| {
@@ -2339,15 +2482,26 @@ impl Workspace {
                                         })
                                         .child(filename)
                                         .when(roomy && self.word_count > 0, |this| {
+                                            let words = self.word_count;
+                                            let mins = self.reading_mins;
+                                            let stats_tip = format!("{words} words · ~{mins} min read (220 wpm)");
                                             this.child(
-                                                div()
+                                                h_flex()
+                                                    .id("header-reading-stats")
                                                     .flex_none()
-                                                    .px(px(6.))
-                                                    .py(px(2.))
+                                                    .h(px(24.))
+                                                    .px(px(9.))
+                                                    .items_center()
                                                     .rounded(px(RADIUS_PILL))
+                                                    .bg(p.ink(0.035))
+                                                    .border_1()
+                                                    .border_color(p.border.opacity(0.45))
                                                     .text_size(px(11.5))
                                                     .text_color(p.text_faint)
-                                                    .child(format!("~{} min · {} w", self.reading_mins, self.word_count)),
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(stats_tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(format!("~{mins} min · {words} w")),
                                             )
                                         })
                                 }
@@ -3111,32 +3265,41 @@ impl Workspace {
 
     fn palette_items(&self, cx: &App) -> Vec<PaletteItem> {
         let q = self.palette_query.trim().to_ascii_lowercase();
-        let matches = |text: &str| -> bool {
-            if q.is_empty() {
-                return true;
-            }
-            let lower = text.to_ascii_lowercase();
-            if lower.contains(&q) {
-                return true;
-            }
-            // Simple subsequence fuzzy match.
-            let mut chars = lower.chars();
-            q.chars().all(|qc| chars.any(|tc| tc == qc))
-        };
+        let mut files: Vec<(u8, bool, PaletteItem)> = Vec::new();
+        let mut drafts: Vec<(u8, PaletteItem)> = Vec::new();
+        let mut headings: Vec<(u8, PaletteItem)> = Vec::new();
+        let mut actions_out: Vec<(u8, PaletteItem)> = Vec::new();
 
-        let mut items = Vec::new();
-        // (a) Library files (pinned first).
+        // (a) Library files (pinned first on ties).
         for path in &self.pinned {
             let name = library_name(path);
             let dir = path.parent().map(short_dir).unwrap_or_default();
-            if matches(&name) || matches(&dir) {
-                items.push(PaletteItem {
-                    group: "Files",
-                    icon: Icons::Pin,
-                    label: name,
-                    detail: Some(dir),
-                    target: PaletteTarget::File(path.clone()),
-                });
+            if let Some((score, highlights)) = palette_match(&name, &q) {
+                files.push((
+                    score,
+                    true,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::Pin,
+                        label: name,
+                        detail: Some(dir),
+                        highlights,
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            } else if palette_match(&dir, &q).is_some() {
+                files.push((
+                    4,
+                    true,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::Pin,
+                        label: name,
+                        detail: Some(dir),
+                        highlights: Vec::new(),
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
             }
         }
         for path in &self.library {
@@ -3145,42 +3308,80 @@ impl Workspace {
             }
             let name = library_name(path);
             let dir = path.parent().map(short_dir).unwrap_or_default();
-            if matches(&name) || matches(&dir) {
-                items.push(PaletteItem {
-                    group: "Files",
-                    icon: Icons::FileText,
-                    label: name,
-                    detail: Some(dir),
-                    target: PaletteTarget::File(path.clone()),
-                });
+            if let Some((score, highlights)) = palette_match(&name, &q) {
+                files.push((
+                    score,
+                    false,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::FileText,
+                        label: name,
+                        detail: Some(dir),
+                        highlights,
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            } else if palette_match(&dir, &q).is_some() {
+                files.push((
+                    4,
+                    false,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::FileText,
+                        label: name,
+                        detail: Some(dir),
+                        highlights: Vec::new(),
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
             }
         }
+        if !q.is_empty() {
+            files.sort_by_key(|(score, pinned, _)| (*score, !*pinned));
+        }
+
         // (b) Drafts.
         for d in &self.drafts {
-            if matches(&d.title) {
-                items.push(PaletteItem {
-                    group: "Drafts",
-                    icon: Icons::FilePen,
-                    label: d.title.clone(),
-                    detail: Some(relative_time(d.modified)),
-                    target: PaletteTarget::Draft(d.id.clone()),
-                });
+            if let Some((score, highlights)) = palette_match(&d.title, &q) {
+                drafts.push((
+                    score,
+                    PaletteItem {
+                        group: "Drafts",
+                        icon: Icons::FilePen,
+                        label: d.title.clone(),
+                        detail: Some(relative_time(d.modified)),
+                        highlights,
+                        target: PaletteTarget::Draft(d.id.clone()),
+                    },
+                ));
             }
         }
+        if !q.is_empty() {
+            drafts.sort_by_key(|(score, _)| *score);
+        }
+
         // (c) Active document outline headings.
         if self.doc.is_some() {
             for h in &self.outline {
-                if matches(&h.text) {
-                    items.push(PaletteItem {
-                        group: "Outline",
-                        icon: Icons::Hash,
-                        label: h.text.clone(),
-                        detail: Some(format!("H{}", h.level)),
-                        target: PaletteTarget::Heading(h.start),
-                    });
+                if let Some((score, highlights)) = palette_match(&h.text, &q) {
+                    headings.push((
+                        score,
+                        PaletteItem {
+                            group: "Outline",
+                            icon: Icons::Hash,
+                            label: h.text.clone(),
+                            detail: Some(format!("H{}", h.level)),
+                            highlights,
+                            target: PaletteTarget::Heading(h.start),
+                        },
+                    ));
                 }
             }
+            if !q.is_empty() {
+                headings.sort_by_key(|(score, _)| *score);
+            }
         }
+
         // (d) Quick actions.
         let actions: [(&str, Icons, Option<&str>, PaletteTarget); 5] = [
             ("New Draft", Icons::FilePlus, Some("Ctrl+N"), PaletteTarget::NewDraft),
@@ -3199,16 +3400,29 @@ impl Workspace {
             if matches!(target, PaletteTarget::ToggleSidebar) && !is_sidebar {
                 continue;
             }
-            if matches(label) {
-                items.push(PaletteItem {
-                    group: "Actions",
-                    icon,
-                    label: label.to_string(),
-                    detail: hint.map(str::to_string),
-                    target,
-                });
+            if let Some((score, highlights)) = palette_match(label, &q) {
+                actions_out.push((
+                    score,
+                    PaletteItem {
+                        group: "Actions",
+                        icon,
+                        label: label.to_string(),
+                        detail: hint.map(str::to_string),
+                        highlights,
+                        target,
+                    },
+                ));
             }
         }
+        if !q.is_empty() {
+            actions_out.sort_by_key(|(score, _)| *score);
+        }
+
+        let mut items = Vec::with_capacity(files.len() + drafts.len() + headings.len() + actions_out.len());
+        items.extend(files.into_iter().map(|(_, _, item)| item));
+        items.extend(drafts.into_iter().map(|(_, item)| item));
+        items.extend(headings.into_iter().map(|(_, item)| item));
+        items.extend(actions_out.into_iter().map(|(_, item)| item));
         items
     }
 
@@ -3241,6 +3455,10 @@ impl Workspace {
             }
             let is_selected = ix == selected;
             let hover_bg = p.element_hover;
+            let base_color = if is_selected { p.on_secondary_container } else { p.text };
+            let base_weight = if is_selected { FontWeight::MEDIUM } else { FontWeight::NORMAL };
+            let label_el = highlighted_label(&item.label, &item.highlights, base_color, base_weight, &p);
+            let is_action = item.group == "Actions";
             rows.push(
                 h_flex()
                     .id(("palette-item", ix))
@@ -3264,16 +3482,21 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.))
-                            .text_color(if is_selected { p.on_secondary_container } else { p.text })
+                            .text_color(base_color)
                             .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM))
-                            .child(item.label.clone()),
+                            .child(label_el),
                     )
                     .children(item.detail.clone().map(|detail| {
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(p.text_faint)
-                            .child(detail)
+                        if is_action {
+                            kbd_chip(detail, &p).into_any_element()
+                        } else {
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(p.text_faint)
+                                .child(detail)
+                                .into_any_element()
+                        }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.palette_selected = ix;
@@ -3310,8 +3533,9 @@ impl Workspace {
                 .inset_0()
                 .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.48 } else { 0.20 }))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
+                .pt(px(96.))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
@@ -3321,7 +3545,7 @@ impl Workspace {
                         .id("command-palette")
                         .relative()
                         .w(px(520.))
-                        .h(px(420.))
+                        .max_h(px(440.))
                         .max_w_full()
                         .overflow_hidden()
                         .rounded(px(RADIUS_SHEET))
@@ -3345,12 +3569,13 @@ impl Workspace {
                                 .border_b_1()
                                 .border_color(p.border.opacity(0.45))
                                 .child(Icon::new(Icons::Search).flex_none().size(px(16.)).text_color(p.text_muted))
-                                .child(div().flex_1().min_w_0().child(Input::new(&input))),
+                                .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false))),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_h_0()
+                                .max_h(px(356.))
                                 .relative()
                                 .child(
                                     v_flex()
@@ -3373,9 +3598,9 @@ impl Workspace {
                                 .border_color(p.border.opacity(0.35))
                                 .text_size(px(11.))
                                 .text_color(p.text_faint)
-                                .child("↑↓ Navigate")
-                                .child("↵ Open")
-                                .child("Esc Close"),
+                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("↑↓", &p)).child("Navigate"))
+                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("↵", &p)).child("Open"))
+                                .child(h_flex().gap(px(5.)).items_center().child(kbd_chip("Esc", &p)).child("Close")),
                         ),
                 )
                 .into_any_element(),
@@ -3439,7 +3664,132 @@ struct PaletteItem {
     icon: Icons,
     label: String,
     detail: Option<String>,
+    highlights: Vec<std::ops::Range<usize>>,
     target: PaletteTarget,
+}
+
+/// Match `query` (already trimmed and ASCII-lowercased) against `text`.
+/// Returns `(rank, byte_ranges)` where lower rank is stronger:
+/// 0 = exact, 1 = prefix, 2 = substring, 3 = subsequence.
+fn palette_match(text: &str, query: &str) -> Option<(u8, Vec<std::ops::Range<usize>>)> {
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let text_chars: Vec<(usize, char)> = text
+        .char_indices()
+        .map(|(i, c)| (i, c.to_ascii_lowercase()))
+        .collect();
+    let q_chars: Vec<char> = query.chars().collect();
+    let q_len = q_chars.len();
+    if q_len == 0 {
+        return Some((0, Vec::new()));
+    }
+
+    // Exact or prefix match.
+    if text_chars.len() >= q_len
+        && text_chars[..q_len].iter().zip(&q_chars).all(|((_, tc), qc)| tc == qc)
+    {
+        let end = if q_len < text_chars.len() {
+            text_chars[q_len].0
+        } else {
+            text.len()
+        };
+        let rank = if text_chars.len() == q_len { 0 } else { 1 };
+        return Some((rank, vec![0..end]));
+    }
+
+    // Contiguous substring match.
+    if text_chars.len() > q_len {
+        for start in 1..=(text_chars.len() - q_len) {
+            if text_chars[start..start + q_len]
+                .iter()
+                .zip(&q_chars)
+                .all(|((_, tc), qc)| tc == qc)
+            {
+                let start_b = text_chars[start].0;
+                let end_b = if start + q_len < text_chars.len() {
+                    text_chars[start + q_len].0
+                } else {
+                    text.len()
+                };
+                return Some((2, vec![start_b..end_b]));
+            }
+        }
+    }
+
+    // Subsequence fuzzy match (merges adjacent matched bytes into spans).
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut qi = 0usize;
+    for (idx, &(byte_start, tc)) in text_chars.iter().enumerate() {
+        if qi < q_len && tc == q_chars[qi] {
+            let byte_end = if idx + 1 < text_chars.len() {
+                text_chars[idx + 1].0
+            } else {
+                text.len()
+            };
+            if let Some(last) = ranges.last_mut()
+                && last.end == byte_start
+            {
+                last.end = byte_end;
+            } else {
+                ranges.push(byte_start..byte_end);
+            }
+            qi += 1;
+        }
+    }
+    if qi == q_len {
+        Some((3, ranges))
+    } else {
+        None
+    }
+}
+
+fn highlighted_label(
+    label: &str,
+    highlights: &[std::ops::Range<usize>],
+    base_color: Hsla,
+    base_weight: FontWeight,
+    p: &Palette,
+) -> StyledText {
+    let base_font = Font { family: p.font_sans.clone(), weight: base_weight, ..Font::default() };
+    let match_font = Font { family: p.font_sans.clone(), weight: FontWeight::SEMIBOLD, ..Font::default() };
+    let mut runs = Vec::new();
+    let mut cursor = 0usize;
+    for range in highlights {
+        if range.start < cursor || range.end > label.len() || range.start >= range.end {
+            continue;
+        }
+        if range.start > cursor {
+            runs.push(TextRun {
+                len: range.start - cursor,
+                font: base_font.clone(),
+                color: base_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        runs.push(TextRun {
+            len: range.end - range.start,
+            font: match_font.clone(),
+            color: p.accent,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+        cursor = range.end;
+    }
+    if cursor < label.len() {
+        runs.push(TextRun {
+            len: label.len() - cursor,
+            font: base_font,
+            color: base_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    StyledText::new(label.to_string()).with_runs(runs)
 }
 
 impl Workspace {

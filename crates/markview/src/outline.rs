@@ -184,6 +184,9 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .min_w(px(30.))
+                        .text_right()
+                        .font_family(p.font_mono.clone())
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_faint)
@@ -194,7 +197,7 @@ impl Workspace {
                 .relative()
                 .opacity(reveal_alpha)
                 .map(|this| if on_right { this.mr(px(-shift)) } else { this.ml(px(-shift)) })
-                .w(px(PANEL_WIDTH * (0.92 + 0.08 * reveal_spatial)))
+                .w(px(PANEL_WIDTH))
                 .h(rows_h)
                 // Tonal floating surface with concentric RADIUS_SHEET corners and dark specular rim.
                 .rounded(px(RADIUS_SHEET))
