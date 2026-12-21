@@ -98,24 +98,24 @@ impl super::view::NotionEditor {
         let p = crate::theme::Palette::current(cx);
         let toolbar = div()
             .h(px(38.))
-            .rounded(px(crate::theme::RADIUS_PILL))
-            .bg(p.primary_container)
-            .text_color(p.on_primary_container)
+            .rounded(px(12.0))
+            .bg(p.surface_overlay)
+            .text_color(p.text)
             .border_1()
-            .border_color(p.on_primary_container.opacity(if p.dark { 0.16 } else { 0.10 }))
+            .border_color(p.floating_border())
             .shadow(p.elevation_popover())
             .flex()
             .flex_row()
             .items_center()
             .gap(px(2.))
-            .px(px(6.))
+            .px(px(5.))
             .children(turn_into.map(|el| {
                 div()
                     .h(px(28.))
                     .flex()
                     .items_center()
-                    .rounded(px(crate::theme::RADIUS_PILL))
-                    .text_color(p.on_primary_container)
+                    .rounded(px(7.0))
+                    .text_color(p.text)
                     .child(el)
             }))
             .when(has_turn_into && marks, |this| this.child(toolbar_separator(cx)))
@@ -142,7 +142,7 @@ impl super::view::NotionEditor {
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
                     ui::toolbar_button("comment", false, cx)
-                        .child(ui::icon("message-square-plus", px(15.), p.on_primary_container))
+                        .child(ui::icon("message-square-plus", px(15.), p.text.opacity(0.85)))
                         .managed_tooltip_at(Placement::Top, |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Comment").build(window, cx)
                         })
@@ -158,8 +158,8 @@ impl super::view::NotionEditor {
                             .h(px(28.))
                             .flex()
                             .items_center()
-                            .rounded(px(crate::theme::RADIUS_PILL))
-                            .text_color(p.on_primary_container)
+                            .rounded(px(7.0))
+                            .text_color(p.text)
                             .child(self.render_more_menu(&focus, cx)),
                     )
             })));
@@ -243,9 +243,9 @@ impl super::view::NotionEditor {
         let active = self.is_mark_active(&kind, cx);
         let p = crate::theme::Palette::current(cx);
         let fg = if active {
-            if p.dark { p.accent } else { p.on_primary_container }
+            p.on_secondary_container
         } else {
-            p.on_primary_container
+            p.text.opacity(0.85)
         };
         ui::toolbar_button(SharedString::from(format!("mark-{icon}")), active, cx)
             .child(ui::icon(icon, px(15.), fg))
@@ -355,9 +355,9 @@ impl super::view::NotionEditor {
         let active = self.link_at_caret(cx).is_some();
         let p = crate::theme::Palette::current(cx);
         let fg = if active {
-            if p.dark { p.accent } else { p.on_primary_container }
+            p.on_secondary_container
         } else {
-            p.on_primary_container
+            p.text.opacity(0.85)
         };
         ui::toolbar_button("link", active, cx)
             .child(ui::icon("link", px(15.), fg))
@@ -377,9 +377,9 @@ impl super::view::NotionEditor {
             // markview: one highlight, on or off.
             let active = self.active_marks(cx).iter().any(|kind| matches!(kind, MarkKind::Highlight(_)));
             let fg = if active {
-                if p.dark { p.accent } else { p.on_primary_container }
+                p.on_secondary_container
             } else {
-                p.on_primary_container
+                p.text.opacity(0.85)
             };
             return ui::toolbar_button("highlight", active, cx)
                 .child(ui::icon("highlighter", px(15.), fg))
@@ -605,29 +605,28 @@ fn separator(cx: &App) -> impl IntoElement {
 }
 
 fn toolbar_separator(cx: &App) -> impl IntoElement {
-    let theme = cx.editor_theme();
     let p = crate::theme::Palette::current(cx);
     div()
         .w(px(1.))
-        .h(theme.rems(1.125))
-        .mx(theme.rems(0.125))
-        .bg(p.on_primary_container.opacity(0.16))
+        .h(px(16.))
+        .mx(px(3.))
+        .bg(p.border.opacity(0.55))
 }
 
 fn toolbar_ghost_variant(p: &crate::theme::Palette, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .color(gpui_kit::transparent_black())
-        .foreground(p.on_primary_container)
-        .hover(p.on_primary_container.opacity(0.10))
-        .active(p.on_primary_container.opacity(0.16))
+        .foreground(p.text)
+        .hover(p.element_hover)
+        .active(p.element_active)
         .shadow(false)
 }
 
 fn toolbar_pill_wrap(p: &crate::theme::Palette) -> gpui_kit::Div {
     div()
         .h(px(28.))
-        .rounded(px(crate::theme::RADIUS_PILL))
-        .text_color(p.on_primary_container)
+        .rounded(px(7.0))
+        .text_color(p.text)
 }
 
 /// A palette entry: the color, then its name.

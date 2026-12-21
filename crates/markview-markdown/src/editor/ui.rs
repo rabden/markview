@@ -99,29 +99,24 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
     }
 }
 
-/// A toolbar button: 28px circular disc, ghost by default, distinct active pill disc.
+/// A toolbar button: 28px rounded button, neutral ghost by default, tonal active fill.
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let p = crate::theme::Palette::current(cx);
-    let (active_bg, active_fg) = if p.dark {
-        (p.surface_overlay, p.accent)
-    } else {
-        (p.bg, p.on_primary_container)
-    };
     let button = div()
         .id(id)
         .size(px(28.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(crate::theme::RADIUS_PILL))
+        .rounded(px(7.0))
         .cursor_pointer();
     if active {
         button
-            .bg(active_bg)
-            .text_color(active_fg)
+            .bg(p.secondary_container)
+            .text_color(p.on_secondary_container)
     } else {
         button
-            .text_color(p.on_primary_container)
-            .hover(move |this| this.bg(p.on_primary_container.opacity(0.10)))
+            .text_color(p.text)
+            .hover(move |this| this.bg(p.element_hover))
     }
 }
