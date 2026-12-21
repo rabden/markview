@@ -2236,7 +2236,7 @@ fn language_choices(languages: &[markview_markdown::spell::Language], system: &s
 }
 
 /// Quiet borderless tonal M3 keycap sequence for the Keyboard shortcuts page:
-/// modifiers in muted ink, primary key in full ink, joined by quiet `+`.
+/// modifiers in muted ink, primary key in full ink.
 fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     let mut parts: Vec<(&str, String)> = Vec::new();
     if ks.modifiers.control {
@@ -2270,11 +2270,8 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     };
     parts.push(("key", key_label));
 
-    let mut row = h_flex().flex_none().items_center().gap(px(2.5));
-    for (ix, (kind, text)) in parts.into_iter().enumerate() {
-        if ix > 0 {
-            row = row.child(div().text_size(px(11.0)).text_color(p.text_muted).child("+"));
-        }
+    let mut row = h_flex().flex_none().items_center().gap(px(4.0));
+    for (kind, text) in parts {
         let is_mod = kind == "mod";
         row = row.child(
             div()

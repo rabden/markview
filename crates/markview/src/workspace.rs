@@ -30,7 +30,7 @@ mod sidebar;
 mod outline;
 #[path = "drafts_menu.rs"]
 mod drafts_menu;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
+use crate::theme::{Palette, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
 
 /// zeron's title bar height, raised for concentric clearance inside RADIUS_SHEET.
 const HEADER_HEIGHT: f32 = 44.;
@@ -3585,23 +3585,26 @@ impl Workspace {
                                 .min_h_0()
                                 .max_h(px(408.))
                                 .relative()
+                                .overflow_hidden()
+                                .rounded_b(px(RADIUS_DIALOG))
                                 .child(
                                     v_flex()
                                         .id("command-palette-list")
                                         .size_full()
                                         .overflow_y_scroll()
                                         .p(px(8.))
-                                        .pb(px(10.))
+                                        .pb(px(28.))
                                         .gap(px(1.))
                                         .children(rows),
                                 )
                                 .child(
                                     div()
                                         .absolute()
-                                        .bottom_0()
-                                        .left_0()
-                                        .right_0()
-                                        .h(px(18.))
+                                        .bottom(px(1.))
+                                        .left(px(1.))
+                                        .right(px(1.))
+                                        .h(px(28.))
+                                        .rounded_b(px(RADIUS_DIALOG - 1.0))
                                         .bg(linear_gradient(
                                             0.0,
                                             linear_color_stop(p.surface_overlay, 0.0),

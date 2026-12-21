@@ -10,7 +10,7 @@
 
 
 use gpui_ce_motion::Motion;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -28,8 +28,6 @@ const RAIL_INSET: f32 = 20.0;
 pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 24.0;
 /// Width of the list that opens on hover.
 const PANEL_WIDTH: f32 = 240.0;
-/// Height of the expanded outline header bar.
-const HEADER_HEIGHT: f32 = 34.0;
 /// One heading's row in that list, and the list's inner padding.
 const ENTRY_HEIGHT: f32 = 32.0;
 const PANEL_PADDING: f32 = 8.0;
@@ -147,17 +145,13 @@ impl Workspace {
 
         // The list stays up while it fades out, then the dashes return.
         let panel_shown = self.outline_hover || reveal_alpha > 0.06;
-        let progress_pct = match (active, self.outline.len()) {
-            (Some(ix), len) if len > 0 => (((ix + 1) as f32 / len as f32) * 100.0).round() as u32,
-            _ => 0,
-        };
         let content = if panel_shown {
             // The rows sit in a hover-cheap list (`crate::hover`): built
             // once, drawn again from the last frame while the headings and
             // the current one stay, with the hover wash on a layer of its
             // own. Rows are a fixed height, so the panel sizes to them.
             let max_h = window.viewport_size().height * 0.7;
-            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING + HEADER_HEIGHT + 1.0).min(max_h);
+            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING).min(max_h);
             let key = crate::hover::key((
                 self.outline.iter().map(|entry| (entry.level, entry.text.as_str())).collect::<Vec<_>>(),
                 active,
@@ -166,31 +160,6 @@ impl Workspace {
                 this.outline_rows(cx)
             });
             let shift = (1.0 - reveal_spatial) * 6.0;
-            let header = h_flex()
-                .flex_none()
-                .h(px(HEADER_HEIGHT))
-                .px(px(18.0))
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(p.border.opacity(0.35))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_muted)
-                        .child("Outline"),
-                )
-                .child(
-                    div()
-                        .min_w(px(30.))
-                        .text_right()
-                        .font_family(p.font_mono.clone())
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_faint)
-                        .child(format!("{progress_pct}%")),
-                );
             v_flex()
                 .id("outline-panel")
                 .relative()
@@ -205,15 +174,8 @@ impl Workspace {
                 .border_color(p.floating_border())
                 .shadow(p.elevation_popover())
                 .overflow_hidden()
-                .child(header)
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.outline_list.layer_element(cx))
-                        .child(rows),
-                )
+                .child(self.outline_list.layer_element(cx))
+                .child(rows)
                 .into_any_element()
         } else {
             // The dashes close up to fit a long outline into the same height
