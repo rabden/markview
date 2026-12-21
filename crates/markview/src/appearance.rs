@@ -23,8 +23,9 @@ use gpui_kit::accesskit::Role;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, Placement, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -862,7 +863,7 @@ impl SettingsDialog {
                     )
                     .when(!compact, |el| el.child(section.title()))
                     .when(compact, |el| {
-                        el.tooltip(move |window, cx| {
+                        el.managed_tooltip_at(Placement::Right, move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(section.title()).build(window, cx)
                         })
                     })
@@ -1204,7 +1205,7 @@ impl SettingsDialog {
                                 )
                             }),
                     )
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(preset.label()).build(window, cx))
+                    .managed_tooltip_at(Placement::Top, move |window, cx| gpui_kit::component::tooltip::Tooltip::new(preset.label()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose(Choice::Accent, ix, cx);
                         this.accent_focus[ix].clone().focus(window, cx);
@@ -1569,11 +1570,13 @@ impl SettingsDialog {
         let filter_input = self.shortcut_input.clone();
         let search_bar = h_flex()
             .id("shortcut-filter-bar")
+            .flex_none()
             .h(px(40.0))
+            .min_h(px(40.0))
             .px(px(14.0))
-            .gap(px(8.0))
+            .gap(px(10.0))
             .items_center()
-            .rounded(px(RADIUS_PILL))
+            .rounded_full()
             .bg(p.surface_raised)
             .border_1()
             .border_color(if has_query || search_focused {
@@ -1583,13 +1586,17 @@ impl SettingsDialog {
             })
             .child(
                 Icon::new(Icons::Search)
-                    .size(px(15.0))
+                    .flex_none()
+                    .size(px(16.0))
                     .text_color(if has_query || search_focused { p.accent } else { p.text_muted }),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .child(
                         Input::new(&self.shortcut_input)
                             .id("shortcut-filter")
@@ -1997,7 +2004,7 @@ impl Render for SettingsDialog {
             .cursor_pointer()
             .hover(move |style| style.bg(p.element_hover).text_color(p.text))
             .active(move |style| style.bg(p.element_active).text_color(p.text))
-            .tooltip(|window, cx| {
+            .managed_tooltip_at(Placement::Bottom, |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
             })
             .child(Icon::new(Icons::X).size(px(17.0)))

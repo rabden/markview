@@ -6,8 +6,8 @@
 //!
 //! A child module of `workspace`, so it reaches the workspace's own state.
 
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::tooltip::{ManagedTooltipExt as _, Tooltip};
+use gpui_kit::component::{Icon, IconName, Placement, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -15,7 +15,7 @@ use super::{Doc, HEADER_HEIGHT, NewFile, Open, OpenSettings, Save, ToggleSidebar
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
-use crate::theme::{Palette, RADIUS_PILL, RADIUS_SHEET};
+use crate::theme::{Palette, RADIUS_PILL};
 use gpui_ce_motion::Motion;
 
 /// zeron's sidebar width.
@@ -50,7 +50,7 @@ fn topbar_icon_button(
         .text_color(fg)
         .hover(move |style| style.bg(hover).text_color(fg_hover))
         .active(move |style| style.bg(active).text_color(fg_hover))
-        .tooltip(move |window, cx| {
+        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
             let mut tip = Tooltip::new(tooltip_text);
             if let Some(act) = action.as_deref() {
                 tip = tip.action(act, None);
@@ -96,6 +96,15 @@ impl WindowControlKind {
             Self::Close => WindowControlArea::Close,
         }
     }
+
+    fn tooltip_text(self) -> &'static str {
+        match self {
+            Self::Minimize => "Minimize",
+            Self::Maximize => "Maximize",
+            Self::Restore => "Restore",
+            Self::Close => "Close",
+        }
+    }
 }
 
 /// 32×32 circular M3 Expressive window control button for Linux CSD & Windows.
@@ -107,6 +116,7 @@ fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoEleme
     let hover_bg = if is_close { p.danger.opacity(0.16) } else { p.element_hover };
     let hover_fg = if is_close { p.danger } else { p.text };
     let active_bg = if is_close { p.danger.opacity(0.24) } else { p.element_active };
+    let tooltip_text = kind.tooltip_text();
 
     h_flex()
         .id(kind.id())
@@ -120,6 +130,9 @@ fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoEleme
         .text_color(fg)
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
         .active(move |style| style.bg(active_bg).text_color(hover_fg))
+        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+            Tooltip::new(tooltip_text).build(window, cx)
+        })
         .when(is_windows, |el| el.window_control_area(kind.area()))
         .when(is_linux, |el| {
             el.on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -357,7 +370,7 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_hover))
                             .active(move |style| style.bg(new_active).rounded_r(px(12.)))
-                            .tooltip(|window, cx| {
+                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                 Tooltip::new("New Markdown file")
                                     .action(&NewFile, None)
                                     .build(window, cx)
@@ -384,7 +397,7 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |style| style.bg(open_hover))
                             .active(move |style| style.bg(open_active).rounded_l(px(12.)))
-                            .tooltip(|window, cx| {
+                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                 Tooltip::new("Open Markdown file")
                                     .action(&Open, None)
                                     .build(window, cx)
@@ -487,7 +500,7 @@ impl Workspace {
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
                             .h(px(34.))
                             .active(|style| style.opacity(0.82))
-                            .tooltip(|window, cx| {
+                            .managed_tooltip_at(Placement::Right, |window, cx| {
                                 Tooltip::new("Settings")
                                     .action(&OpenSettings, None)
                                     .build(window, cx)
@@ -498,9 +511,9 @@ impl Workspace {
 
         let content_opacity = (0.35 + 0.65 * reveal).clamp(0.0, 1.0);
         let border_alpha = (reveal * 2.0).clamp(0.0, 1.0);
+        let offset_x = -SIDEBAR_WIDTH * (1.0 - reveal);
 
         if sidebar.overlay {
-            let offset_x = -SIDEBAR_WIDTH * (1.0 - reveal);
             return Some(
                 div()
                     .id("sidebar-overlay-host")
@@ -542,18 +555,21 @@ impl Workspace {
         Some(
             div()
                 .id("sidebar")
+                .relative()
                 .h_full()
                 .flex_none()
                 .w(px(SIDEBAR_WIDTH * reveal))
                 .overflow_hidden()
-                .flex()
-                .justify_end()
                 .bg(p.shell_bg)
+                .border_r_1()
+                .border_color(p.border.opacity(0.45 * border_alpha))
                 .child(
                     div()
-                        .flex_none()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(offset_x))
                         .w(px(SIDEBAR_WIDTH))
-                        .h_full()
                         .opacity(content_opacity)
                         .child(content),
                 )
@@ -609,7 +625,7 @@ impl Workspace {
             .gap(px(10.))
             .items_center()
             .justify_between()
-            .rounded_t(px(RADIUS_SHEET))
+            .rounded_none()
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)
@@ -652,8 +668,13 @@ impl Workspace {
                     .items_center()
                     .when(show_toggle_t > 0.01, |this| {
                         this.child(
-                            div()
+                            h_flex()
                                 .flex_none()
+                                .w(px(32.0 * show_toggle_t))
+                                .h(px(32.))
+                                .items_center()
+                                .justify_start()
+                                .overflow_hidden()
                                 .opacity(show_toggle_t)
                                 .child(topbar_icon_button(
                                     "sidebar-show",
@@ -731,7 +752,9 @@ impl Workspace {
                                                             .text_color(if copied { p.success } else { p.text_faint }),
                                                     ),
                                             )
-                                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.copy_doc_path(shown.clone(), window, cx);
@@ -771,7 +794,7 @@ impl Workspace {
                                                 .child("Draft"),
                                         )
                                         .when(self.doc.is_some(), |el| {
-                                            el.tooltip(|window, cx| {
+                                            el.managed_tooltip_at(Placement::Bottom, |window, cx| {
                                                 Tooltip::new("Kept in markview as a draft. Save to make it a file.")
                                                     .build(window, cx)
                                             })
@@ -796,7 +819,7 @@ impl Workspace {
                                         .items_center()
                                         .text_size(px(12.0))
                                         .text_color(p.text_muted)
-                                        .tooltip(move |window, cx| {
+                                        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                             Tooltip::new(stats_tip.clone()).build(window, cx)
                                         })
                                         .child(format!("~{mins} min · {words} w")),
@@ -818,8 +841,13 @@ impl Workspace {
                             })
                             .when(show_toggle_t > 0.01, |this| {
                                 this.child(
-                                    div()
+                                    h_flex()
                                         .flex_none()
+                                        .w(px(32.0 * show_toggle_t))
+                                        .h(px(32.))
+                                        .items_center()
+                                        .justify_end()
+                                        .overflow_hidden()
                                         .opacity(show_toggle_t)
                                         .child(topbar_icon_button(
                                             "sidebar-header-settings",

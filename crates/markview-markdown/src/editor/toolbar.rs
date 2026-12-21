@@ -5,7 +5,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, h_flex};
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
+use gpui_kit::component::{ActiveTheme, Disableable as _, Placement, Sizable as _, h_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     IntoElement, ParentElement as _, Pixels, Point, SharedString,
@@ -142,7 +143,7 @@ impl super::view::NotionEditor {
                 this.child(
                     ui::toolbar_button("comment", false, cx)
                         .child(ui::icon("message-square-plus", px(15.), p.on_primary_container))
-                        .tooltip(|window, cx| {
+                        .managed_tooltip_at(Placement::Top, |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Comment").build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
@@ -248,7 +249,7 @@ impl super::view::NotionEditor {
         };
         ui::toolbar_button(SharedString::from(format!("mark-{icon}")), active, cx)
             .child(ui::icon(icon, px(15.), fg))
-            .tooltip(move |window, cx| {
+            .managed_tooltip_at(Placement::Top, move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -339,6 +340,7 @@ impl super::view::NotionEditor {
             .small()
             .icon(Lucide("ellipsis"))
             .tooltip("More formatting")
+            .tooltip_placement(Placement::Top)
             .dropdown_menu(move |menu, _window, _cx| {
                 menu.action_context(focus.clone())
                     .menu("Superscript", Box::new(actions::ToggleSuperscript))
@@ -359,7 +361,7 @@ impl super::view::NotionEditor {
         };
         ui::toolbar_button("link", active, cx)
             .child(ui::icon("link", px(15.), fg))
-            .tooltip(|window, cx| {
+            .managed_tooltip_at(Placement::Top, |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Link").build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx)))
@@ -381,7 +383,7 @@ impl super::view::NotionEditor {
             };
             return ui::toolbar_button("highlight", active, cx)
                 .child(ui::icon("highlighter", px(15.), fg))
-                .tooltip(|window, cx| {
+                .managed_tooltip_at(Placement::Top, |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("Highlight").build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_highlight(None, window, cx)))
@@ -398,6 +400,7 @@ impl super::view::NotionEditor {
                     .small()
                     .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
                     .tooltip(if text_colors { "Color" } else { "Highlight" })
+                    .tooltip_placement(Placement::Top)
                     .dropdown_menu(move |menu, _window, _cx| {
                         let mut menu = menu.action_context(focus.clone());
                         if !text_colors {
@@ -550,6 +553,7 @@ impl super::view::NotionEditor {
                     .small()
                     .icon(Lucide("corner-down-left"))
                     .tooltip("Apply link")
+                    .tooltip_placement(Placement::Top)
                     .disabled(!has_link)
                     .on_click(cx.listener(|this, _, window, cx| this.apply_link_editor(window, cx))),
             )
@@ -560,6 +564,7 @@ impl super::view::NotionEditor {
                     .small()
                     .icon(Lucide("unlink"))
                     .tooltip("Remove link")
+                    .tooltip_placement(Placement::Top)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(editor) = this.link_editor.as_ref() {
                             let (block, range) = (editor.block, editor.range.clone());

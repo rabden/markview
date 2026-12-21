@@ -7,8 +7,8 @@
 use std::time::SystemTime;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, WindowExt as _};
+use gpui_kit::component::tooltip::{ManagedTooltipExt as _, Tooltip};
+use gpui_kit::component::{Icon, Placement, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -137,7 +137,7 @@ impl Workspace {
                             .child(d.title.clone()),
                     )
                     .child(div().flex_none().w(px(22.0)))
-                    .tooltip({
+                    .managed_tooltip_at(Placement::Right, {
                         let modified = super::relative_time(d.modified);
                         move |window, cx| Tooltip::new(format!("Draft · {modified}")).build(window, cx)
                     })

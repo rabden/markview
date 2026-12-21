@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::tooltip::{ManagedTooltipExt as _, Tooltip};
+use gpui_kit::component::{ActiveTheme as _, Icon, Placement, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1906,7 +1906,7 @@ impl Workspace {
                         cx.stop_propagation();
                         this.toggle_pin(&pin_path, cx);
                     }))
-                    .tooltip(move |window, cx| {
+                    .managed_tooltip_at(Placement::Right, move |window, cx| {
                         Tooltip::new(if pinned { "Unpin" } else { "Pin to top" }).build(window, cx)
                     })
                     .child(
@@ -2127,7 +2127,7 @@ impl Workspace {
                     .active(move |style| style.bg(active_bg).text_color(hover_fg))
             })
             .child(Icon::new(icon).size(px(16.5)))
-            .tooltip(move |window, cx| {
+            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                 let tip = Tooltip::new(tooltip);
                 let tip = match &action {
                     Some(a) => tip.action(a.as_ref(), None),
@@ -2250,7 +2250,7 @@ impl Workspace {
                 .child(Icon::new(icon).size(px(ICON)).text_color(ink))
                 .when(labeled, |el| el.child(label))
                 .when(!chosen, |el| {
-                    el.tooltip(move |window, cx| {
+                    el.managed_tooltip_at(Placement::Bottom, move |window, cx| {
                         Tooltip::new(label)
                             .action(&ToggleMode, None)
                             .build(window, cx)
@@ -2307,6 +2307,7 @@ impl Workspace {
         let make_btn = move |id: &'static str,
                              icon: gpui_kit::component::IconName,
                              icon_size: f32,
+                             tooltip: &'static str,
                              area: WindowControlArea,
                              is_close: bool| {
             let h_bg = if is_close { close_hover_bg } else { hover_bg };
@@ -2325,6 +2326,9 @@ impl Workspace {
                 .text_color(rest_fg)
                 .hover(move |style| style.bg(h_bg).text_color(h_fg))
                 .active(move |style| style.bg(a_bg).text_color(h_fg))
+                .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                    Tooltip::new(tooltip).build(window, cx)
+                })
                 .when(is_windows, |el| el.window_control_area(area))
                 .when(is_linux, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -2344,10 +2348,10 @@ impl Workspace {
                 .child(Icon::new(icon).size(px(icon_size)))
         };
 
-        let max_icon = if window.is_maximized() {
-            gpui_kit::component::IconName::WindowRestore
+        let (max_icon, max_tooltip) = if window.is_maximized() {
+            (gpui_kit::component::IconName::WindowRestore, "Restore")
         } else {
-            gpui_kit::component::IconName::WindowMaximize
+            (gpui_kit::component::IconName::WindowMaximize, "Maximize")
         };
 
         Some(
@@ -2362,6 +2366,7 @@ impl Workspace {
                         "window-minimize",
                         gpui_kit::component::IconName::WindowMinimize,
                         15.0,
+                        "Minimize",
                         WindowControlArea::Min,
                         false,
                     ))
@@ -2371,6 +2376,7 @@ impl Workspace {
                         "window-maximize",
                         max_icon,
                         15.0,
+                        max_tooltip,
                         WindowControlArea::Max,
                         false,
                     ))
@@ -2379,6 +2385,7 @@ impl Workspace {
                     "window-close",
                     gpui_kit::component::IconName::WindowClose,
                     16.0,
+                    "Close",
                     WindowControlArea::Close,
                     true,
                 ))
@@ -2418,7 +2425,6 @@ impl Workspace {
             .h(px(HEADER_HEIGHT))
             .pl(left_pad)
             .pr(px(if window_controls.is_some() { 10. } else { 14. }))
-            .rounded_t(px(RADIUS_SHEET))
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)
@@ -2563,7 +2569,7 @@ impl Workspace {
                                                                 .text_color(if copied { p.success } else { p.text_faint }),
                                                         ),
                                                 )
-                                                .tooltip(move |window, cx| {
+                                                .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                     Tooltip::new(in_tooltip.clone()).build(window, cx)
                                                 })
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2601,7 +2607,7 @@ impl Workspace {
                                                     .text_color(p.text_muted)
                                                     .child("Draft"),
                                             )
-                                            .tooltip(|window, cx| {
+                                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                                 Tooltip::new("Kept in markview as a draft. Save to make it a file.").build(window, cx)
                                             })
                                             .into_any_element(),
@@ -2615,7 +2621,7 @@ impl Workspace {
                                                     .flex_none()
                                                     .rounded_full()
                                                     .bg(p.accent)
-                                                    .tooltip(|window, cx| {
+                                                    .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                                         Tooltip::new("Unsaved changes").build(window, cx)
                                                     }),
                                             )
@@ -2650,7 +2656,7 @@ impl Workspace {
                                                     .items_center()
                                                     .text_size(px(12.0))
                                                     .text_color(p.text_muted)
-                                                    .tooltip(move |window, cx| {
+                                                    .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                         Tooltip::new(stats_tip.clone()).build(window, cx)
                                                     })
                                                     .child(format!("~{mins} min · {words} w")),
@@ -3142,7 +3148,7 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .tooltip(move |window, cx| {
+                                            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                 Tooltip::new(full_tip.clone()).build(window, cx)
                                             })
                                             .child(Icon::new(Icons::Pin).size(px(14.)).text_color(p.accent))
@@ -3234,7 +3240,7 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .tooltip(move |window, cx| {
+                                            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                 Tooltip::new(full_tip.clone()).build(window, cx)
                                             })
                                             .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
@@ -4364,62 +4370,49 @@ impl Render for Workspace {
             .font_family(p.font_sans.clone())
             .children(docked_sidebar)
             .child(
-                div()
+                v_flex()
                     .flex_1()
-                    .min_w_0()
                     .h_full()
-                    .pt(px(8.))
-                    .pr(px(8.))
-                    .pb(px(8.))
-                    .when(!sidebar_frame.is_some_and(|f| !f.overlay && f.docked_width > 0.5), |el| {
-                        el.pl(px(8.))
-                    })
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(p.bg)
+                    .child(header)
+                    .children(self.render_banner(cx))
+                    // The body host carries the docked card's reserve as
+                    // right padding — the reading column shifts left by it,
+                    // while the absolutely placed card anchors to the
+                    // padding box and keeps the window's right edge.
                     .child(
-                        v_flex()
-                            .size_full()
+                        div()
+                            .id("body-host")
+                            .w_full()
+                            .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .rounded(px(RADIUS_SHEET))
                             .overflow_hidden()
-                            .bg(p.bg)
-                            .child(header)
-                            .children(self.render_banner(cx))
-                            // The body host carries the docked card's reserve as
-                            // right padding — the reading column shifts left by it,
-                            // while the absolutely placed card anchors to the
-                            // padding box and keeps the window's right edge.
-                            .child(
-                                div()
-                                    .id("body-host")
-                                    .w_full()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .rounded_b(px(RADIUS_SHEET))
-                                    .overflow_hidden()
-                                    .relative()
-                                    .pr(px(reserve))
-                                    .pb(px(16.))
-                                    .child(body)
-                                    .when(header_elev_t > 0.01, |el| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .right_0()
-                                                .h(px(10.))
-                                                .opacity(header_elev_t)
-                                                .bg(linear_gradient(
-                                                    180.0,
-                                                    linear_color_stop(p.bg.opacity(0.85), 0.0),
-                                                    linear_color_stop(p.bg.opacity(0.0), 1.0),
-                                                )),
-                                        )
-                                    })
-                                    .children(rail)
-                                    .children(recents),
-                            ),
+                            .relative()
+                            .pr(px(reserve))
+                            .pb(px(16.))
+                            .child(body)
+                            .when(header_elev_t > 0.01, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(10.))
+                                        .opacity(header_elev_t)
+                                        .bg(linear_gradient(
+                                            180.0,
+                                            linear_color_stop(p.bg.opacity(0.85), 0.0),
+                                            linear_color_stop(p.bg.opacity(0.0), 1.0),
+                                        )),
+                                )
+                            })
+                            .children(rail)
+                            .children(recents),
                     ),
             )
             .children(overlay_sidebar)

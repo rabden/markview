@@ -73,11 +73,11 @@ pub fn spring() -> Transition {
     spatial()
 }
 
-/// Critically damped spring for structural drawers and sidebars: settles in
-/// ~240 ms with zero overshoot.
+/// Snappy critically damped spring for structural drawers and sidebars:
+/// settles cleanly in ~180 ms with zero overshoot.
 pub fn drawer() -> Transition {
     Transition::Spring(
-        Spring::visual(Duration::from_millis(240), 0.0)
+        Spring::visual(Duration::from_millis(180), 0.0)
             .expect("positive duration and bounce in -1..=1"),
     )
 }
