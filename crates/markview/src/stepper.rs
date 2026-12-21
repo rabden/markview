@@ -22,7 +22,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CONTROL};
 
 actions!(markview_stepper, [StepDown, StepUp, StepMin, StepMax]);
 
@@ -44,7 +44,7 @@ pub fn init(cx: &mut App) {
 
 /// The track: as the segmented controls.
 const HEIGHT: f32 = 30.0;
-const RADIUS: f32 = 9.0;
+const RADIUS: f32 = RADIUS_CONTROL;
 const INSET: f32 = 2.0;
 const BUTTON_WIDTH: f32 = 32.0;
 const VALUE_WIDTH: f32 = 58.0;
@@ -180,8 +180,8 @@ impl Stepper {
     fn button(&self, delta: isize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
-        let raised = if p.dark { hsla(0.0, 0.0, 1.0, 0.13) } else { white() };
-        let sunk = p.ink(if p.dark { 0.05 } else { 0.06 });
+        let raised = if p.dark { p.surface_overlay } else { white() };
+        let sunk = p.element_active;
         let shadow = vec![
             BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.10 }))
                 .blur_radius(px(2.0)),
@@ -289,7 +289,9 @@ impl Render for Stepper {
                     .h(px(HEIGHT))
                     .px(px(INSET))
                     .rounded(px(RADIUS))
-                    .bg(p.ink(if p.dark { 0.08 } else { 0.055 }))
+                    .bg(p.surface_raised)
+                    .border_1()
+                    .border_color(p.border.opacity(0.55))
                     .child(self.button(-1, &p, cx))
                     .child(rolling)
                     .child(self.button(1, &p, cx)),
@@ -304,7 +306,12 @@ impl Render for Stepper {
                         .bottom(px(-3.0))
                         .rounded(px(RADIUS + 3.0))
                         .border_2()
-                        .border_color(p.accent),
+                        .border_color(p.accent_luminous)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
+                                .blur_radius(px(8.0))
+                                .spread_radius(px(1.0)),
+                        ]),
                 )
             })
     }

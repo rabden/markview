@@ -119,7 +119,7 @@ impl NotionEditor {
             point(lerp(from.origin.x, to.origin.x), lerp(from.origin.y, to.origin.y)),
             size(lerp(from.size.width, to.size.width), lerp(from.size.height, to.size.height)),
         );
-        let radius = cx.editor_theme().radius * (1.0 - t) + px(4.0) * t;
+        let radius = cx.editor_theme().radius * (1.0 - t) + px(crate::theme::RADIUS_CARD) * t;
         let editor = cx.entity().downgrade();
         let picture = crate::render::image::doc_image(
             lightbox.source.clone(),

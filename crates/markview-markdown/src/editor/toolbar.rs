@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement,
     ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, deferred, div, px,
@@ -94,11 +94,13 @@ impl super::view::NotionEditor {
         let has_turn_into = turn_into.is_some();
 
         let toolbar = ui::popover_surface(cx)
+            .rounded(px(crate::theme::RADIUS_PILL))
             .flex()
             .flex_row()
             .items_center()
             .gap(cx.editor_theme().rems(0.125))
-            .p(cx.editor_theme().rems(0.25))
+            .px(cx.editor_theme().rems(0.375))
+            .py(cx.editor_theme().rems(0.25))
             .children(turn_into)
             .when(has_turn_into && marks, |this| this.child(separator(cx)))
             // markview: blocks whose text takes no marks (code, math, a
@@ -200,16 +202,21 @@ impl super::view::NotionEditor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.is_mark_active(&kind, cx);
+        let p = crate::theme::Palette::current(cx);
         // The action is only for the tooltip, which shows its key.
-        Button::new(SharedString::from(format!("mark-{icon}")))
-            .ghost()
-            .small()
-            .icon(Lucide(icon))
-            .tooltip_with_action(label, action, Some(actions::CONTEXT))
-            .selected(active)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_mark(kind.clone(), window, cx);
-            }))
+        div()
+            .rounded(px(8.))
+            .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
+            .child(
+                Button::new(SharedString::from(format!("mark-{icon}")))
+                    .ghost()
+                    .small()
+                    .icon(Lucide(icon))
+                    .tooltip_with_action(label, action, Some(actions::CONTEXT))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_mark(kind.clone(), window, cx);
+                    })),
+            )
     }
 
     /// Tiptap's "Turn into" dropdown. markview: listing only what the
@@ -305,13 +312,18 @@ impl super::view::NotionEditor {
 
     fn render_link_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.link_at_caret(cx).is_some();
-        Button::new("link")
-            .ghost()
-            .small()
-            .icon(Lucide("link"))
-            .tooltip_with_action("Link", &actions::SetLink, Some(actions::CONTEXT))
-            .selected(active)
-            .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx)))
+        let p = crate::theme::Palette::current(cx);
+        div()
+            .rounded(px(8.))
+            .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
+            .child(
+                Button::new("link")
+                    .ghost()
+                    .small()
+                    .icon(Lucide("link"))
+                    .tooltip_with_action("Link", &actions::SetLink, Some(actions::CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx))),
+            )
     }
 
     /// Text and highlight swatches, as the template's color popover.
@@ -322,13 +334,18 @@ impl super::view::NotionEditor {
         if !text_colors && !features.highlight_colors {
             // markview: one highlight, on or off.
             let active = self.active_marks(cx).iter().any(|kind| matches!(kind, MarkKind::Highlight(_)));
-            return Button::new("highlight")
-                .ghost()
-                .small()
-                .icon(Lucide("highlighter"))
-                .tooltip("Highlight")
-                .selected(active)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_highlight(None, window, cx)))
+            let p = crate::theme::Palette::current(cx);
+            return div()
+                .rounded(px(8.))
+                .when(active, |this| this.bg(p.accent_wash).text_color(p.accent))
+                .child(
+                    Button::new("highlight")
+                        .ghost()
+                        .small()
+                        .icon(Lucide("highlighter"))
+                        .tooltip("Highlight")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_highlight(None, window, cx))),
+                )
                 .into_any_element();
         }
         Button::new("color")
@@ -459,17 +476,22 @@ impl super::view::NotionEditor {
         let position = bounds.origin + Point::new(px(0.), -theme.rems(0.5));
         let has_link = !editor.input.read(cx).value().is_empty();
 
+        let p = crate::theme::Palette::current(cx);
         let card = ui::popover_surface(cx)
             .flex()
             .flex_row()
             .items_center()
             .gap(theme.rems(0.25))
-            .p(theme.rems(0.25))
+            .p(theme.rems(0.375))
             // markview: the card is the field, as in Notion and Safari's
             // address bar: a link glyph, then bare text, no box inside the
             // box. Apply lights up in the accent once there is a link.
             .pl(theme.rems(0.625))
-            .child(ui::icon("link", theme.ui_text_size, cx.theme().muted_foreground))
+            .child(ui::icon(
+                "link",
+                theme.ui_text_size,
+                if has_link { p.accent } else { cx.theme().muted_foreground },
+            ))
             .child(
                 Input::new(&editor.input)
                     .id("link-input")
@@ -521,13 +543,14 @@ impl super::view::NotionEditor {
 
 fn separator(cx: &App) -> impl IntoElement {
     let theme = cx.editor_theme();
+    let p = crate::theme::Palette::current(cx);
     div()
         // A hairline is a device boundary, not a spacing value: it stays one
         // pixel however the document is scaled.
         .w(px(1.))
-        .h(theme.rems(1.25))
+        .h(theme.rems(1.125))
         .mx(theme.rems(0.125))
-        .bg(cx.theme().border)
+        .bg(p.border.opacity(0.65))
 }
 
 /// A palette entry: the color, then its name.

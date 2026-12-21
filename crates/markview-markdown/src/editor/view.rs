@@ -2307,10 +2307,10 @@ impl Render for NotionEditor {
             ]
             .into_iter()
             .flatten()
-            .chain(self.render_context_menu())
+            .chain(self.render_context_menu(cx))
             .collect()
         } else {
-            self.render_context_menu().into_iter().collect()
+            self.render_context_menu(cx).into_iter().collect()
         };
         let mut overlays = overlays;
         overlays.extend(self.render_lightbox(window, cx));

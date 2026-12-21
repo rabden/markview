@@ -25,7 +25,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL};
 
 actions!(markview_select, [SelectPrev, SelectNext, SelectFirst, SelectLast, SelectConfirm, SelectCancel]);
 
@@ -45,16 +45,16 @@ pub fn init(cx: &mut App) {
 
 /// The trigger.
 const TRIGGER_HEIGHT: f32 = 30.0;
-const TRIGGER_RADIUS: f32 = 8.0;
+const TRIGGER_RADIUS: f32 = RADIUS_CONTROL;
 const TRIGGER_PAD_X: f32 = 10.0;
 const TEXT_SIZE: f32 = 13.5;
 /// The list: its inner padding, rows, group headers and separators.
-const PAD: f32 = 5.0;
+const PAD: f32 = 6.0;
 const ROW_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
-const PANEL_RADIUS: f32 = 10.0;
-const ROW_RADIUS: f32 = PANEL_RADIUS - PAD + 1.0;
+const PANEL_RADIUS: f32 = RADIUS_CARD;
+const ROW_RADIUS: f32 = PANEL_RADIUS - PAD;
 /// In a row: room before the check column, the column, and the gap after.
 const ROW_PAD_X: f32 = 8.0;
 const CHECK_COLUMN: f32 = 14.0;
@@ -429,17 +429,13 @@ impl Select {
         };
         let alpha = (reveal * 2.5).clamp(0.0, 1.0) * fade;
 
-        let (surface, hairline) = if p.dark {
-            (hsla(240.0 / 360.0, 0.04, 0.16, 1.0), hsla(0.0, 0.0, 1.0, 0.10))
-        } else {
-            (hsla(0.0, 0.0, 1.0, 1.0), hsla(0.0, 0.0, 0.0, 0.09))
-        };
+        let (surface, hairline) = (p.surface_overlay, p.border.opacity(0.75));
         let shadow = vec![
-            BoxShadow::new(px(0.0), px(10.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.45 } else { 0.14 }) * alpha))
-                .blur_radius(px(28.0))
-                .spread_radius(px(-4.0)),
-            BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.35 } else { 0.08 }) * alpha))
-                .blur_radius(px(6.0)),
+            BoxShadow::new(px(0.0), px(14.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.50 } else { 0.16 }) * alpha))
+                .blur_radius(px(34.0))
+                .spread_radius(px(-6.0)),
+            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.35 } else { 0.08 }) * alpha))
+                .blur_radius(px(8.0)),
         ];
         let accent_text = white();
 
@@ -454,7 +450,13 @@ impl Select {
                 .h(px(ROW_HEIGHT))
                 .mb(px(-(plate_y + ROW_HEIGHT)))
                 .rounded(px(ROW_RADIUS))
-                .when(plate_on, |el| el.bg(p.accent))
+                .when(plate_on, |el| {
+                    el.bg(p.accent).shadow(vec![
+                        BoxShadow::new(px(0.0), px(1.0), p.accent_glow)
+                            .blur_radius(px(8.0))
+                            .spread_radius(px(-1.0)),
+                    ])
+                })
                 .into_any_element(),
         );
         rows.push(div().flex_none().h(px(PAD)).into_any_element());
@@ -615,9 +617,9 @@ impl Render for Select {
         let ring = focused && window.last_input_was_keyboard();
         let open = self.open && self.closing.is_none();
         let trigger_bounds = self.trigger.clone();
-        let rest = p.ink(if p.dark { 0.08 } else { 0.055 });
-        let hover = p.ink(if p.dark { 0.11 } else { 0.08 });
-        let pressed = p.ink(if p.dark { 0.14 } else { 0.11 });
+        let rest = p.surface_raised;
+        let hover = p.element_hover;
+        let pressed = p.element_active;
         self.measure_optical(&p.font_sans, window);
         let panel = self.render_panel(window, cx);
 
@@ -649,6 +651,8 @@ impl Render for Select {
                     .gap(px(6.0))
                     .rounded(px(TRIGGER_RADIUS))
                     .bg(if open { pressed } else { rest })
+                    .border_1()
+                    .border_color(if open { p.accent.opacity(0.5) } else { p.border.opacity(0.55) })
                     .when(!open, |el| el.hover(move |s| s.bg(hover)))
                     .active(move |s| s.bg(pressed))
                     .cursor_pointer()
@@ -699,7 +703,12 @@ impl Render for Select {
                         .bottom(px(-3.0))
                         .rounded(px(TRIGGER_RADIUS + 3.0))
                         .border_2()
-                        .border_color(p.accent),
+                        .border_color(p.accent_luminous)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
+                                .blur_radius(px(8.0))
+                                .spread_radius(px(1.0)),
+                        ]),
                 )
             })
             .children(panel)

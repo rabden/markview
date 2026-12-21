@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -30,7 +30,7 @@ mod sidebar;
 mod outline;
 #[path = "drafts_menu.rs"]
 mod drafts_menu;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL};
 
 /// zeron's title bar height.
 const HEADER_HEIGHT: f32 = 38.;
@@ -363,11 +363,25 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
         .relative()
         .flex_none()
         .h(px(30.0))
-        .px(px(8.0))
+        .px(px(9.0))
         .gap(px(9.0))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_CONTROL))
         .cursor_pointer()
-        .when(current, |this| this.bg(p.accent_wash))
+        .when(current, |this| {
+            this.bg(p.accent_wash)
+                .border_1()
+                .border_color(p.accent_glow)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(7.0))
+                        .bottom(px(7.0))
+                        .w(px(2.5))
+                        .rounded_full()
+                        .bg(p.accent_luminous),
+                )
+        })
 }
 
 /// A small heading inside the library: "Drafts", "Files".
@@ -647,8 +661,8 @@ impl Workspace {
             outline_reveal: markview_markdown::spring::Spring::with(0.0, 620.0, 0.86),
             mode_thumb: std::cell::RefCell::new(markview_markdown::spring::Spring::with(0.0, 520.0, 0.8)),
             welcome_since: None,
-            library_list: crate::hover::HoverList::new(px(6.0)),
-            outline_list: crate::hover::HoverList::new(px(6.0)),
+            library_list: crate::hover::HoverList::new(px(RADIUS_CONTROL)),
+            outline_list: crate::hover::HoverList::new(px(RADIUS_CONTROL)),
             _scroll_observers: Vec::new(),
             draft_write: Task::ready(()),
             drafts: drafts_menu::entries(),
@@ -1845,8 +1859,15 @@ impl Workspace {
         action: Option<Box<dyn Action>>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         toggled: bool,
+        p: &Palette,
     ) -> impl IntoElement {
-        let button = Button::new(id).ghost().icon(icon).toggled(toggled);
+        let button = Button::new(id)
+            .ghost()
+            .icon(icon)
+            .toggled(toggled)
+            .selected(toggled)
+            .rounded(px(RADIUS_CONTROL))
+            .when(toggled, |b| b.text_color(p.accent));
         let button = match &action {
             Some(action) => button.tooltip_with_action(tooltip, action.as_ref(), None),
             None => button.tooltip(tooltip),
@@ -1855,6 +1876,12 @@ impl Workspace {
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
         div()
+            .rounded(px(RADIUS_CONTROL))
+            .when(toggled, |el| {
+                el.bg(p.accent_wash)
+                    .border_1()
+                    .border_color(p.accent_glow)
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(button.on_click(on_click))
     }
@@ -1874,7 +1901,7 @@ impl Workspace {
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const HEIGHT: f32 = 28.0;
         const INSET: f32 = 2.0;
-        const RADIUS: f32 = 8.0;
+        const RADIUS: f32 = RADIUS_PILL;
         const TEXT: f32 = 13.0;
         const ICON: f32 = 14.0;
         const GAP: f32 = 6.0;
@@ -1922,14 +1949,14 @@ impl Workspace {
         };
         let inner_h = HEIGHT - INSET * 2.0;
 
-        let track_bg = p.ink(if p.dark { 0.08 } else { 0.055 });
-        let thumb_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.15) } else { white() };
-        let thumb_border = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { hsla(0.0, 0.0, 0.0, 0.05) };
+        let track_bg = if p.dark { p.surface_raised } else { p.surface_card };
+        let thumb_bg = if p.dark { p.surface_overlay } else { p.bg };
+        let thumb_border = p.accent_glow;
         let thumb_shadow = vec![
-            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.10 }))
-                .blur_radius(px(2.5)),
-            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.20 } else { 0.06 }))
-                .blur_radius(px(8.0))
+            BoxShadow::new(px(0.0), px(1.5), hsla(0.0, 0.0, 0.0, if p.dark { 0.36 } else { 0.10 }))
+                .blur_radius(px(4.0)),
+            BoxShadow::new(px(0.0), px(3.0), p.accent.opacity(if p.dark { 0.18 } else { 0.10 }))
+                .blur_radius(px(10.0))
                 .spread_radius(px(-2.0)),
         ];
 
@@ -1939,7 +1966,7 @@ impl Workspace {
             .left(px(INSET + at * segment))
             .w(px(segment))
             .h(px(inner_h))
-            .rounded(px(RADIUS - INSET))
+            .rounded(px(RADIUS_PILL))
             .bg(thumb_bg)
             .border_1()
             .border_color(thumb_border)
@@ -1949,7 +1976,7 @@ impl Workspace {
             let chosen = ix == selected;
             // How much of the thumb sits under this half, 0 to 1.
             let under = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
-            let ink = crate::select::mix(p.text_muted, p.text, under);
+            let ink = crate::select::mix(p.text_muted, p.accent, under);
             let icon_ink = crate::select::mix(p.text_muted, p.accent, under);
             let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
             div()
@@ -1964,7 +1991,7 @@ impl Workspace {
                 .w(px(segment))
                 .h(px(inner_h))
                 .flex_none()
-                .rounded(px(RADIUS - INSET))
+                .rounded(px(RADIUS_PILL))
                 .text_size(px(TEXT))
                 .font_weight(if under > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(ink)
@@ -2039,6 +2066,7 @@ impl Workspace {
                                 Some(Box::new(Open)),
                                 cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
                                 false,
+                                &p,
                             ))
                             .child(Self::icon_button(
                                 "header-new",
@@ -2047,6 +2075,7 @@ impl Workspace {
                                 Some(Box::new(NewFile)),
                                 cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx)),
                                 false,
+                                &p,
                             ))
                             .when(dirty, |this| {
                                 this.child(Self::icon_button(
@@ -2056,6 +2085,7 @@ impl Workspace {
                                     Some(Box::new(Save)),
                                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                                     false,
+                                    &p,
                                 ))
                             })
                     )
@@ -2173,6 +2203,7 @@ impl Workspace {
                                                 this.toggle_recents(cx)
                                             }),
                                             self.recents_shown,
+                                            &p,
                                         )),
                                 )
                             })
@@ -2183,6 +2214,7 @@ impl Workspace {
                                 Some(Box::new(OpenSettings)),
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                                 false,
+                                &p,
                             )),
                     ),
             )
@@ -2267,15 +2299,15 @@ impl Workspace {
             .w(px(RECENTS_CARD_WIDTH))
             .flex()
             .flex_col()
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_CARD))
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border.opacity(0.75))
             .bg(p.surface_overlay)
-            // The surface every floating panel shares (menus, the outline
-            // list): a hairline and a soft two-layer shadow.
+            // Elevated card surface: soft multi-layer ambient shadow.
             .shadow(vec![
-                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.10 })).blur_radius(px(24.)),
-                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.06 })).blur_radius(px(3.)),
+                BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
+                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.06 })).blur_radius(px(6.)),
+                BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., if p.dark { 0.16 } else { 0.04 })).blur_radius(px(2.)),
             ])
             .opacity(reveal)
             .occlude()
@@ -2309,6 +2341,7 @@ impl Workspace {
                         None,
                         cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
                         false,
+                        &p,
                     )),
             )
             .child(
@@ -2384,12 +2417,17 @@ impl Workspace {
                                     .child(
                                         div()
                                             .size(px(40.))
-                                            .rounded(px(11.))
-                                            .bg(p.accent_wash)
+                                            .rounded(px(12.))
+                                            .bg(linear_gradient(
+                                                135.0,
+                                                linear_color_stop(p.accent_wash, 0.0),
+                                                linear_color_stop(p.accent_glow, 1.0),
+                                            ))
                                             .border_1()
-                                            .border_color(p.accent.opacity(0.16))
+                                            .border_color(p.accent_luminous.opacity(0.28))
                                             .shadow(vec![
-                                                BoxShadow::new(px(0.), px(2.), p.accent.opacity(0.14)).blur_radius(px(8.)),
+                                                BoxShadow::new(px(0.), px(3.), p.accent_luminous.opacity(0.20)).blur_radius(px(12.)),
+                                                BoxShadow::new(px(0.), px(1.), p.accent.opacity(0.14)).blur_radius(px(3.)),
                                             ])
                                             .flex()
                                             .items_center()
@@ -2421,6 +2459,7 @@ impl Workspace {
                                 .child(
                                     Button::new("welcome-open")
                                         .primary()
+                                        .rounded(px(RADIUS_PILL))
                                         .label("Open Markdown file")
                                         .icon(Icons::FolderOpen)
                                         .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
@@ -2428,6 +2467,7 @@ impl Workspace {
                                 .child(
                                     Button::new("welcome-new")
                                         .secondary()
+                                        .rounded(px(RADIUS_PILL))
                                         .label("New file")
                                         .icon(Icons::FilePlus)
                                         .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
@@ -2457,10 +2497,11 @@ impl Workspace {
                                     h_flex()
                                         .id(("recent", i))
                                         .group(group.clone())
-                                        .h(px(34.))
-                                        .px(px(10.))
+                                        .h(px(36.))
+                                        .px(px(12.))
                                         .gap(px(10.))
-                                        .rounded(px(8.))
+                                        .rounded(px(RADIUS_CONTROL))
+                                        .bg(p.surface_card.opacity(0.5))
                                         .cursor_pointer()
                                         .hover(move |style| style.bg(hover))
                                         .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))

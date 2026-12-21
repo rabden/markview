@@ -39,7 +39,7 @@ use crate::settings::{
     self, CONTENT_WIDTHS, Layout, MD_FONT_SIZES, Settings, UI_SIZES, nearest_choice,
     nearest_size_ix,
 };
-use crate::theme::{self, AccentPreset, Palette};
+use crate::theme::{self, AccentPreset, Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
 use markview_markdown::fonts;
 use markview_markdown::spring::Spring;
 
@@ -118,8 +118,8 @@ const SURFACE_BORDER: f32 = 1.0;
 const TOP_BAR_HEIGHT: f32 = 52.0;
 const NAV_WIDTH: f32 = 220.0;
 /// Section list rows and the space between them.
-const NAV_ROW: f32 = 34.0;
-const NAV_GAP: f32 = 2.0;
+const NAV_ROW: f32 = 36.0;
+const NAV_GAP: f32 = 3.0;
 /// The section list as icons only, on a dialog narrower than `COMPACT_BELOW`.
 const NAV_WIDTH_COMPACT: f32 = 60.0;
 const COMPACT_BELOW: f32 = 720.0;
@@ -136,7 +136,7 @@ const SCROLL_STEP: f32 = 48.0;
 /// between track and thumb, the label size, the room either side of the
 /// widest label, and the narrowest a segment gets.
 const SEGMENT_HEIGHT: f32 = 30.0;
-const SEGMENT_RADIUS: f32 = 9.0;
+const SEGMENT_RADIUS: f32 = RADIUS_CONTROL;
 const SEGMENT_INSET: f32 = 2.0;
 const SEGMENT_TEXT: f32 = 13.0;
 const SEGMENT_PAD_X: f32 = 14.0;
@@ -633,18 +633,16 @@ impl SettingsDialog {
             .gap(px(8.0))
             .child(
                 div()
-                    .px(px(2.0))
-                    .text_size(px(12.0))
+                    .px(px(4.0))
+                    .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_muted)
-                    .child(title),
+                    .text_color(p.text_faint)
+                    .child(title.to_ascii_uppercase()),
             )
             .child(
                 v_flex()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .bg(p.bg)
+                    .rounded(px(RADIUS_CARD))
+                    .bg(p.surface_card)
                     .children(rows.into_iter().enumerate().map(move |(r, row)| {
                         let tracked = self.row_focus[ix].get(r);
                         let row_bounds = self.row_bounds.clone();
@@ -652,7 +650,7 @@ impl SettingsDialog {
                         div()
                             .relative()
                             .when_some(tracked, |el, handle| el.track_focus(handle))
-                            .when(r > 0, |el| el.border_t_1().border_color(p.border))
+                            .when(r > 0, |el| el.border_t_1().border_color(p.border.opacity(0.55)))
                             .child(row)
                             .when(tracked.is_some(), |el| {
                                 el.child(
@@ -765,8 +763,10 @@ impl SettingsDialog {
                 .right_0()
                 .top(px(plate_y))
                 .h(px(NAV_ROW))
-                .rounded(px(7.0))
-                .bg(p.element_active),
+                .rounded(px(RADIUS_CONTROL))
+                .bg(p.accent_wash)
+                .border_1()
+                .border_color(p.accent.opacity(0.16)),
         );
         v_flex()
             .id("settings-sections")
@@ -782,6 +782,9 @@ impl SettingsDialog {
             }))
             .flex_none()
             .h_full()
+            .bg(p.surface)
+            .border_r_1()
+            .border_color(p.border.opacity(0.55))
             .px(px(12.0))
             .pt(px(18.0))
             .child(plate)
@@ -803,7 +806,7 @@ impl SettingsDialog {
                     .px(px(10.0))
                     .gap(px(10.0))
                     .when(compact, |el| el.justify_center().px_0())
-                    .rounded(px(7.0))
+                    .rounded(px(RADIUS_CONTROL))
                     .text_size(px(13.5))
                     .cursor_pointer()
                     .when(active, |el| el.text_color(p.text).font_weight(FontWeight::MEDIUM))
@@ -815,7 +818,7 @@ impl SettingsDialog {
                     .child(
                         Icon::new(section.icon())
                             .size(px(16.0))
-                            .text_color(if active { p.accent } else { p.text_muted }),
+                            .text_color(if active { p.accent_luminous } else { p.text_muted }),
                     )
                     .when(!compact, |el| el.child(section.title()))
                     .when(compact, |el| {
@@ -1068,10 +1071,10 @@ impl SettingsDialog {
             .min_w(px(118.0))
             .p(px(6.0))
             .gap(px(6.0))
-            .rounded(px(10.0))
+            .rounded(px(14.0))
             .border_1()
-            .border_color(crate::select::mix(p.border_strong, p.accent, t))
-            .bg(p.accent.opacity((if p.dark { 0.16 } else { 0.07 }) * t))
+            .border_color(crate::select::mix(p.border.opacity(0.6), p.accent_luminous, t))
+            .bg(p.accent_wash.opacity(t))
             // A card under the pointer lifts a little; the chosen one is
             // already marked and stays put.
             .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover).shadow(lift.clone())))
@@ -1084,9 +1087,9 @@ impl SettingsDialog {
                         .left(px(-3.0))
                         .right(px(-3.0))
                         .bottom(px(-3.0))
-                        .rounded(px(13.0))
+                        .rounded(px(17.0))
                         .border(px(3.0 * t))
-                        .border_color(p.accent.opacity(0.18 * t)),
+                        .border_color(p.accent_glow.opacity(t)),
                 )
             })
             .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
@@ -1095,10 +1098,10 @@ impl SettingsDialog {
                     .w_full()
                     .h(px(64.0))
                     .flex_none()
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(p.border.opacity(0.55))
                     .child(preview),
             )
             .child(
@@ -1190,11 +1193,18 @@ impl SettingsDialog {
                     .aria_size_of_set(AccentPreset::ALL.len())
                     .group(SharedString::from(format!("accent-{ix}")))
                     .relative()
-                    .size(px(30.0))
+                    .size(px(34.0))
                     .flex_none()
                     .rounded_full()
                     .border_2()
                     .border_color(if selected { color } else { gpui_kit::transparent_black() })
+                    .when(selected, |el| {
+                        el.bg(color.opacity(if p.dark { 0.16 } else { 0.10 })).shadow(vec![
+                            BoxShadow::new(px(0.0), px(0.0), color.opacity(if p.dark { 0.45 } else { 0.28 }))
+                                .blur_radius(px(10.0))
+                                .spread_radius(px(1.0)),
+                        ])
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1205,14 +1215,14 @@ impl SettingsDialog {
                     // under the pointer, and a white dot when chosen.
                     .child(
                         div()
-                            .size(px(20.0))
+                            .size(px(22.0))
                             .rounded_full()
                             .bg(color)
                             .border_1()
                             .border_color(hsla(0.0, 0.0, 0.0, if p.dark { 0.25 } else { 0.14 }))
                             .when(!selected, |el| {
                                 el.group_hover(SharedString::from(format!("accent-{ix}")), |style| {
-                                    style.size(px(22.0))
+                                    style.size(px(24.0))
                                 })
                             })
                             .flex()
@@ -1553,12 +1563,12 @@ impl SettingsDialog {
                     .iter()
                     .map(|(label, keys)| {
                         h_flex()
-                            .px(px(16.0))
-                            .h(px(38.0))
+                            .px(px(18.0))
+                            .h(px(40.0))
                             .gap(px(12.0))
                             .child(div().flex_1().text_size(px(13.0)).text_color(p.text).child(*label))
                             .child(
-                                h_flex().gap(px(4.0)).children(
+                                h_flex().flex_none().items_center().gap(px(4.0)).children(
                                     keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(Kbd::new),
                                 ),
                             )
@@ -1580,7 +1590,7 @@ impl SettingsDialog {
             .unwrap_or_else(|| "Not available".into());
         let line = |label: &'static str, value: String| {
             h_flex()
-                .px(px(16.0))
+                .px(px(18.0))
                 .min_h(px(44.0))
                 .py(px(8.0))
                 .gap(px(16.0))
@@ -1590,21 +1600,36 @@ impl SettingsDialog {
         };
         vec![
             h_flex()
-                .gap(px(14.0))
+                .gap(px(16.0))
+                .items_center()
                 .child(
                     div()
-                        .size(px(48.0))
+                        .size(px(52.0))
                         .flex_none()
-                        .rounded(px(12.0))
-                        .bg(p.accent_wash)
+                        .rounded(px(14.0))
+                        .bg(gpui_kit::linear_gradient(
+                            135.0,
+                            gpui_kit::linear_color_stop(p.accent_wash, 0.0),
+                            gpui_kit::linear_color_stop(p.accent_glow, 1.0),
+                        ))
+                        .border_1()
+                        .border_color(p.accent_luminous.opacity(0.32))
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(4.0), p.accent_luminous.opacity(0.22))
+                                .blur_radius(px(16.0))
+                                .spread_radius(px(-2.0)),
+                            BoxShadow::new(px(0.0), px(1.0), p.accent.opacity(0.14))
+                                .blur_radius(px(3.0)),
+                        ])
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(Icons::BookOpenText).size(px(24.0)).text_color(p.accent)),
+                        .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.accent)),
                 )
                 .child(
                     v_flex()
-                        .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("markview"))
+                        .gap(px(2.0))
+                        .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("markview"))
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -1812,7 +1837,17 @@ impl Render for SettingsDialog {
             })
             .h(px(height))
             .w_full()
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_DIALOG))
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.border.opacity(0.75))
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }))
+                    .blur_radius(px(48.0))
+                    .spread_radius(px(-8.0)),
+                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.28 } else { 0.08 }))
+                    .blur_radius(px(12.0)),
+            ])
             .overflow_hidden()
             .child(top_bar)
             .child(body)
@@ -1865,13 +1900,18 @@ fn focus_ring<E: Styled + ParentElement>(element: E, p: &Palette) -> E {
     element.child(
         div()
             .absolute()
-            .top(px(-4.0))
-            .left(px(-4.0))
-            .right(px(-4.0))
-            .bottom(px(-4.0))
-            .rounded(px(12.0))
+            .top(px(-3.0))
+            .left(px(-3.0))
+            .right(px(-3.0))
+            .bottom(px(-3.0))
+            .rounded(px(RADIUS_CONTROL + 3.0))
             .border_2()
-            .border_color(p.accent),
+            .border_color(p.accent_luminous)
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), p.accent_glow)
+                    .blur_radius(px(8.0))
+                    .spread_radius(px(1.0)),
+            ]),
     )
 }
 
@@ -1881,8 +1921,8 @@ fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &P
     // squeezing it.
     h_flex()
         .flex_wrap()
-        .px(px(16.0))
-        .py(px(12.0))
+        .px(px(18.0))
+        .py(px(13.0))
         .min_h(px(60.0))
         .gap_x(px(20.0))
         .gap_y(px(10.0))
@@ -1893,8 +1933,8 @@ fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &P
 /// A setting whose control needs the full width, below its title.
 fn stacked_row(title: &'static str, help: &'static str, control: impl IntoElement, p: &Palette) -> impl IntoElement {
     v_flex()
-        .px(px(16.0))
-        .pt(px(12.0))
+        .px(px(18.0))
+        .pt(px(13.0))
         .pb(px(16.0))
         .gap(px(12.0))
         .child(label(title, help, p))
@@ -1903,9 +1943,9 @@ fn stacked_row(title: &'static str, help: &'static str, control: impl IntoElemen
 
 fn label(title: &'static str, help: &'static str, p: &Palette) -> Div {
     v_flex()
-        .gap(px(2.0))
+        .gap(px(3.0))
         .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title))
-        .child(div().text_size(px(12.5)).line_height(px(17.0)).text_color(p.text_muted).child(help))
+        .child(div().text_size(px(12.5)).line_height(px(17.5)).text_color(p.text_muted).child(help))
 }
 
 /// A font setting: the picker's id and name, the fonts offered, the

@@ -119,28 +119,39 @@ fn source_block(
         .when_some(content, |this, content| {
             let width = ctx.theme.page_width - ctx.theme.page_padding * 2.;
             let editor = ctx.editor.clone();
+            let p = crate::theme::Palette::current(cx);
             this.child(
                 div().absolute().top_full().left_0().child(
                     deferred(
                         anchored().snap_to_window_with_margin(px(8.)).child(crate::editor::ui::pop_in(
                             ("source-popover-enter", id.0 as usize),
-                            // markview: the floating surface the menus share
-                            // (10px corners, hairline, two-layer shadow), a
-                            // header naming the source with the key that
-                            // closes it, and a short rise as it opens.
+                            // markview: harmonized floating surface (RADIUS_CARD,
+                            // whisper border, two-layer ambient shadow), header
+                            // naming the source with a luminous Done pill and
+                            // its Escape keycap.
                             div()
                                 .occlude()
                                 .mt(ctx.theme.rems(0.25))
                                 .w(width)
                                 .flex()
                                 .flex_col()
-                                .rounded(px(10.))
+                                .rounded(px(crate::theme::RADIUS_CARD))
                                 .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.popover)
+                                .border_color(p.border.opacity(0.75))
+                                .bg(p.surface_overlay)
                                 .shadow(vec![
-                                    BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.12)).blur_radius(px(24.)),
-                                    BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.08)).blur_radius(px(3.)),
+                                    BoxShadow::new(
+                                        px(0.),
+                                        px(12.),
+                                        hsla(0., 0., 0., if p.dark { 0.40 } else { 0.14 }),
+                                    )
+                                    .blur_radius(px(32.)),
+                                    BoxShadow::new(
+                                        px(0.),
+                                        px(3.),
+                                        hsla(0., 0., 0., if p.dark { 0.24 } else { 0.08 }),
+                                    )
+                                    .blur_radius(px(8.)),
                                 ])
                                 .child(
                                     div()
@@ -149,22 +160,28 @@ fn source_block(
                                         .justify_between()
                                         .px(ctx.theme.block_padding)
                                         .pt(ctx.theme.rems(0.5))
-                                        .pb(ctx.theme.rems(0.25))
+                                        .pb(ctx.theme.rems(0.375))
                                         .text_size(ctx.theme.ui_small_text_size)
-                                        .text_color(theme.muted_foreground)
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(p.text_muted)
                                         .child(label)
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
+                                                .px(px(8.))
+                                                .py(px(3.))
+                                                .rounded(px(crate::theme::RADIUS_CONTROL))
+                                                .bg(p.accent_wash)
+                                                .text_color(p.accent)
                                                 .child("Done")
                                                 .child(gpui_kit::component::kbd::Kbd::new(
                                                     gpui_kit::Keystroke::parse("escape").unwrap(),
                                                 )),
                                         ),
                                 )
-                                .child(div().px(ctx.theme.block_padding).pb(ctx.theme.rems(0.5)).child(content))
+                                .child(div().px(ctx.theme.block_padding).pb(ctx.theme.rems(0.625)).child(content))
                                 .child(
                                     canvas(
                                         move |bounds, _, cx| {

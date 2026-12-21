@@ -428,6 +428,7 @@ impl NotionEditor {
             gpui_kit::Hsla::from(gpui_kit::Rgba { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) })
         };
 
+        let p = crate::theme::Palette::current(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut selected_row = 0;
         let mut group = "";
@@ -438,8 +439,8 @@ impl NotionEditor {
                         div()
                             .h(px(1.))
                             .my(theme.rems(0.25))
-                            .mx(theme.rems(0.25))
-                            .bg(cx.theme().border)
+                            .mx(theme.rems(0.375))
+                            .bg(p.border.opacity(0.6))
                             .into_any_element(),
                     );
                 }
@@ -450,7 +451,8 @@ impl NotionEditor {
                         .pt(theme.rems(0.5))
                         .pb(theme.rems(0.25))
                         .text_size(theme.ui_small_text_size)
-                        .text_color(cx.theme().muted_foreground)
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text_muted.opacity(0.85))
                         .child(group.to_string())
                         .into_any_element(),
                 );
@@ -466,7 +468,7 @@ impl NotionEditor {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
                     theme.text_size,
-                    mix(cx.theme().muted_foreground, cx.theme().accent_foreground, on),
+                    mix(cx.theme().muted_foreground, p.accent, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
@@ -516,7 +518,7 @@ impl NotionEditor {
                 ui::menu_row(false, cx)
                     .relative()
                     .id(("suggestion", index))
-                    .text_color(mix(cx.theme().foreground, cx.theme().accent_foreground, on))
+                    .text_color(mix(cx.theme().foreground, p.accent, on))
                     .child(leading)
                     .child(item.title())
                     .child(measure)
@@ -578,8 +580,10 @@ impl NotionEditor {
                                                 .right_0()
                                                 .top(px(plate_y))
                                                 .h(px(plate_h))
-                                                .rounded(theme.radius)
-                                                .bg(cx.theme().accent),
+                                                .rounded(px(crate::theme::RADIUS_CONTROL))
+                                                .bg(p.accent_wash)
+                                                .border_1()
+                                                .border_color(p.accent.opacity(0.22)),
                                         )
                                 })
                                 .children(rows),

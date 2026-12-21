@@ -29,6 +29,12 @@ const EMOJI: &[u8] = include_bytes!("../assets/fonts/emoji/MarkviewEmoji.ttf");
 /// gpui-notion's body leading.
 pub const MD_LINE_RATIO: f32 = 1.6;
 
+/// Shared concentric corner radii for the shell, cards, controls, and dialogs.
+pub const RADIUS_PILL: f32 = 9999.0;
+pub const RADIUS_CONTROL: f32 = 10.0;
+pub const RADIUS_CARD: f32 = 16.0;
+pub const RADIUS_DIALOG: f32 = 20.0;
+
 const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Geist.ttf"),
     include_bytes!("../assets/fonts/Geist-Italic.ttf"),
@@ -121,6 +127,21 @@ impl AccentPreset {
         };
         hex_hsla(if dark { dark_hex } else { light_hex })
     }
+
+    /// Hand-picked, hue-shifted high-luminance companion ("1 + 1 = 3" energy)
+    /// for luminous washes, active highlights, and subtle ambient glows.
+    pub fn luminous(self, dark: bool) -> Hsla {
+        let (dark_hex, light_hex) = match self {
+            Self::Zeron => (0x7cb3ff, 0x4f7cff),  // electric periwinkle / sky-violet
+            Self::Blue => (0x38e2ff, 0x06b6d4),   // electric cyan
+            Self::Cyan => (0x5ef2d6, 0x14b8a6),   // luminous aqua-mint
+            Self::Green => (0x6ef7a7, 0x10b981),  // vibrant emerald-spring
+            Self::Amber => (0xffdf6b, 0xf59e0b),  // incandescent warm gold
+            Self::Orange => (0xff7a70, 0xf97316), // luminous coral-amber
+            Self::Pink => (0xf9a8ff, 0xe879f9),   // warm rose-orchid
+        };
+        hex_hsla(if dark { dark_hex } else { light_hex })
+    }
 }
 
 /// An exact `#rrggbb` color as `Hsla`.
@@ -173,6 +194,8 @@ pub struct Palette {
     pub bg: Hsla,
     /// Shell and sidebar: one step up from `bg` in dark, one step down in light.
     pub surface: Hsla,
+    /// Borderless tonal card surface for grouped controls and recents.
+    pub surface_card: Hsla,
     /// Opaque pills and chips that sit proud of the panel.
     pub surface_raised: Hsla,
     /// Popovers, menus and dialogs.
@@ -189,6 +212,10 @@ pub struct Palette {
     pub on_solid: Hsla,
     pub accent: Hsla,
     pub accent_strong: Hsla,
+    /// Hue-shifted high-luminance companion from [`AccentPreset::luminous`].
+    pub accent_luminous: Hsla,
+    /// Translucent luminous halo calibrated for light & dark surfaces.
+    pub accent_glow: Hsla,
     pub accent_wash: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
@@ -261,40 +288,45 @@ impl Palette {
             .unwrap_or_else(|| Palette::light(&Appearance::default()))
     }
 
-    /// zeron's dark theme: panel #060606, shell #0d0d0d, with the chosen
-    /// accent overlay (zeron's indigo by default).
+    /// Dark theme: deep low-glare graphite (#0f1116) with a 4-step tonal
+    /// hierarchy and hue-shifted luminous accent companions.
     pub fn dark(a: &Appearance) -> Self {
         let danger = oklch(0.704, 0.191, 22.216);
         let accent = a.accent.color(true);
+        let accent_luminous = a.accent.luminous(true);
         let strong = mix(accent, black(), 0.18);
+        let text = hex_hsla(0xeceef4);
         Self {
             dark: true,
-            bg: grey(6),
-            surface: grey(13),
-            surface_raised: neutral(0.235),
-            surface_overlay: grey(0x16),
-            element_hover: hsla(0.0, 0.0, 0.92, 0.11),
-            element_active: hsla(0.0, 0.0, 0.92, 0.16),
+            bg: hex_hsla(0x0f1116),
+            surface: hex_hsla(0x151820),
+            surface_card: hex_hsla(0x1a1d26),
+            surface_raised: hex_hsla(0x222633),
+            surface_overlay: hex_hsla(0x1d212b),
+            element_hover: hsla(0.62, 0.16, 0.92, 0.09),
+            element_active: hsla(0.62, 0.16, 0.92, 0.14),
             border: hsla(0.0, 0.0, 1.0, 0.08),
-            border_strong: hsla(0.0, 0.0, 1.0, 0.14),
-            text: neutral(0.922),
-            text_muted: neutral(0.708),
-            text_faint: neutral(0.556),
-            solid: neutral(0.922),
-            on_solid: grey(0x0e),
+            border_strong: hsla(0.0, 0.0, 1.0, 0.15),
+            text,
+            text_muted: hex_hsla(0xa2a8b8),
+            text_faint: hex_hsla(0x71788a),
+            solid: text,
+            on_solid: hex_hsla(0x0f1116),
             accent,
             accent_strong: strong,
-            accent_wash: accent.opacity(0.45),
-            selection: accent.opacity(0.35),
-            caret: accent,
-            code_text: accent,
-            code_wash: accent.opacity(0.12),
+            accent_luminous,
+            accent_glow: accent_luminous.opacity(0.24),
+            accent_wash: mix(accent, accent_luminous, 0.35).opacity(0.24),
+            selection: accent_luminous.opacity(0.28),
+            caret: accent_luminous,
+            code_text: accent_luminous,
+            code_wash: accent_luminous.opacity(0.13),
             mark_wash: gpui_kit::hsla(0.13, 0.8, 0.5, 0.30),
             danger,
             warning: oklch(0.828, 0.189, 84.429),
             warning_muted: oklch(0.924, 0.12, 95.746),
             success: oklch(0.765, 0.177, 163.223),
-            syntax: SyntaxPalette::dark(neutral(0.922), neutral(0.60), danger),
+            syntax: SyntaxPalette::dark(text, hex_hsla(0x7c8396), danger),
             font_sans: a.ui_font.clone(),
             font_body: a.body_font.clone(),
             font_heading: a.heading_font.clone(),
@@ -310,38 +342,44 @@ impl Palette {
         }
     }
 
-    /// zeron's light theme: white panel, grey shell, accents at the 600 step.
+    /// Light theme: pure white reading canvas, calm cool-neutral tonal
+    /// surfaces, softer borders, and hue-shifted luminous accent washes.
     pub fn light(a: &Appearance) -> Self {
         let danger = oklch(0.577, 0.245, 27.325);
         let accent = a.accent.color(false);
+        let accent_luminous = a.accent.luminous(false);
+        let text = hex_hsla(0x1f232b);
         Self {
             dark: false,
-            bg: grey(0xff),
-            surface: neutral(0.968),
-            surface_raised: neutral(0.940),
-            surface_overlay: grey(0xff),
-            element_hover: hsla(0.0, 0.0, 0.10, 0.06),
-            element_active: hsla(0.0, 0.0, 0.10, 0.10),
-            border: hsla(0.0, 0.0, 0.0, 0.10),
-            border_strong: hsla(0.0, 0.0, 0.0, 0.17),
-            text: neutral(0.25),
-            text_muted: neutral(0.439),
-            text_faint: neutral(0.535),
-            solid: neutral(0.205),
-            on_solid: neutral(0.985),
+            bg: hex_hsla(0xffffff),
+            surface: hex_hsla(0xf6f7fa),
+            surface_card: hex_hsla(0xf3f5f8),
+            surface_raised: hex_hsla(0xebedf2),
+            surface_overlay: hex_hsla(0xffffff),
+            element_hover: hsla(0.62, 0.15, 0.12, 0.055),
+            element_active: hsla(0.62, 0.15, 0.12, 0.095),
+            border: hsla(0.0, 0.0, 0.0, 0.075),
+            border_strong: hsla(0.0, 0.0, 0.0, 0.13),
+            text,
+            text_muted: hex_hsla(0x555c6b),
+            text_faint: hex_hsla(0x767e8e),
+            solid: hex_hsla(0x1a1d24),
+            on_solid: hex_hsla(0xf8f9fb),
             accent,
             accent_strong: accent,
-            accent_wash: accent.opacity(0.10),
-            selection: accent.opacity(0.24),
+            accent_luminous,
+            accent_glow: accent_luminous.opacity(0.16),
+            accent_wash: mix(accent, accent_luminous, 0.40).opacity(0.11),
+            selection: accent_luminous.opacity(0.20),
             caret: accent,
             code_text: accent,
-            code_wash: accent.opacity(0.10),
+            code_wash: accent_luminous.opacity(0.10),
             mark_wash: gpui_kit::hsla(0.14, 0.95, 0.55, 0.38),
             danger,
             warning: oklch(0.555, 0.163, 48.998),
             warning_muted: oklch(0.473, 0.137, 46.201),
             success: oklch(0.596, 0.145, 163.225),
-            syntax: SyntaxPalette::light(neutral(0.25), neutral(0.48), oklch(0.505, 0.213, 27.518)),
+            syntax: SyntaxPalette::light(text, hex_hsla(0x6e7687), oklch(0.505, 0.213, 27.518)),
             font_sans: a.ui_font.clone(),
             font_body: a.body_font.clone(),
             font_heading: a.heading_font.clone(),
@@ -394,18 +432,18 @@ pub fn apply(a: &Appearance, cx: &mut App) {
         theme.mono_font_family = p.font_mono.clone();
         theme.font_size = px(a.ui_font_size);
         theme.mono_font_size = px(a.code_font_size);
-        theme.radius = px(6.0);
-        theme.radius_lg = px(10.0);
+        theme.radius = px(RADIUS_CONTROL);
+        theme.radius_lg = px(RADIUS_CARD);
         theme.shadow = false;
         crate::toast::configure(theme);
         let c = &mut theme.colors;
         c.background = p.bg;
         c.foreground = p.text;
-        c.muted = p.ink(0.06);
+        c.muted = p.surface_card;
         c.muted_foreground = p.text_muted;
         c.border = p.border;
         c.input = p.border_strong;
-        c.ring = p.accent;
+        c.ring = p.accent_luminous;
         c.caret = p.caret;
         c.selection = p.selection;
         c.accent = p.element_hover;
@@ -451,8 +489,8 @@ pub fn apply(a: &Appearance, cx: &mut App) {
         c.scrollbar = p.ink(0.0);
         c.scrollbar_thumb = p.text.opacity(0.30);
         c.scrollbar_thumb_hover = p.text.opacity(0.42);
-        c.drop_target = p.accent_wash;
-        c.drag_border = p.accent;
+        c.drop_target = p.accent_glow;
+        c.drag_border = p.accent_luminous;
         c.overlay = hsla(0.0, 0.0, 0.0, if p.dark { 0.6 } else { 0.25 });
     });
     cx.set_global(palette);
@@ -668,9 +706,11 @@ mod tests {
         assert!((indigo.to_rgb().r * 255.0 - 0x8b as f32).abs() < 0.5);
         assert!((indigo.to_rgb().g * 255.0 - 0x7c as f32).abs() < 0.5);
         assert!((indigo.to_rgb().b * 255.0 - 0xf6 as f32).abs() < 0.5);
-        // Every preset has a distinct dark and light shade.
+        // Every preset has a distinct dark and light shade and luminous companion.
         for preset in AccentPreset::ALL {
             assert_ne!(preset.color(true), preset.color(false));
+            assert_ne!(preset.luminous(true), preset.color(true));
+            assert_ne!(preset.luminous(false), preset.color(false));
         }
     }
 
@@ -700,6 +740,9 @@ mod tests {
             };
             assert_eq!(palette.dark, dark);
             assert_eq!(palette.accent, AccentPreset::Green.color(dark));
+            assert_eq!(palette.accent_luminous, AccentPreset::Green.luminous(dark));
+            assert!(palette.accent_glow.a > 0.0 && palette.accent_glow.a < 0.5);
+            assert_ne!(palette.surface_card, palette.bg);
             assert_eq!(palette.md_text_size, 15.0);
             assert_eq!(palette.md_line_height, 15.0 * MD_LINE_RATIO);
             assert_eq!(palette.code_text_size, 13.0);

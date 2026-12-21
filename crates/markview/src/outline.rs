@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::Workspace;
 use crate::settings::Layout;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL};
 
 /// Margin, beside the reading column, the rail needs before it shows.
 const RAIL_ROOM: f32 = 64.0;
@@ -156,13 +156,14 @@ impl Workspace {
                 .h(rows_h + px(2.))
                 // The menus' surface: 10px corners, a hairline and a soft
                 // two-layer shadow.
-                .rounded(px(10.))
+                .rounded(px(RADIUS_CARD))
                 .border_1()
-                .border_color(p.border)
-                .bg(p.bg)
+                .border_color(p.border.opacity(0.75))
+                .bg(p.surface_overlay)
                 .shadow(vec![
-                    BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.10 })).blur_radius(px(24.)),
-                    BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.06 })).blur_radius(px(3.)),
+                    BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
+                    BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.06 })).blur_radius(px(6.)),
+                    BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., if p.dark { 0.16 } else { 0.04 })).blur_radius(px(2.)),
                 ])
                 .overflow_hidden()
                 .child(self.outline_list.layer_element(cx))
@@ -195,7 +196,7 @@ impl Workspace {
                         1 => 12.,
                         _ => 8.,
                     };
-                    let color = if Some(shown.start + i) == active { p.text } else { p.text_faint.opacity(0.45) };
+                    let color = if Some(shown.start + i) == active { p.accent } else { p.text_faint.opacity(0.45) };
                     (width, color)
                 })
                 .collect();
@@ -262,13 +263,16 @@ impl Workspace {
                     .h(px(ENTRY_HEIGHT))
                     .flex()
                     .items_center()
-                    .pl(px(8. + depth(entry) * 12.))
-                    .pr(px(8.))
-                    .rounded(px(6.))
+                    .pl(px(10. + depth(entry) * 12.))
+                    .pr(px(10.))
+                    .rounded(px(RADIUS_CONTROL))
                     .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(if current { p.accent } else if depth(entry) == 0. { p.text } else { p.text_muted })
-                    .when(current, |this| this.font_weight(FontWeight::MEDIUM))
+                    .when(current, |this| {
+                        this.font_weight(FontWeight::MEDIUM)
+                            .bg(p.accent_wash)
+                    })
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))
             })

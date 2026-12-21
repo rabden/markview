@@ -3,7 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{ActiveTheme, Sizable as _};
+use gpui_kit::component::Sizable as _;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DismissEvent, DragMoveEvent, Focusable as _,
@@ -33,15 +33,16 @@ pub struct DragPreview {
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.editor_theme();
+        let p = crate::theme::Palette::current(cx);
         div()
             .px(theme.rems(0.625))
-            .py(theme.rems(0.25))
-            .rounded(theme.radius)
-            .bg(cx.theme().popover)
+            .py(theme.rems(0.375))
+            .rounded(px(crate::theme::RADIUS_CONTROL))
+            .bg(p.surface_overlay)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(p.border.opacity(0.75))
             .text_size(theme.ui_text_size)
-            .text_color(cx.theme().foreground)
+            .text_color(p.text)
             .shadow_md()
             .child(if self.text.is_empty() {
                 "Empty block".to_string()
@@ -117,41 +118,50 @@ impl NotionEditor {
                 .hover(|this| this.opacity(1.));
         }
 
+        let p = crate::theme::Palette::current(cx);
         controls
             .child(
-                Button::new(("insert", id.0 as usize))
-                    .ghost()
-                    .xsmall()
-                    .icon(Lucide("plus"))
-                    .tooltip("Insert block")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.insert_block_below(id, window, cx)
-                    })),
+                div()
+                    .rounded(px(8.))
+                    .hover(move |this| this.bg(p.accent_wash.opacity(0.65)).text_color(p.accent))
+                    .child(
+                        Button::new(("insert", id.0 as usize))
+                            .ghost()
+                            .xsmall()
+                            .icon(Lucide("plus"))
+                            .tooltip("Insert block")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.insert_block_below(id, window, cx)
+                            })),
+                    ),
             )
             .child(
-                draggable(
-                    Button::new(("drag", id.0 as usize))
-                        .ghost()
-                        .xsmall()
-                        .icon(Lucide("grip-vertical"))
-                        .tooltip("Click for options, hold for drag")
-                        .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            this.select_block_as_node(id, window, cx);
-                            // Hang the menu just under the pointer that
-                            // clicked the handle.
-                            let at = event.position();
-                            this.block_menu_at = gpui_kit::point(at.x - px(12.), at.y + px(14.));
-                            let (label, focus) = (label.clone(), focus.clone());
-                            let targets = this.turn_into_targets();
-                            let editor = cx.entity().downgrade();
-                            this.open_block_menu(id, window, cx, move |menu, window, cx| {
-                                let turn = (editor.clone(), targets.clone());
-                                block_menu(id, label.clone(), focus.clone(), (is_table, marks), turn, menu, window, cx)
-                            });
-                        })),
-                    id,
-                    text,
-                ),
+                div()
+                    .rounded(px(8.))
+                    .hover(move |this| this.bg(p.accent_wash.opacity(0.65)).text_color(p.accent))
+                    .child(draggable(
+                        Button::new(("drag", id.0 as usize))
+                            .ghost()
+                            .xsmall()
+                            .icon(Lucide("grip-vertical"))
+                            .tooltip("Click for options, hold for drag")
+                            .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                                this.select_block_as_node(id, window, cx);
+                                // Hang the menu just under the pointer that
+                                // clicked the handle.
+                                let at = event.position();
+                                this.block_menu_at = gpui_kit::point(at.x - px(12.), at.y + px(14.));
+                                let (label, focus) = (label.clone(), focus.clone());
+                                let targets = this.turn_into_targets();
+                                let editor = cx.entity().downgrade();
+                                this.open_block_menu(id, window, cx, move |menu, window, cx| {
+                                    let turn = (editor.clone(), targets.clone());
+                                    block_menu(id, label.clone(), focus.clone(), (is_table, marks), turn, menu, window, cx)
+                                });
+                            })),
+                        id,
+                        text,
+                    )),
             )
             .children(menu.map(|menu| {
                 let placed = anchored()
@@ -317,10 +327,9 @@ impl NotionEditor {
                     |this| this.top(px(-1.)),
                 )
                 .h(cx.editor_theme().rems(0.125))
-                .rounded(cx.editor_theme().radius_sm)
-                // markview: the accent (the ring color), not the primary
-                // button fill, which is near-black in markview's theme.
-                .bg(cx.theme().ring),
+                .rounded(px(crate::theme::RADIUS_PILL))
+                // markview: luminous accent pill bar.
+                .bg(crate::theme::Palette::current(cx).accent_luminous),
         )
     }
 }

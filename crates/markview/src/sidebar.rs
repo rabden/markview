@@ -15,7 +15,7 @@ use super::{Doc, HEADER_HEIGHT, NewFile, OpenSettings, Save, ToggleSidebar, Work
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CONTROL};
 use gpui_ce_motion::Motion;
 
 /// zeron's sidebar width.
@@ -117,9 +117,9 @@ impl Workspace {
             h_flex()
                 .id(id)
                 .h(px(30.))
-                .px(px(8.))
+                .px(px(9.))
                 .gap(px(9.))
-                .rounded(px(7.))
+                .rounded(px(RADIUS_CONTROL))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(p.text)
@@ -164,6 +164,7 @@ impl Workspace {
                 Some(Box::new(ToggleSidebar)),
                 cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
                 false,
+                &p,
             ));
 
         let content = v_flex()
@@ -176,7 +177,7 @@ impl Workspace {
                 v_flex()
                     .px(px(8.))
                     .pt(px(4.))
-                    .gap(px(1.))
+                    .gap(px(2.))
                     .child(
                         row("sidebar-open".into(), Icons::FolderOpen, "Open file")
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
@@ -198,7 +199,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .border_t_1()
-                    .border_color(p.border)
+                    .border_color(p.border.opacity(0.65))
                     .p(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
@@ -240,10 +241,12 @@ impl Workspace {
                             .overflow_hidden()
                             .bg(p.surface)
                             .border_r_1()
-                            .border_color(p.border.opacity(border_alpha))
+                            .border_color(p.border.opacity(0.65 * border_alpha))
                             .shadow(vec![
-                                BoxShadow::new(px(4.), px(0.), hsla(0., 0., 0., (if p.dark { 0.42 } else { 0.12 }) * reveal))
-                                    .blur_radius(px(24.)),
+                                BoxShadow::new(px(6.), px(0.), hsla(0., 0., 0., (if p.dark { 0.44 } else { 0.14 }) * reveal))
+                                    .blur_radius(px(28.)),
+                                BoxShadow::new(px(1.), px(0.), hsla(0., 0., 0., (if p.dark { 0.28 } else { 0.06 }) * reveal))
+                                    .blur_radius(px(6.)),
                             ])
                             .occlude()
                             .child(div().size_full().opacity(content_opacity).child(content)),
@@ -263,7 +266,7 @@ impl Workspace {
                 .justify_end()
                 .bg(p.surface)
                 .border_r_1()
-                .border_color(p.border.opacity(border_alpha))
+                .border_color(p.border.opacity(0.65 * border_alpha))
                 .child(
                     div()
                         .flex_none()
@@ -321,6 +324,7 @@ impl Workspace {
                                     Some(Box::new(ToggleSidebar)),
                                     cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
                                     false,
+                                    &p,
                                 )),
                         )
                     })
@@ -383,6 +387,7 @@ impl Workspace {
                                     Some(Box::new(Save)),
                                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                                     false,
+                                    &p,
                                 ))
                             })
                             .when(self.doc.is_some(), |this| {
@@ -400,6 +405,7 @@ impl Workspace {
                                             Some(Box::new(OpenSettings)),
                                             cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                                             false,
+                                            &p,
                                         )),
                                 )
                             }),

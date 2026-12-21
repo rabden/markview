@@ -1,11 +1,10 @@
 //! Shared presentation helpers: icons, popover surfaces, toolbar buttons.
 
-use gpui_kit::component::{ActiveTheme, ThemeStyled as _};
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, InteractiveElement as _,
-    IntoElement, SharedString, Styled as _, div, px,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId,
+    InteractiveElement as _, IntoElement, SharedString, Styled as _, div, hsla, px,
 };
 
 use super::theme::ActiveEditorTheme;
@@ -41,7 +40,20 @@ impl Lucide {
 /// the menus use — so the editor's surfaces cannot drift away from the ones
 /// beside them.
 pub fn popover_surface(cx: &App) -> Div {
-    div().popover_style(cx).p(cx.editor_theme().rems(0.25))
+    let p = crate::theme::Palette::current(cx);
+    div()
+        .bg(p.surface_overlay)
+        .text_color(p.text)
+        .rounded(px(crate::theme::RADIUS_CARD))
+        .border_1()
+        .border_color(p.border.opacity(0.75))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(12.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.14 }))
+                .blur_radius(px(32.)),
+            BoxShadow::new(px(0.), px(3.), hsla(0., 0., 0., if p.dark { 0.24 } else { 0.08 }))
+                .blur_radius(px(8.)),
+        ])
+        .p(cx.editor_theme().rems(0.375))
 }
 
 /// How long a floating surface takes to ease in.
@@ -69,41 +81,41 @@ pub fn pop_in(id: impl Into<ElementId>, surface: Div, travel: f32, cx: &App) -> 
         .into_any_element()
 }
 
-/// A row in a menu: fixed height, hover fill, rounded.
+/// A row in a menu: fixed height, hover fill, concentric radius.
 pub fn menu_row(selected: bool, cx: &App) -> Div {
     let theme = cx.editor_theme();
+    let p = crate::theme::Palette::current(cx);
     let row = div()
         .h(theme.rems(2.))
         .px(theme.rems(0.5))
         .flex()
         .items_center()
         .gap(theme.rems(0.5))
-        .rounded(theme.radius)
+        .rounded(px(crate::theme::RADIUS_CONTROL))
         .cursor_pointer()
         .text_size(theme.ui_text_size);
     if selected {
-        row.bg(cx.theme().accent).text_color(cx.theme().accent_foreground)
+        row.bg(p.accent_wash).text_color(p.accent)
     } else {
-        row.hover(|this| this.bg(cx.theme().accent.opacity(0.6)))
+        row.hover(move |this| this.bg(p.accent_wash.opacity(0.55)))
     }
 }
 
-/// A toolbar button: 2rem square, ghost by default, filled when active.
+/// A toolbar button: 2rem square, ghost by default, luminous accent wash when active.
 pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let theme = cx.editor_theme();
+    let p = crate::theme::Palette::current(cx);
     let button = div()
         .id(id)
         .size(theme.rems(2.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
+        .rounded(px(8.))
         .cursor_pointer();
     if active {
-        button
-            .bg(cx.theme().accent)
-            .text_color(cx.theme().accent_foreground)
+        button.bg(p.accent_wash).text_color(p.accent)
     } else {
-        button.hover(|this| this.bg(cx.theme().accent.opacity(0.6)))
+        button.hover(move |this| this.bg(p.accent_wash.opacity(0.55)))
     }
 }
