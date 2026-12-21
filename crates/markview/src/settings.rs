@@ -97,6 +97,9 @@ pub struct Settings {
     /// library, so older files load with their list intact.
     #[serde(default, alias = "recent")]
     pub library: Vec<PathBuf>,
+    /// Files pinned to the top of the sidebar and welcome screen library.
+    #[serde(default)]
+    pub pinned: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -261,18 +264,57 @@ impl Settings {
         }
     }
 
-    /// Drop a file from the library. The file itself is left alone.
+    /// Drop a file from the library (and unpin it). The file itself is left alone.
     pub fn remove_from_library(&mut self, path: &Path) {
         self.library.retain(|p| p != path);
+        self.pinned.retain(|p| p != path);
     }
 
-    /// Follow a renamed file in the library, keeping its place.
+    /// Follow a renamed file in the library and pinned list, keeping its place.
     pub fn rename_in_library(&mut self, from: &Path, to: &Path) {
         for entry in &mut self.library {
             if entry == from {
                 *entry = to.to_path_buf();
             }
         }
+        for entry in &mut self.pinned {
+            if entry == from {
+                *entry = to.to_path_buf();
+            }
+        }
+    }
+
+    /// Pinned files that still exist and remain in the library, in pinned order.
+    pub fn pinned_files(&self) -> Vec<PathBuf> {
+        self.pinned
+            .iter()
+            .filter(|p| p.exists() && self.library.contains(p))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `path` is pinned.
+    pub fn is_pinned(&self, path: &Path) -> bool {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.pinned.contains(&path)
+    }
+
+    /// Toggle whether `path` is pinned. Returns the new pinned state.
+    pub fn toggle_pin(&mut self, path: &Path) -> bool {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some(pos) = self.pinned.iter().position(|p| p == &path) {
+            self.pinned.remove(pos);
+            false
+        } else {
+            self.pinned.insert(0, path);
+            true
+        }
+    }
+
+    /// Drop pinned entries that no longer exist or are no longer in the library.
+    #[allow(dead_code)]
+    pub fn prune_pinned(&mut self) {
+        self.pinned.retain(|p| p.exists() && self.library.contains(p));
     }
 
     /// Move `path` to just before (or after) `target`. Both are library

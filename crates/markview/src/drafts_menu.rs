@@ -120,6 +120,13 @@ impl Workspace {
                             .when(is_current, |this| this.font_weight(FontWeight::MEDIUM))
                             .child(d.title.clone()),
                     )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(p.text_faint)
+                            .child(super::relative_time(d.modified)),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| this.show(Next::Draft(open.clone()), window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,

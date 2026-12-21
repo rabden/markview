@@ -8,7 +8,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         BookOpenText, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, Copy, Eye, FileCode, FilePen, FilePlus, FileText,
-        FolderOpen, GripVertical, Hash, Library, Minus, RotateCcw, PanelTop, PanelLeftClose, PanelLeftOpen, Plus, Info, Keyboard, Palette, Sparkles, SpellCheck, Type, Undo2, Search, Heading1, Heading2, Heading3, List, ListOrdered,
+        FolderOpen, GripVertical, Hash, Library, Minus, RotateCcw, PanelTop, PanelLeftClose, PanelLeftOpen, Pin, Plus, Info, Keyboard, Palette, Sparkles, SpellCheck, Type, Undo2, Search, Heading1, Heading2, Heading3, List, ListOrdered,
         ListTodo, ListTree, Moon, PanelLeft, Pencil, Pilcrow, Play, Save, Settings, SquareCode,
         Sun, SunMoon, Table, TextQuote, TriangleAlert, Video, X,
     ]

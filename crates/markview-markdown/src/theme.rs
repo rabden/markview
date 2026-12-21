@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, SharedString, hsla, px};
+use gpui_kit::{App, BoxShadow, Global, Hsla, SharedString, hsla, px};
 use serde::{Deserialize, Serialize};
 
 
@@ -302,17 +302,21 @@ impl Palette {
             .unwrap_or_else(|| Palette::light(&Appearance::default()))
     }
 
-    /// Dark theme: true achromatic obsidian shell (#090a0c) framing an
-    /// elevated charcoal document sheet (#131417) with M3 Expressive tonal
-    /// containers and hue-shifted luminous accent companions.
+    /// Dark theme: deep obsidian document sheet (#131417) framed by subtly
+    /// accent-harmonized dark tonal surfaces (0.06-0.09 saturation toward
+    /// `accent.h`) with M3 Expressive containers and luminous companions.
     pub fn dark(a: &Appearance) -> Self {
         let danger = oklch(0.704, 0.191, 22.216);
         let accent = a.accent.color(true);
         let accent_luminous = a.accent.luminous(true);
         let strong = mix(accent, black(), 0.18);
         let text = hex_hsla(0xf0f1f4);
-        let shell_bg = hex_hsla(0x090a0c);
+        let shell_bg = tint_neutral(0.041, accent.h, 0.065);
         let bg = hex_hsla(0x131417);
+        let surface = tint_neutral(0.063, accent.h, 0.065);
+        let surface_card = tint_neutral(0.135, accent.h, 0.075);
+        let surface_raised = tint_neutral(0.178, accent.h, 0.085);
+        let surface_overlay = tint_neutral(0.149, accent.h, 0.080);
         let primary_container = hsla(accent.h, (accent.s * 0.54).min(0.64), 0.23, 1.0);
         let on_primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.82).min(0.92), 0.88, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.42).min(0.52), 0.19, 1.0);
@@ -321,10 +325,10 @@ impl Palette {
             dark: true,
             shell_bg,
             bg,
-            surface: hex_hsla(0x0e0f12),
-            surface_card: hex_hsla(0x1e2027),
-            surface_raised: hex_hsla(0x282b33),
-            surface_overlay: hex_hsla(0x21232b),
+            surface,
+            surface_card,
+            surface_raised,
+            surface_overlay,
             element_hover: hsla(0.0, 0.0, 1.0, 0.075),
             element_active: hsla(0.0, 0.0, 1.0, 0.13),
             border: hsla(0.0, 0.0, 1.0, 0.075),
@@ -369,15 +373,19 @@ impl Palette {
         }
     }
 
-    /// Light theme: soft cool tonal outer shell (#eef2f8) framing a pure
-    /// white inset document sheet (#ffffff), with M3 Expressive pastel
-    /// containers and hue-shifted luminous accent washes.
+    /// Light theme: pure white inset document sheet (#ffffff) framed by calm
+    /// accent-harmonized mist surfaces (0.10-0.18 saturation toward `accent.h`),
+    /// with M3 Expressive pastel containers and hue-shifted luminous washes.
     pub fn light(a: &Appearance) -> Self {
         let danger = oklch(0.577, 0.245, 27.325);
         let accent = a.accent.color(false);
         let accent_luminous = a.accent.luminous(false);
         let text = hex_hsla(0x1b1e24);
-        let shell_bg = hex_hsla(0xeef2f8);
+        let shell_bg = tint_neutral(0.953, accent.h, 0.16);
+        let surface = tint_neutral(0.958, accent.h, 0.15);
+        let surface_card = tint_neutral(0.961, accent.h, 0.14);
+        let surface_raised = tint_neutral(0.922, accent.h, 0.18);
+        let surface_overlay = tint_neutral(0.986, accent.h, 0.10);
         let primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.76).min(0.88), 0.90, 1.0);
         let on_primary_container = hsla(accent.h, (accent.s * 0.92).min(0.96), 0.26, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.68).min(0.82), 0.92, 1.0);
@@ -386,10 +394,10 @@ impl Palette {
             dark: false,
             shell_bg,
             bg: hex_hsla(0xffffff),
-            surface: hex_hsla(0xf0f3f9),
-            surface_card: hex_hsla(0xf1f4f9),
-            surface_raised: hex_hsla(0xe4e9f2),
-            surface_overlay: hex_hsla(0xffffff),
+            surface,
+            surface_card,
+            surface_raised,
+            surface_overlay,
             element_hover: hsla(0.62, 0.18, 0.14, 0.055),
             element_active: hsla(0.62, 0.18, 0.14, 0.10),
             border: hsla(0.0, 0.0, 0.0, 0.07),
@@ -431,6 +439,46 @@ impl Palette {
             math_scale: a.math_scale,
             reduce_motion: a.reduce_motion,
             layout: a.layout,
+        }
+    }
+
+    /// Overhead specular top-edge rim highlight for dark-mode floating surfaces.
+    pub fn specular_rim(&self) -> Hsla {
+        if self.dark {
+            hsla(0.0, 0.0, 1.0, 0.16)
+        } else {
+            self.border
+        }
+    }
+
+    /// Subtle perimeter border for floating popovers, menus, and toasts.
+    pub fn floating_border(&self) -> Hsla {
+        if self.dark {
+            hsla(0.0, 0.0, 1.0, 0.06)
+        } else {
+            self.border
+        }
+    }
+
+    /// Two-tier ambient + tight contact elevation shadow calibrated for dark
+    /// and light surfaces.
+    pub fn floating_shadows(&self) -> Vec<BoxShadow> {
+        if self.dark {
+            vec![
+                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.44))
+                    .blur_radius(px(32.0))
+                    .spread_radius(px(-4.0)),
+                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.28))
+                    .blur_radius(px(8.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.14))
+                    .blur_radius(px(32.0))
+                    .spread_radius(px(-4.0)),
+                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.08))
+                    .blur_radius(px(8.0)),
+            ]
         }
     }
 
@@ -534,6 +582,17 @@ pub fn apply(a: &Appearance, cx: &mut App) {
     });
     cx.set_global(palette);
     crate::edit::style(cx);
+}
+
+/// A perceptually calm neutral tinted toward `accent_h` with `chroma`
+/// saturation (clamped so backgrounds remain subtle and harmonious).
+pub fn tint_neutral(base_l: f32, accent_h: f32, chroma: f32) -> Hsla {
+    hsla(
+        accent_h.rem_euclid(1.0),
+        chroma.clamp(0.0, 0.25),
+        base_l.clamp(0.0, 1.0),
+        1.0,
+    )
 }
 
 /// Blend `color` toward `toward` by `amount` (0..1), in HSL space.

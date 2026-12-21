@@ -465,14 +465,15 @@ impl Select {
         };
         let alpha = (reveal * 2.5).clamp(0.0, 1.0) * fade;
 
-        let (surface, hairline) = (p.surface_overlay, p.border.opacity(0.75));
-        let shadow = vec![
-            BoxShadow::new(px(0.0), px(14.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.50 } else { 0.16 }) * alpha))
-                .blur_radius(px(34.0))
-                .spread_radius(px(-6.0)),
-            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, (if p.dark { 0.35 } else { 0.08 }) * alpha))
-                .blur_radius(px(8.0)),
-        ];
+        let (surface, hairline) = (p.surface_overlay, p.floating_border());
+        let shadow = p
+            .floating_shadows()
+            .into_iter()
+            .map(|mut s| {
+                s.color = s.color.opacity(s.color.a * alpha);
+                s
+            })
+            .collect::<Vec<_>>();
         let active_text = p.on_secondary_container;
 
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -611,6 +612,7 @@ impl Select {
 
         let panel = div()
             .id(SharedString::from(format!("{}-panel", self.id)))
+            .relative()
             .occlude()
             .w(px(width))
             .h(px((clip_bottom - clip_top).max(0.0)))
@@ -628,7 +630,18 @@ impl Select {
                     this.close(cx);
                 }
             }))
-            .child(list);
+            .child(list)
+            .when(p.dark, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.0))
+                        .bg(p.specular_rim().opacity(p.specular_rim().a * alpha)),
+                )
+            });
 
         Some(
             deferred(anchored().position(point(px(left), px(top))).child(panel))
@@ -650,6 +663,7 @@ impl Render for Select {
         let rest = p.surface_raised;
         let hover = p.element_hover;
         let pressed = p.element_active;
+        let active_border = p.accent.opacity(0.35);
         self.measure_optical(&p.font_sans, window);
         let widest_row = self.max_choice_width(&p.font_sans, window);
         let active_width = choice
@@ -696,7 +710,11 @@ impl Render for Select {
                     .border_1()
                     .border_color(if open { p.accent.opacity(0.5) } else { p.border.opacity(0.55) })
                     .when(!open, |el| el.hover(move |s| s.bg(hover)))
-                    .active(move |s| s.bg(pressed))
+                    .active(move |s| {
+                        s.bg(pressed)
+                            .border_color(active_border)
+                            .opacity(0.92)
+                    })
                     .cursor_pointer()
                     .child(
                         div()
@@ -711,7 +729,7 @@ impl Render for Select {
                     .child(
                         Icon::new(Icons::ChevronsUpDown)
                             .size(px(13.0))
-                            .text_color(p.text_muted),
+                            .text_color(if open { p.accent } else { p.text_muted }),
                     )
                     .on_mouse_down(
                         MouseButton::Left,

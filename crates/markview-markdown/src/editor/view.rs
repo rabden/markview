@@ -1103,6 +1103,50 @@ impl NotionEditor {
         self.page_scroll.clone()
     }
 
+    /// Current vertical scroll offset in positive pixels (0.0 at top).
+    pub fn scroll_offset_y(&self) -> f32 {
+        (-f32::from(self.page_scroll.offset().y)).max(0.0)
+    }
+
+    /// Copy a code block's text to the clipboard and flash "Copied" feedback for ~1.6s.
+    pub(crate) fn copy_code_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let Some(text) = self.block(id).map(|b| b.text.clone()) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        let editor_id = cx.entity_id();
+        let gen_id = mark_copied_code(editor_id, id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            clear_copied_code(editor_id, id, gen_id);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Copy a heading block's `#slug` anchor to the clipboard and flash check feedback for ~1.6s.
+    pub(crate) fn copy_heading_anchor(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let Some(text) = self.block(id).map(|b| b.text.clone()) else {
+            return;
+        };
+        let slug = crate::edit::slug(&text);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(format!("#{slug}")));
+        let editor_id = cx.entity_id();
+        let gen_id = mark_copied_heading(editor_id, id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            clear_copied_heading(editor_id, id, gen_id);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     /// The first block showing at the top of the page, and how far the
     /// page has scrolled into it. `None` before the first layout.
     pub fn top_visible_block(&self) -> Option<(usize, Pixels)> {
@@ -2027,6 +2071,64 @@ pub enum Caret {
 
 pub(crate) fn group_name(id: BlockId) -> SharedString {
     SharedString::from(format!("block-{}", id.0))
+}
+
+thread_local! {
+    static COPIED_CODE: std::cell::RefCell<HashMap<(gpui_kit::EntityId, BlockId), u64>> =
+        std::cell::RefCell::new(HashMap::new());
+    static COPIED_HEADING: std::cell::RefCell<HashMap<(gpui_kit::EntityId, BlockId), u64>> =
+        std::cell::RefCell::new(HashMap::new());
+    static NEXT_COPY_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+fn next_copy_gen() -> u64 {
+    NEXT_COPY_GEN.with(|cell| {
+        let current = cell.get();
+        cell.set(current.wrapping_add(1));
+        current
+    })
+}
+
+fn mark_copied_code(editor_id: gpui_kit::EntityId, id: BlockId) -> u64 {
+    let gen_id = next_copy_gen();
+    COPIED_CODE.with(|map| {
+        map.borrow_mut().insert((editor_id, id), gen_id);
+    });
+    gen_id
+}
+
+fn clear_copied_code(editor_id: gpui_kit::EntityId, id: BlockId, gen_id: u64) {
+    COPIED_CODE.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.get(&(editor_id, id)) == Some(&gen_id) {
+            map.remove(&(editor_id, id));
+        }
+    });
+}
+
+pub(crate) fn is_code_copied(editor_id: gpui_kit::EntityId, id: BlockId) -> bool {
+    COPIED_CODE.with(|map| map.borrow().contains_key(&(editor_id, id)))
+}
+
+fn mark_copied_heading(editor_id: gpui_kit::EntityId, id: BlockId) -> u64 {
+    let gen_id = next_copy_gen();
+    COPIED_HEADING.with(|map| {
+        map.borrow_mut().insert((editor_id, id), gen_id);
+    });
+    gen_id
+}
+
+fn clear_copied_heading(editor_id: gpui_kit::EntityId, id: BlockId, gen_id: u64) {
+    COPIED_HEADING.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.get(&(editor_id, id)) == Some(&gen_id) {
+            map.remove(&(editor_id, id));
+        }
+    });
+}
+
+pub(crate) fn is_heading_copied(editor_id: gpui_kit::EntityId, id: BlockId) -> bool {
+    COPIED_HEADING.with(|map| map.borrow().contains_key(&(editor_id, id)))
 }
 
 /// Turn a run's marks into the style the decoration layer paints.

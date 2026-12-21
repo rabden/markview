@@ -46,7 +46,7 @@ const PREVIEW_GUTTER: f32 = 96.0;
 
 actions!(
     markview,
-    [Open, NewFile, Save, SaveAs, ToggleMode, ShowPreview, ShowEditor, ToggleTheme, OpenSettings, CloseWindow, Quit, ZoomIn, ZoomOut, ZoomReset, ToggleSidebar]
+    [Open, NewFile, Save, SaveAs, ToggleMode, ShowPreview, ShowEditor, ToggleTheme, OpenSettings, CloseWindow, Quit, ZoomIn, ZoomOut, ZoomReset, ToggleSidebar, TogglePalette, PaletteUp, PaletteDown, PaletteConfirm, PaletteCancel]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -61,6 +61,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseWindow, None),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-\\", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", TogglePalette, None),
+        KeyBinding::new("ctrl-p", TogglePalette, None),
+        KeyBinding::new("cmd-k", TogglePalette, None),
+        KeyBinding::new("cmd-p", TogglePalette, None),
+        KeyBinding::new("up", PaletteUp, Some("CommandPalette")),
+        KeyBinding::new("down", PaletteDown, Some("CommandPalette")),
+        KeyBinding::new("enter", PaletteConfirm, Some("CommandPalette")),
+        KeyBinding::new("escape", PaletteCancel, Some("CommandPalette")),
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
@@ -102,6 +110,10 @@ pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-e", ToggleMode, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-s", SaveAs, Some(CONTEXT)),
+        KeyBinding::new("ctrl-k", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("ctrl-p", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("cmd-p", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("ctrl-`", ToggleCode, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-x", ToggleStrike, Some(CONTEXT)),
     ]);
@@ -224,6 +236,7 @@ fn is_markdown(path: &Path) -> bool {
 #[derive(Clone, Copy)]
 enum RecentAction {
     Open,
+    TogglePin,
     Rename,
     ShowInFolder,
     CopyPath,
@@ -407,6 +420,47 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Compact relative timestamp (`just now`, `12m`, `3h`, `2d`) for cards and drafts.
+pub(super) fn relative_time(time: SystemTime) -> String {
+    let secs = SystemTime::now()
+        .duration_since(time)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+/// Word count and estimated reading time in minutes (at ~220 wpm).
+fn reading_stats(text: &str) -> (usize, usize) {
+    let words = text.split_whitespace().count();
+    let mins = if words == 0 { 0 } else { (words + 219) / 220 };
+    (words, mins)
+}
+
+/// Subtle top-edge specular rim drawn on dark floating surfaces (popovers, cards, palette).
+fn dark_specular_rim(p: &Palette) -> Option<AnyElement> {
+    if !p.dark {
+        return None;
+    }
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left(px(14.))
+            .right(px(14.))
+            .h(px(1.))
+            .bg(hsla(0., 0., 1., 0.10))
+            .into_any_element(),
+    )
+}
+
 pub struct Workspace {
     doc: Option<Doc>,
     mode: Mode,
@@ -495,6 +549,21 @@ pub struct Workspace {
     /// The drafts menu: the menu, its dismiss subscription, and where.
     drafts_menu: Option<(Entity<PopupMenu>, Subscription)>,
     drafts_menu_at: Point<Pixels>,
+    /// Files pinned to the top of the library (mirrors `Settings::pinned`).
+    pinned: Vec<PathBuf>,
+    /// Instant Library Search & Quick Switcher (Command Palette).
+    palette_open: bool,
+    palette_input: Option<Entity<InputState>>,
+    palette_input_sub: Option<Subscription>,
+    palette_selected: usize,
+    palette_query: String,
+    palette_focus: FocusHandle,
+    /// Cached reading metadata for the open document.
+    word_count: usize,
+    reading_mins: usize,
+    /// External file drag-drop overlay state.
+    external_drag_over: bool,
+    external_drag_clear: Task<()>,
 }
 
 impl Focusable for Workspace {
@@ -661,6 +730,17 @@ impl Workspace {
             drafts: drafts_menu::entries(),
             drafts_menu: None,
             drafts_menu_at: Point::default(),
+            pinned: settings.pinned_files(),
+            palette_open: false,
+            palette_input: None,
+            palette_input_sub: None,
+            palette_selected: 0,
+            palette_query: String::new(),
+            palette_focus: cx.focus_handle(),
+            word_count: 0,
+            reading_mins: 0,
+            external_drag_over: false,
+            external_drag_clear: Task::ready(()),
         }
     }
 
@@ -803,6 +883,17 @@ impl Workspace {
         self.refresh_drafts(cx);
     }
 
+    /// Update the cached word count and reading time from the open document.
+    fn refresh_reading_stats(&mut self) {
+        let (words, mins) = self
+            .doc
+            .as_ref()
+            .map(|d| reading_stats(&d.text))
+            .unwrap_or((0, 0));
+        self.word_count = words;
+        self.reading_mins = mins;
+    }
+
     /// Write the draft a moment after the last change, so typing stays
     /// smooth and a crash loses at most that moment.
     fn schedule_draft_write(&mut self, cx: &mut Context<Self>) {
@@ -819,7 +910,11 @@ impl Workspace {
                     .background_executor()
                     .spawn(async move { gate.run(|| edits::keep(&path, &base, &text)) })
                     .await;
-                _ = this.update(cx, |this, cx| this.note_kept(result, cx));
+                _ = this.update(cx, |this, cx| {
+                    this.refresh_reading_stats();
+                    this.note_kept(result, cx);
+                    cx.notify();
+                });
             });
             return;
         }
@@ -829,6 +924,7 @@ impl Workspace {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             let result = cx.background_executor().spawn(async move { gate.run(|| drafts::save(&id, &text)) }).await;
             _ = this.update(cx, |this, cx| {
+                this.refresh_reading_stats();
                 this.note_kept(result, cx);
                 this.refresh_drafts(cx);
             });
@@ -846,6 +942,7 @@ impl Workspace {
 
     /// Build the open document's view, in the current mode.
     fn load_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_reading_stats();
         let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
         let base = self.base_dir();
         let editable = self.mode == Mode::Edit;
@@ -947,6 +1044,7 @@ impl Workspace {
                 }
             }
         }
+        self.refresh_reading_stats();
         self.update_title(window);
         cx.notify();
     }
@@ -1127,7 +1225,9 @@ impl Workspace {
     /// Every other window lists the library as it now is.
     fn refresh_library_everywhere(&self, cx: &mut Context<Self>) {
         self.in_other_windows(cx, |this, _, cx| {
-            this.library = Settings::load().library_files();
+            let settings = Settings::load();
+            this.library = settings.library_files();
+            this.pinned = settings.pinned_files();
             cx.notify();
         });
     }
@@ -1142,6 +1242,8 @@ impl Workspace {
         self.editor = None;
         self._editor_subscription = None;
         self.keep_error = None;
+        self.word_count = 0;
+        self.reading_mins = 0;
         self.mode = Mode::Preview;
         self.update_title(window);
         cx.notify();
@@ -1173,6 +1275,7 @@ impl Workspace {
         if let Some(editor) = self.editor.clone() {
             editor.update(cx, |editor, cx| editor.reload(&text, window, cx));
         }
+        self.refresh_reading_stats();
         self.update_title(window);
         cx.notify();
     }
@@ -1319,6 +1422,7 @@ impl Workspace {
         let last = ix.is_some_and(|ix| ix + 1 == self.library.len());
         let open_here = self.doc.as_ref().filter(|d| d.path.as_ref() == Some(&path));
         let changed = open_here.map_or_else(|| edits::has(&path), Doc::is_dirty);
+        let is_pinned = self.pinned.contains(&path);
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let item = |label: &'static str, action: RecentAction| {
                 let this = this.clone();
@@ -1332,6 +1436,7 @@ impl Workspace {
                 })
             };
             menu.item(item("Open", RecentAction::Open))
+                .item(item(if is_pinned { "Unpin" } else { "Pin to top" }, RecentAction::TogglePin))
                 .item(item("Rename…", RecentAction::Rename))
                 .item(item("Show in folder", RecentAction::ShowInFolder))
                 .item(item("Copy path", RecentAction::CopyPath))
@@ -1369,9 +1474,19 @@ impl Workspace {
         )
     }
 
+    fn toggle_pin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let mut settings = Settings::load();
+        settings.toggle_pin(path);
+        settings.save();
+        self.pinned = settings.pinned_files();
+        self.refresh_library_everywhere(cx);
+        cx.notify();
+    }
+
     fn recent_action(&mut self, action: RecentAction, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             RecentAction::Open => self.open_recent(path, window, cx),
+            RecentAction::TogglePin => self.toggle_pin(&path, cx),
             RecentAction::Rename => {
                 let initial = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let from = path.clone();
@@ -1437,6 +1552,7 @@ impl Workspace {
         settings.rename_in_library(&from, &to);
         settings.save();
         self.library = settings.library_files();
+        self.pinned = settings.pinned_files();
         self.refresh_library_everywhere(cx);
         let follow = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             if let Some(doc) = this.doc.as_mut()
@@ -1550,6 +1666,7 @@ impl Workspace {
         let drop = self.library_drop.filter(|_| cx.has_active_drag());
         let key = crate::hover::key((
             in_card,
+            &self.pinned,
             &self.library,
             &current,
             self.drafts.iter().map(|d| (d.id.as_str(), d.title.as_str())).collect::<Vec<_>>(),
@@ -1571,7 +1688,28 @@ impl Workspace {
     fn library_rows(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::of(cx).clone();
         let current = self.doc.as_ref().and_then(|d| d.path.clone());
-        let mut rows: Vec<Stateful<Div>> = self
+        let mut pinned_rows: Vec<Stateful<Div>> = Vec::new();
+        let mut file_rows: Vec<Stateful<Div>> = Vec::new();
+        let library = self.library.clone();
+        let pinned_set: Vec<PathBuf> = self.pinned.clone();
+        for (i, path) in library.into_iter().enumerate() {
+            let is_pinned = pinned_set.contains(&path);
+            let row_path = path.clone();
+            let row = self
+                .library_row(i, &path, Some(&path) == current.as_ref(), is_pinned, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_recent(row_path.clone(), window, cx);
+                    if in_card && !this.recents_fits {
+                        this.recents_overlay = false;
+                    }
+                }));
+            if is_pinned {
+                pinned_rows.push(row);
+            } else {
+                file_rows.push(row);
+            }
+        }
+        let draft_rows: Vec<Stateful<Div>> = self
             .draft_rows(cx)
             .into_iter()
             .map(|row| {
@@ -1582,27 +1720,37 @@ impl Workspace {
                 }))
             })
             .collect();
-        rows.extend(self.library.clone().into_iter().enumerate().map(|(i, path)| {
-            self.library_row(i, &path, Some(&path) == current.as_ref(), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_recent(path.clone(), window, cx);
-                    // Choosing from the popup dismisses it; the docked card
-                    // and the sidebar stay for browsing.
-                    if in_card && !this.recents_fits {
-                        this.recents_overlay = false;
-                    }
-                }))
-        }));
-        let drafts = self.drafts.len();
-        let mut rows: Vec<AnyElement> = rows
+        let pinned_count = pinned_rows.len();
+        let draft_count = draft_rows.len();
+        let mut all_rows: Vec<Stateful<Div>> = Vec::with_capacity(pinned_count + draft_count + file_rows.len());
+        all_rows.extend(pinned_rows);
+        all_rows.extend(draft_rows);
+        all_rows.extend(file_rows);
+
+        let mut elements: Vec<AnyElement> = all_rows
             .into_iter()
             .enumerate()
             .map(|(ix, row)| self.library_list.row(ix, row, cx).into_any_element())
             .collect();
-        // With drafts listed, the two kinds get a heading each.
-        if drafts > 0 {
-            rows.insert(drafts, library_section("Files", &p).into_any_element());
-            rows.insert(0, library_section("Drafts", &p).pt(px(4.)).into_any_element());
+
+        // Insert section headers from bottom to top so indices stay valid.
+        let show_headers = pinned_count > 0 || draft_count > 0;
+        if show_headers {
+            let files_start = pinned_count + draft_count;
+            if files_start < elements.len() {
+                elements.insert(files_start, library_section("Files", &p).into_any_element());
+            }
+            if draft_count > 0 {
+                elements.insert(
+                    pinned_count,
+                    library_section("Drafts", &p)
+                        .when(pinned_count == 0, |el| el.pt(px(4.)))
+                        .into_any_element(),
+                );
+            }
+            if pinned_count > 0 {
+                elements.insert(0, library_section("Pinned", &p).pt(px(4.)).into_any_element());
+            }
         }
         let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
         if in_card {
@@ -1610,7 +1758,7 @@ impl Workspace {
                 .track_scroll(&self.recents_scroll)
                 .px(px(8.))
                 .pb(px(8.))
-                .children(rows)
+                .children(elements)
                 .into_any_element()
         } else {
             list("sidebar-library")
@@ -1626,7 +1774,7 @@ impl Workspace {
                         .text_color(p.text_faint)
                         .child("Library"),
                 )
-                .children(rows)
+                .children(elements)
                 .into_any_element()
         }
     }
@@ -1639,6 +1787,7 @@ impl Workspace {
         ix: usize,
         path: &Path,
         current: bool,
+        pinned: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = Palette::of(cx).clone();
@@ -1659,10 +1808,16 @@ impl Workspace {
             .map(|(_, below)| line(below));
         library_row_shell(("library-file", ix).into(), current, &p)
             .child(
-                Icon::new(Icons::FileText)
+                Icon::new(if pinned { Icons::Pin } else { Icons::FileText })
                     .flex_none()
                     .size(px(15.0))
-                    .text_color(if current { p.on_secondary_container } else { p.text_muted }),
+                    .text_color(if current {
+                        p.on_secondary_container
+                    } else if pinned {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    }),
             )
             .child(
                 div()
@@ -1709,6 +1864,7 @@ impl Workspace {
         settings.remove_from_library(path);
         settings.save();
         self.library = settings.library_files();
+        self.pinned = settings.pinned_files();
         self.refresh_library_everywhere(cx);
         cx.notify();
     }
@@ -1977,7 +2133,10 @@ impl Workspace {
                 .when(!chosen, |el| {
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(|style| style.opacity(0.88))
+                        .active(|style| style.opacity(0.84).mt(px(0.5)).mb(px(-0.5)))
+                })
+                .when(chosen, |el| {
+                    el.active(|style| style.opacity(0.92).mt(px(0.5)).mb(px(-0.5)))
                 })
                 .child(Icon::new(icon).size(px(ICON)).text_color(ink))
                 .when(labeled, |el| el.child(label))
@@ -2013,13 +2172,23 @@ impl Workspace {
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
-        let mode_tabs = self.mode_tabs(Self::roomy(window.viewport_size().width), window, cx);
+        let roomy = Self::roomy(window.viewport_size().width);
+        let mode_tabs = self.mode_tabs(roomy, window, cx);
+        let scroll_y = self
+            .editor
+            .as_ref()
+            .map_or(0.0, |e| e.read(cx).scroll_offset_y());
+        let elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
+        let header_bg = crate::select::mix(p.bg, p.surface_raised, 0.35 * elev_t);
+        let header_border = p.border.opacity(0.55 * elev_t);
+        let name_hover = p.element_hover;
         TitleBar::new()
             .h(px(HEADER_HEIGHT))
             .pl(px(14.))
             .rounded_t(px(RADIUS_SHEET))
-            .bg(p.bg)
-            .border_b_0()
+            .bg(header_bg)
+            .border_b_1()
+            .border_color(header_border)
             .child(
                 h_flex()
                     .w_full()
@@ -2066,8 +2235,8 @@ impl Workspace {
                             })
                     )
                     // Center: the file name, truncated to the room between
-                    // the two groups. Hover shows the full path; clicking
-                    // copies it and confirms with a toast.
+                    // the two groups. Hover shows the full path and Copy icon;
+                    // clicking copies it and confirms with a toast.
                     .child(
                         h_flex()
                             .flex_1()
@@ -2078,41 +2247,77 @@ impl Workspace {
                             .gap(px(7.))
                             .map(|this| match &self.doc {
                                 Some(doc) => {
-                                    // The name carries the tooltip and the
-                                    // copy-to-clipboard click; the untitled
-                                    // draft only says so.
                                     let filename = match doc.path.clone() {
                                         Some(path) => {
                                             let shown = path.display().to_string();
                                             let in_tooltip = shown.clone();
-                                            div()
+                                            let group: SharedString = "header-filename-pill".into();
+                                            h_flex()
                                                 .id("header-filename")
+                                                .group(group.clone())
                                                 .max_w_full()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text)
+                                                .px(px(8.))
+                                                .py(px(3.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .rounded(px(RADIUS_PILL))
                                                 .cursor_pointer()
-                                                .child(doc.name())
+                                                .hover(move |style| style.bg(name_hover))
+                                                .active(|style| style.opacity(0.84))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(13.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.text)
+                                                        .child(doc.name()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .opacity(0.0)
+                                                        .group_hover(group, |style| style.opacity(1.0))
+                                                        .child(Icon::new(Icons::Copy).size(px(12.)).text_color(p.text_faint)),
+                                                )
                                                 .tooltip(move |window, cx| {
                                                     Tooltip::new(in_tooltip.clone()).build(window, cx)
                                                 })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                                 .on_click(move |_, window, cx| {
                                                     cx.write_to_clipboard(ClipboardItem::new_string(shown.clone()));
                                                     window.push_notification(markview_markdown::toast::done("File path copied"), cx);
                                                 })
                                                 .into_any_element()
                                         }
-                                        None => div()
+                                        None => h_flex()
                                             .id("header-filename")
                                             .max_w_full()
                                             .min_w_0()
-                                            .truncate()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child(doc.name())
+                                            .gap(px(7.))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text)
+                                                    .child(doc.name()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(7.))
+                                                    .py(px(1.5))
+                                                    .rounded(px(RADIUS_PILL))
+                                                    .bg(p.primary_container)
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.on_primary_container)
+                                                    .child("Draft"),
+                                            )
                                             .tooltip(|window, cx| {
                                                 Tooltip::new("Kept in markview as a draft. Save to make it a file.").build(window, cx)
                                             })
@@ -2133,6 +2338,18 @@ impl Workspace {
                                             )
                                         })
                                         .child(filename)
+                                        .when(roomy && self.word_count > 0, |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(6.))
+                                                    .py(px(2.))
+                                                    .rounded(px(RADIUS_PILL))
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.text_faint)
+                                                    .child(format!("~{} min · {} w", self.reading_mins, self.word_count)),
+                                            )
+                                        })
                                 }
                                 None => this.child(
                                     div()
@@ -2283,6 +2500,7 @@ impl Workspace {
             .flex_col()
             .rounded(px(RADIUS_SHEET))
             .bg(p.surface_overlay)
+            .overflow_hidden()
             // Elevated card surface: soft multi-layer ambient shadow.
             .shadow(vec![
                 BoxShadow::new(px(0.), px(10.), hsla(0., 0., 0., if p.dark { 0.42 } else { 0.11 })).blur_radius(px(28.)),
@@ -2291,6 +2509,7 @@ impl Workspace {
             ])
             .opacity(reveal)
             .occlude()
+            .children(dark_specular_rim(&p))
             // Over the document it is a popup: a press elsewhere dismisses
             // it. Docked, it stays until toggled.
             .when(!fits, |card| {
@@ -2336,6 +2555,32 @@ impl Workspace {
                         }
                     }))
                     .child(list)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(14.))
+                            .bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.surface_overlay, 0.0),
+                                linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(14.))
+                            .bg(linear_gradient(
+                                0.0,
+                                linear_color_stop(p.surface_overlay, 0.0),
+                                linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
+                            )),
+                    )
                     .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
             );
 
@@ -2487,9 +2732,16 @@ impl Workspace {
                     })
                     .when(show_library, |this| {
                         let hover = p.element_hover;
-                        let visible: Vec<PathBuf> = self.library.iter().take(6).cloned().collect();
+                        let pinned_paths: Vec<PathBuf> = self.pinned.clone();
+                        let unpinned: Vec<PathBuf> = self
+                            .library
+                            .iter()
+                            .filter(|p| !pinned_paths.contains(*p))
+                            .cloned()
+                            .collect();
+                        let visible: Vec<PathBuf> = unpinned.iter().take(6).cloned().collect();
                         let count = visible.len();
-                        let overflow = self.library.len().saturating_sub(count);
+                        let overflow = unpinned.len().saturating_sub(count);
                         let first_dir = visible.first().and_then(|path| path.parent()).map(short_dir);
                         let shared_dir = first_dir.filter(|dir| {
                             visible
@@ -2497,110 +2749,216 @@ impl Workspace {
                                 .all(|path| path.parent().map(short_dir).as_deref() == Some(dir.as_str()))
                         });
                         let show_row_dir = shared_dir.is_none();
-                        this.child(
-                            v_flex()
-                                .w(px(460.))
-                                .max_w_full()
-                                .gap(px(3.))
-                                .child(
-                                    h_flex()
-                                        .px(px(14.))
-                                        .pb(px(5.))
-                                        .gap(px(8.))
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text_faint)
-                                                .child("Library"),
-                                        )
-                                        .children(shared_dir.map(|dir| {
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .text_color(p.text_faint.opacity(0.8))
-                                                .child(dir)
-                                        })),
-                                )
-                                .children(visible.into_iter().enumerate().map(|(i, path)| {
-                                    let name = library_name(&path);
-                                    let dir = path.parent().map(short_dir).unwrap_or_default();
-                                    let full_tip = path.display().to_string();
-                                    let group = SharedString::from(format!("welcome-recent-{i}"));
-                                    let single = count == 1;
-                                    let first = i == 0;
-                                    let last = i == count - 1;
-                                    h_flex()
-                                        .id(("recent", i))
-                                        .group(group.clone())
-                                        .h(px(42.))
-                                        .px(px(16.))
-                                        .gap(px(12.))
-                                        .when(single, |el| el.rounded(px(20.)))
-                                        .when(!single && first, |el| {
-                                            el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
-                                        })
-                                        .when(!single && last, |el| {
-                                            el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
-                                        })
-                                        .when(!single && !first && !last, |el| {
-                                            el.rounded(px(RADIUS_SEGMENT_INNER))
-                                        })
-                                        .bg(p.surface_card)
-                                        .cursor_pointer()
-                                        .hover(move |style| style.bg(hover))
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(full_tip.clone()).build(window, cx)
-                                        })
-                                        .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
-                                        .child(
-                                            div()
-                                                .when(show_row_dir, |el| el.flex_none().max_w(px(220.)))
-                                                .when(!show_row_dir, |el| el.flex_1().min_w_0())
-                                                .truncate()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.text)
-                                                .child(name),
-                                        )
-                                        .when(show_row_dir, |el| {
-                                            el.child(
+                        this.when(!pinned_paths.is_empty(), |this| {
+                            let pcount = pinned_paths.len();
+                            this.child(
+                                v_flex()
+                                    .w(px(460.))
+                                    .max_w_full()
+                                    .gap(px(3.))
+                                    .child(
+                                        h_flex()
+                                            .px(px(14.))
+                                            .pb(px(5.))
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .child(Icon::new(Icons::Pin).size(px(11.5)).text_color(p.accent))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text_faint)
+                                                    .child("Pinned"),
+                                            ),
+                                    )
+                                    .children(pinned_paths.into_iter().enumerate().map(|(i, path)| {
+                                        let name = library_name(&path);
+                                        let full_tip = path.display().to_string();
+                                        let rel = mtime(&path).map(relative_time);
+                                        let group = SharedString::from(format!("welcome-pinned-{i}"));
+                                        let single = pcount == 1;
+                                        let first = i == 0;
+                                        let last = i == pcount - 1;
+                                        h_flex()
+                                            .id(("welcome-pinned", i))
+                                            .group(group.clone())
+                                            .h(px(42.))
+                                            .px(px(16.))
+                                            .gap(px(12.))
+                                            .when(single, |el| el.rounded(px(20.)))
+                                            .when(!single && first, |el| {
+                                                el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .when(!single && last, |el| {
+                                                el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
+                                            })
+                                            .when(!single && !first && !last, |el| {
+                                                el.rounded(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .bg(p.surface_card)
+                                            .cursor_pointer()
+                                            .hover(move |style| style.bg(hover))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(full_tip.clone()).build(window, cx)
+                                            })
+                                            .child(Icon::new(Icons::Pin).size(px(14.)).text_color(p.accent))
+                                            .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_right()
-                                                    .text_size(px(12.5))
-                                                    .text_color(p.text_faint)
-                                                    .child(dir),
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child(name),
                                             )
-                                        })
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .opacity(0.)
-                                                .group_hover(group, |style| style.opacity(1.))
-                                                .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
-                                        )
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_recent(path.clone(), window, cx)
-                                        }))
-                                }))
-                                .when(overflow > 0, |el| {
-                                    el.child(
-                                        div()
-                                            .px(px(16.))
-                                            .pt(px(5.))
-                                            .text_size(px(12.))
-                                            .text_color(p.text_faint)
-                                            .child(format!("+{overflow} more")),
+                                            .children(rel.map(|ts| {
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(px(11.))
+                                                    .text_color(p.text_faint)
+                                                    .child(ts)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .opacity(0.)
+                                                    .group_hover(group, |style| style.opacity(1.))
+                                                    .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_recent(path.clone(), window, cx)
+                                            }))
+                                    })),
+                            )
+                        })
+                        .when(!visible.is_empty(), |this| {
+                            this.child(
+                                v_flex()
+                                    .w(px(460.))
+                                    .max_w_full()
+                                    .gap(px(3.))
+                                    .child(
+                                        h_flex()
+                                            .px(px(14.))
+                                            .pb(px(5.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text_faint)
+                                                    .child("Library"),
+                                            )
+                                            .children(shared_dir.map(|dir| {
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.text_faint.opacity(0.8))
+                                                    .child(dir)
+                                            })),
                                     )
-                                }),
-                        )
+                                    .children(visible.into_iter().enumerate().map(|(i, path)| {
+                                        let name = library_name(&path);
+                                        let dir = path.parent().map(short_dir).unwrap_or_default();
+                                        let full_tip = path.display().to_string();
+                                        let rel = mtime(&path).map(relative_time);
+                                        let group = SharedString::from(format!("welcome-recent-{i}"));
+                                        let single = count == 1;
+                                        let first = i == 0;
+                                        let last = i == count - 1;
+                                        h_flex()
+                                            .id(("recent", i))
+                                            .group(group.clone())
+                                            .h(px(42.))
+                                            .px(px(16.))
+                                            .gap(px(12.))
+                                            .when(single, |el| el.rounded(px(20.)))
+                                            .when(!single && first, |el| {
+                                                el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .when(!single && last, |el| {
+                                                el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
+                                            })
+                                            .when(!single && !first && !last, |el| {
+                                                el.rounded(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .bg(p.surface_card)
+                                            .cursor_pointer()
+                                            .hover(move |style| style.bg(hover))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(full_tip.clone()).build(window, cx)
+                                            })
+                                            .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
+                                            .child(
+                                                div()
+                                                    .when(show_row_dir, |el| el.flex_none().max_w(px(200.)))
+                                                    .when(!show_row_dir, |el| el.flex_1().min_w_0())
+                                                    .truncate()
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child(name),
+                                            )
+                                            .when(show_row_dir, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_right()
+                                                        .text_size(px(12.))
+                                                        .text_color(p.text_faint)
+                                                        .child(dir),
+                                                )
+                                            })
+                                            .children(rel.map(|ts| {
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(px(11.))
+                                                    .text_color(p.text_faint)
+                                                    .child(ts)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .opacity(0.)
+                                                    .group_hover(group, |style| style.opacity(1.))
+                                                    .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_recent(path.clone(), window, cx)
+                                            }))
+                                    }))
+                                    .when(overflow > 0, |el| {
+                                        let hover_more = p.element_hover;
+                                        el.child(
+                                            h_flex()
+                                                .id("welcome-more-chip")
+                                                .mt(px(4.))
+                                                .px(px(12.))
+                                                .py(px(4.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .self_start()
+                                                .rounded(px(RADIUS_PILL))
+                                                .text_size(px(12.))
+                                                .text_color(p.text_faint)
+                                                .cursor_pointer()
+                                                .hover(move |style| style.bg(hover_more).text_color(p.text))
+                                                .child(Icon::new(Icons::Search).size(px(12.)).text_color(p.text_faint))
+                                                .child(format!("+{overflow} more"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_palette(window, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                        })
                     }),
             )
     }
@@ -2639,6 +2997,449 @@ impl Workspace {
             window.remove_window();
         }
     }
+
+    fn on_toggle_palette(&mut self, _: &TogglePalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette(window, cx);
+    }
+
+    pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(window, cx);
+            return;
+        }
+        self.refresh_outline();
+        self.palette_open = true;
+        self.palette_selected = 0;
+        self.palette_query.clear();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search files, drafts, headings, or actions…")
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.palette_query = input.read(cx).value().to_string();
+                    this.palette_selected = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.activate_selected_palette_item(window, cx);
+                }
+                _ => {}
+            }
+        });
+        input.focus_handle(cx).focus(window, cx);
+        self.palette_input = Some(input);
+        self.palette_input_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        self.palette_input = None;
+        self.palette_input_sub = None;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_palette_up(&mut self, _: &PaletteUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        if self.palette_selected > 0 {
+            self.palette_selected -= 1;
+            cx.notify();
+        }
+    }
+
+    fn on_palette_down(&mut self, _: &PaletteDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        let count = self.palette_items(cx).len();
+        if count > 0 && self.palette_selected + 1 < count {
+            self.palette_selected += 1;
+            cx.notify();
+        }
+    }
+
+    fn on_palette_confirm(&mut self, _: &PaletteConfirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.activate_selected_palette_item(window, cx);
+        }
+    }
+
+    fn on_palette_cancel(&mut self, _: &PaletteCancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+    }
+
+    fn activate_selected_palette_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.palette_items(cx);
+        let Some(item) = items.get(self.palette_selected).cloned() else {
+            return;
+        };
+        self.close_palette(window, cx);
+        match item.target {
+            PaletteTarget::File(path) => self.show(Next::File(path), window, cx),
+            PaletteTarget::Draft(id) => self.show(Next::Draft(id), window, cx),
+            PaletteTarget::Heading(offset) => {
+                if let Some(editor) = self.editor.clone() {
+                    let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+                    editor.update(cx, |editor, cx| {
+                        editor.scroll_to_source(&text, offset, px(0.), window, cx);
+                    });
+                }
+            }
+            PaletteTarget::NewDraft => self.show(Next::New, window, cx),
+            PaletteTarget::OpenFile => self.open_dialog(window, cx),
+            PaletteTarget::ToggleMode => {
+                let mode = if self.mode == Mode::Edit { Mode::Preview } else { Mode::Edit };
+                self.set_mode(mode, window, cx);
+            }
+            PaletteTarget::OpenSettings => self.open_settings(window, cx),
+            PaletteTarget::ToggleSidebar => {
+                if Palette::of(cx).layout == Layout::Sidebar {
+                    self.toggle_sidebar(cx);
+                }
+            }
+        }
+    }
+
+    fn palette_items(&self, cx: &App) -> Vec<PaletteItem> {
+        let q = self.palette_query.trim().to_ascii_lowercase();
+        let matches = |text: &str| -> bool {
+            if q.is_empty() {
+                return true;
+            }
+            let lower = text.to_ascii_lowercase();
+            if lower.contains(&q) {
+                return true;
+            }
+            // Simple subsequence fuzzy match.
+            let mut chars = lower.chars();
+            q.chars().all(|qc| chars.any(|tc| tc == qc))
+        };
+
+        let mut items = Vec::new();
+        // (a) Library files (pinned first).
+        for path in &self.pinned {
+            let name = library_name(path);
+            let dir = path.parent().map(short_dir).unwrap_or_default();
+            if matches(&name) || matches(&dir) {
+                items.push(PaletteItem {
+                    group: "Files",
+                    icon: Icons::Pin,
+                    label: name,
+                    detail: Some(dir),
+                    target: PaletteTarget::File(path.clone()),
+                });
+            }
+        }
+        for path in &self.library {
+            if self.pinned.contains(path) {
+                continue;
+            }
+            let name = library_name(path);
+            let dir = path.parent().map(short_dir).unwrap_or_default();
+            if matches(&name) || matches(&dir) {
+                items.push(PaletteItem {
+                    group: "Files",
+                    icon: Icons::FileText,
+                    label: name,
+                    detail: Some(dir),
+                    target: PaletteTarget::File(path.clone()),
+                });
+            }
+        }
+        // (b) Drafts.
+        for d in &self.drafts {
+            if matches(&d.title) {
+                items.push(PaletteItem {
+                    group: "Drafts",
+                    icon: Icons::FilePen,
+                    label: d.title.clone(),
+                    detail: Some(relative_time(d.modified)),
+                    target: PaletteTarget::Draft(d.id.clone()),
+                });
+            }
+        }
+        // (c) Active document outline headings.
+        if self.doc.is_some() {
+            for h in &self.outline {
+                if matches(&h.text) {
+                    items.push(PaletteItem {
+                        group: "Outline",
+                        icon: Icons::Hash,
+                        label: h.text.clone(),
+                        detail: Some(format!("H{}", h.level)),
+                        target: PaletteTarget::Heading(h.start),
+                    });
+                }
+            }
+        }
+        // (d) Quick actions.
+        let actions: [(&str, Icons, Option<&str>, PaletteTarget); 5] = [
+            ("New Draft", Icons::FilePlus, Some("Ctrl+N"), PaletteTarget::NewDraft),
+            ("Open File…", Icons::FolderOpen, Some("Ctrl+O"), PaletteTarget::OpenFile),
+            (
+                if self.mode == Mode::Edit { "Switch to Preview" } else { "Switch to Edit" },
+                if self.mode == Mode::Edit { Icons::Eye } else { Icons::Pencil },
+                Some("Ctrl+E"),
+                PaletteTarget::ToggleMode,
+            ),
+            ("Appearance Settings…", Icons::Settings, Some("Ctrl+,"), PaletteTarget::OpenSettings),
+            ("Toggle Sidebar", Icons::PanelLeft, Some("Ctrl+\\"), PaletteTarget::ToggleSidebar),
+        ];
+        let is_sidebar = Palette::of(cx).layout == Layout::Sidebar;
+        for (label, icon, hint, target) in actions {
+            if matches!(target, PaletteTarget::ToggleSidebar) && !is_sidebar {
+                continue;
+            }
+            if matches(label) {
+                items.push(PaletteItem {
+                    group: "Actions",
+                    icon,
+                    label: label.to_string(),
+                    detail: hint.map(str::to_string),
+                    target,
+                });
+            }
+        }
+        items
+    }
+
+    fn render_palette(&mut self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.palette_open {
+            return None;
+        }
+        let input = self.palette_input.as_ref()?.clone();
+        let p = Palette::of(cx).clone();
+        let items = self.palette_items(cx);
+        let selected = self.palette_selected.min(items.len().saturating_sub(1));
+        self.palette_selected = selected;
+
+        let mut last_group: Option<&'static str> = None;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (ix, item) in items.iter().enumerate() {
+            if last_group != Some(item.group) {
+                last_group = Some(item.group);
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .pt(px(if ix == 0 { 4. } else { 10. }))
+                        .pb(px(3.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_faint)
+                        .child(item.group)
+                        .into_any_element(),
+                );
+            }
+            let is_selected = ix == selected;
+            let hover_bg = p.element_hover;
+            rows.push(
+                h_flex()
+                    .id(("palette-item", ix))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(RADIUS_PILL))
+                    .cursor_pointer()
+                    .when(is_selected, |el| el.bg(p.secondary_container))
+                    .when(!is_selected, |el| el.hover(move |style| style.bg(hover_bg)))
+                    .child(
+                        Icon::new(item.icon)
+                            .flex_none()
+                            .size(px(15.))
+                            .text_color(if is_selected { p.accent } else { p.text_muted }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(if is_selected { p.on_secondary_container } else { p.text })
+                            .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM))
+                            .child(item.label.clone()),
+                    )
+                    .children(item.detail.clone().map(|detail| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(p.text_faint)
+                            .child(detail)
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.palette_selected = ix;
+                        this.activate_selected_palette_item(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .py(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(p.text_faint)
+                    .child("No matching files, headings, or actions")
+                    .into_any_element(),
+            );
+        }
+
+        Some(
+            div()
+                .id("command-palette-scrim")
+                .key_context("CommandPalette")
+                .track_focus(&self.palette_focus)
+                .on_action(cx.listener(Self::on_palette_up))
+                .on_action(cx.listener(Self::on_palette_down))
+                .on_action(cx.listener(Self::on_palette_confirm))
+                .on_action(cx.listener(Self::on_palette_cancel))
+                .absolute()
+                .inset_0()
+                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.48 } else { 0.20 }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    v_flex()
+                        .id("command-palette")
+                        .relative()
+                        .w(px(520.))
+                        .h(px(420.))
+                        .max_w_full()
+                        .overflow_hidden()
+                        .rounded(px(RADIUS_SHEET))
+                        .bg(p.surface_overlay)
+                        .border_1()
+                        .border_color(p.border.opacity(if p.dark { 0.65 } else { 0.45 }))
+                        .shadow(vec![
+                            BoxShadow::new(px(0.), px(20.), hsla(0., 0., 0., if p.dark { 0.50 } else { 0.16 })).blur_radius(px(42.)),
+                            BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 })).blur_radius(px(10.)),
+                        ])
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(dark_specular_rim(&p))
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .h(px(50.))
+                                .px(px(16.))
+                                .gap(px(10.))
+                                .items_center()
+                                .border_b_1()
+                                .border_color(p.border.opacity(0.45))
+                                .child(Icon::new(Icons::Search).flex_none().size(px(16.)).text_color(p.text_muted))
+                                .child(div().flex_1().min_w_0().child(Input::new(&input))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .child(
+                                    v_flex()
+                                        .id("command-palette-list")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .p(px(8.))
+                                        .gap(px(1.))
+                                        .children(rows),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .h(px(34.))
+                                .px(px(16.))
+                                .gap(px(14.))
+                                .items_center()
+                                .border_t_1()
+                                .border_color(p.border.opacity(0.35))
+                                .text_size(px(11.))
+                                .text_color(p.text_faint)
+                                .child("↑↓ Navigate")
+                                .child("↵ Open")
+                                .child("Esc Close"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_drop_overlay(&self, p: &Palette) -> Option<AnyElement> {
+        if !self.external_drag_over {
+            return None;
+        }
+        Some(
+            div()
+                .id("external-drop-overlay")
+                .absolute()
+                .inset_0()
+                .p(px(20.))
+                .bg(p.bg.opacity(0.82))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .size_full()
+                        .rounded(px(RADIUS_SHEET))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(p.accent)
+                        .bg(p.accent.opacity(if p.dark { 0.08 } else { 0.05 }))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(Icon::new(Icons::FilePlus).size(px(30.)).text_color(p.accent))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child("Drop Markdown file to open"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[derive(Clone)]
+enum PaletteTarget {
+    File(PathBuf),
+    Draft(String),
+    Heading(usize),
+    NewDraft,
+    OpenFile,
+    ToggleMode,
+    OpenSettings,
+    ToggleSidebar,
+}
+
+#[derive(Clone)]
+struct PaletteItem {
+    group: &'static str,
+    icon: Icons,
+    label: String,
+    detail: Option<String>,
+    target: PaletteTarget,
 }
 
 impl Workspace {
@@ -2975,6 +3776,14 @@ impl Render for Workspace {
             cx.notify();
         }
 
+        let scroll_y = self
+            .editor
+            .as_ref()
+            .map_or(0.0, |e| e.read(cx).scroll_offset_y());
+        let header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
+        let drop_overlay = self.render_drop_overlay(&p);
+        let palette = self.render_palette(window, cx);
+
         h_flex()
             .id("workspace")
             .key_context("Workspace")
@@ -2988,9 +3797,27 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_palette))
             .children(self.render_recent_menu())
             .children(self.render_drafts_menu())
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.external_drag_over {
+                    this.external_drag_over = true;
+                    cx.notify();
+                }
+                this.external_drag_clear = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    _ = this.update(cx, |this, cx| {
+                        if this.external_drag_over {
+                            this.external_drag_over = false;
+                            cx.notify();
+                        }
+                    });
+                });
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.external_drag_over = false;
+                this.external_drag_clear = Task::ready(());
                 // Markdown or plain text only: a picture or a program
                 // dropped here is not a document to open.
                 let text = |p: &&PathBuf| {
@@ -3003,6 +3830,7 @@ impl Render for Workspace {
                     }
                     None => {}
                 }
+                cx.notify();
             }))
             .size_full()
             .relative()
@@ -3050,12 +3878,30 @@ impl Render for Workspace {
                                     .pr(px(reserve))
                                     .pb(px(16.))
                                     .child(body)
+                                    .when(header_elev_t > 0.01, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .right_0()
+                                                .h(px(10.))
+                                                .opacity(header_elev_t)
+                                                .bg(linear_gradient(
+                                                    180.0,
+                                                    linear_color_stop(p.bg.opacity(0.85), 0.0),
+                                                    linear_color_stop(p.bg.opacity(0.0), 1.0),
+                                                )),
+                                        )
+                                    })
                                     .children(rail)
                                     .children(recents),
                             ),
                     ),
             )
             .children(overlay_sidebar)
+            .children(drop_overlay)
+            .children(palette)
             // markview's own dialog scrim. gpui-kit's backdrop paints across
             // the whole window surface — which, under client-side
             // decorations, includes the shadow margin outside the visible

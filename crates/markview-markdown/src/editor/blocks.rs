@@ -105,6 +105,53 @@ impl BlockSpec for Heading {
         true
     }
 
+    fn wrap(&self, ctx: &BlockContext, content: AnyElement, _: &mut Window, cx: &mut App) -> AnyElement {
+        let p = crate::theme::Palette::current(cx);
+        let id = ctx.id;
+        let editor = ctx.editor.clone();
+        let copied = ctx
+            .editor
+            .upgrade()
+            .is_some_and(|e| super::view::is_heading_copied(e.entity_id(), id));
+        let show_anchor = copied || ctx.reveal_controls;
+        let anchor_btn = div()
+            .id(("heading-anchor", id.0 as usize))
+            .flex_none()
+            .h(px(22.))
+            .px(px(6.))
+            .ml(px(6.))
+            .rounded(px(crate::theme::RADIUS_PILL))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(if copied { p.success } else { p.text_faint })
+            .when(!show_anchor, |this| {
+                this.invisible()
+                    .group_hover(super::view::group_name(id), |this| this.visible())
+            })
+            .hover(|this| this.bg(p.ink(0.05)).text_color(p.accent))
+            .on_click(move |_, _window, cx| {
+                cx.stop_propagation();
+                let _ = editor.update(cx, |editor, cx| editor.copy_heading_anchor(id, cx));
+            })
+            .child(if copied {
+                gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Check)
+                    .size(px(12.))
+                    .text_color(p.success)
+                    .into_any_element()
+            } else {
+                div().child("#").into_any_element()
+            });
+        h_flex()
+            .w_full()
+            .items_center()
+            .child(div().flex_1().min_w(px(0.)).child(content))
+            .child(anchor_btn)
+            .into_any_element()
+    }
+
     fn split_into(&self, attrs: &BlockAttrs, at_end: bool) -> (BlockType, BlockAttrs) {
         if at_end {
             (types::PARAGRAPH.into(), BlockAttrs::default())
@@ -454,21 +501,35 @@ impl BlockSpec for Blockquote {
         ctx: &BlockContext,
         content: AnyElement,
         _: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> AnyElement {
         let theme = &ctx.theme;
+        let p = crate::theme::Palette::current(cx);
         if let Some(background) = theme.quote_background {
-            return div()
+            return h_flex()
                 .w_full()
-                .border_l_2()
-                .border_color(theme.quote_bar)
+                .items_stretch()
                 .bg(background)
-                .rounded_tr(px(6.))
-                .rounded_br(px(6.))
-                .pl(px(12.))
-                .pr(px(10.))
-                .py(px(6.))
-                .child(content)
+                .rounded_tr(px(10.))
+                .rounded_br(px(10.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w(px(3.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(p.accent.opacity(0.55)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .pl(px(16.))
+                        .pr(px(14.))
+                        .py(px(10.))
+                        .text_color(p.text.opacity(0.88))
+                        .child(content),
+                )
                 .into_any_element();
         }
         h_flex()
@@ -477,12 +538,21 @@ impl BlockSpec for Blockquote {
             .py(theme.rems(0.375))
             .child(
                 div()
-                    .w(theme.rems(0.25))
+                    .w(px(3.))
                     .flex_none()
-                    .rounded(theme.radius_sm)
-                    .bg(theme.quote_bar),
+                    .rounded_full()
+                    .bg(p.accent.opacity(0.55)),
             )
-            .child(div().flex_1().pl(theme.block_padding).child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .pl(px(16.))
+                    .pr(px(14.))
+                    .py(px(10.))
+                    .text_color(p.text.opacity(0.88))
+                    .child(content),
+            )
             .into_any_element()
     }
 
@@ -540,49 +610,109 @@ impl BlockSpec for CodeBlock {
     }
 
     fn wrap(&self, ctx: &BlockContext, content: AnyElement, _: &mut Window, cx: &mut App) -> AnyElement {
+        let p = crate::theme::Palette::current(cx);
+        let id = ctx.id;
+        let editor = ctx.editor.clone();
+        let copied = ctx
+            .editor
+            .upgrade()
+            .is_some_and(|e| super::view::is_code_copied(e.entity_id(), id));
         let language = ctx
             .attrs
             .language
             .clone()
             .unwrap_or(SharedString::new_static("plain text"));
 
+        let language_pill = if ctx.editable {
+            div()
+                .rounded(px(crate::theme::RADIUS_PILL))
+                .bg(p.ink(0.055))
+                .overflow_hidden()
+                .child(
+                    Button::new(("code-language", id.0 as usize))
+                        .ghost()
+                        .xsmall()
+                        .label(language)
+                        .dropdown_menu(move |menu, _window, _cx| {
+                            let mut menu = menu.label("Language");
+                            for language in CODE_LANGUAGES {
+                                menu = menu.menu(
+                                    *language,
+                                    Box::new(super::actions::SetCodeLanguage(language)),
+                                );
+                            }
+                            menu
+                        }),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .h(px(20.))
+                .px(px(8.))
+                .rounded(px(crate::theme::RADIUS_PILL))
+                .bg(p.ink(0.055))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_muted)
+                .child(language)
+                .into_any_element()
+        };
+
+        let copy_button = div()
+            .id(("code-copy", id.0 as usize))
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(crate::theme::RADIUS_PILL))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .hover(|style| style.bg(p.ink(0.08)))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if copied { p.success } else { p.text_muted })
+            .on_click(move |_, _window, cx| {
+                cx.stop_propagation();
+                let _ = editor.update(cx, |editor, cx| editor.copy_code_block(id, cx));
+            })
+            .child(
+                gpui_kit::component::Icon::new(if copied {
+                    gpui_kit::assets::IconName::Check
+                } else {
+                    gpui_kit::assets::IconName::Copy
+                })
+                .size(px(12.))
+                .text_color(if copied { p.success } else { p.text_muted }),
+            )
+            .child(SharedString::from(if copied { "Copied" } else { "Copy" }));
+
+        let header = div()
+            .w_full()
+            .h(px(32.))
+            .flex_none()
+            .px_3()
+            .bg(p.ink(0.025))
+            .border_b_1()
+            .border_color(p.border.opacity(0.5))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(language_pill)
+            .child(copy_button);
+
         v_flex()
             .w_full()
-            .relative()
-            .p(ctx.theme.block_padding)
             .rounded(ctx.theme.radius)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(p.border.opacity(0.65))
             .bg(ctx.theme.code_block_background)
-            .child(content)
-            .child(
-                // The language sits in the corner and only shows on hover,
-                // the way a code block names itself without shouting.
-                div()
-                    .absolute()
-                    .top(ctx.theme.rems(0.25))
-                    .right(ctx.theme.rems(0.25))
-                    .invisible()
-                    .when(ctx.editable, |this| {
-                        this.group_hover(super::view::group_name(ctx.id), |this| this.visible())
-                    })
-                    .child(
-                        Button::new(("code-language", ctx.id.0 as usize))
-                            .ghost()
-                            .xsmall()
-                            .label(language)
-                            .dropdown_menu(move |menu, _window, _cx| {
-                                let mut menu = menu.label("Language");
-                                for language in CODE_LANGUAGES {
-                                    menu = menu.menu(
-                                        *language,
-                                        Box::new(super::actions::SetCodeLanguage(language)),
-                                    );
-                                }
-                                menu
-                            }),
-                    ),
-            )
+            .overflow_hidden()
+            .child(header)
+            .child(div().w_full().p(ctx.theme.block_padding).child(content))
             .into_any_element()
     }
 
@@ -660,13 +790,28 @@ impl BlockSpec for HorizontalRule {
     }
 
     fn render_body(&self, ctx: &BlockContext, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let p = crate::theme::Palette::current(cx);
+        let wing = || div().flex_1().h(px(1.)).bg(p.border.opacity(0.55));
+        let dot = || div().size(px(3.)).rounded_full().bg(p.border_strong.opacity(0.7));
         Some(
             div()
                 .w_full()
                 .h(BlockLayout::new(&ctx.theme).line_height_px())
                 .flex()
+                .flex_row()
                 .items_center()
-                .child(div().w_full().h(px(1.)).bg(cx.theme().border))
+                .gap(px(10.))
+                .child(wing())
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(dot())
+                        .child(dot())
+                        .child(dot()),
+                )
+                .child(wing())
                 .into_any_element(),
         )
     }
@@ -833,18 +978,24 @@ impl BlockSpec for Callout {
 
     fn wrap(&self, ctx: &BlockContext, content: AnyElement, _: &mut Window, cx: &mut App) -> AnyElement {
         // markview: the preview's callout. An alert's emoji stands for its
-        // Lucide icon, which renders whether or not a color emoji font is
-        // installed; any other emoji shows as itself.
+        // Lucide icon and semantic tone, which renders whether or not a color
+        // emoji font is installed; any other emoji shows as itself.
         let theme = &crate::theme::Palette::current(cx);
         let emoji = ctx.attrs.emoji.clone();
-        let marker = match emoji.as_ref().and_then(|e| crate::render::markdown::alert_icon(e)) {
-            Some(icon) => crate::render::markdown::callout_icon(icon, theme),
+        let tone = emoji
+            .as_ref()
+            .and_then(|e| crate::render::markdown::CalloutTone::from_kind(e));
+        let marker = match tone {
+            Some(tone) => crate::render::markdown::callout_icon_with_color(
+                tone.icon_name(),
+                tone.color(theme),
+            ),
             None => match emoji {
                 Some(emoji) => div().child(emoji).into_any_element(),
                 None => crate::render::markdown::callout_icon("lightbulb", theme),
             },
         };
-        crate::render::markdown::callout(marker, content, theme)
+        crate::render::markdown::callout_with_tone(tone, marker, content, theme)
     }
 
     fn slash_items(&self) -> Vec<SlashItem> {
@@ -1234,8 +1385,9 @@ fn column_control(
     column: usize,
     columns: usize,
     (natural, minimum): (Pixels, Pixels),
-    _cx: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
+    let p = crate::theme::Palette::current(cx);
     let id = ctx.id;
     let editor = ctx.editor.clone();
     div()
@@ -1254,14 +1406,23 @@ fn column_control(
                 })
         })
         .child(
-            Button::new(("drop-column", column))
-                .ghost()
-                .xsmall()
-                .icon(super::ui::Lucide("x"))
-                .tooltip("Delete column")
+            div()
+                .id(("drop-column", column))
+                .size(px(20.))
+                .rounded(px(crate::theme::RADIUS_PILL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(p.text_muted)
+                .hover(|this| this.bg(p.danger.opacity(0.12)).text_color(p.danger))
                 .on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| editor.remove_column(id, column, window, cx));
-                }),
+                })
+                .child(
+                    gpui_kit::component::Icon::new(super::ui::Lucide("x"))
+                        .size(px(12.)),
+                ),
         )
         .into_any_element()
 }
@@ -1349,15 +1510,23 @@ fn render_row(
         })
         .collect();
 
+    let p = crate::theme::Palette::current(cx);
     h_flex()
         .w_full()
         .h(row_height + inset * 2.)
         .items_stretch()
         .when(framed && header, |this| this.bg(ctx.theme.table_header_background))
-        // Framed, every row has a line under it (the last one meets the
-        // add-row bar); bare, only the lines between rows show.
+        .when(!header, |this| this.hover(|s| s.bg(p.ink(0.03))))
+        // Header row gets a crisp border_strong bottom rule; framed rows show
+        // lines under every row; bare tables only between rows.
         .when(if framed { row < grid.rows() } else { row + 1 < grid.rows() }, |this| {
-            this.border_b_1().border_color(if framed { cx.theme().border } else { ctx.theme.table_rule })
+            this.border_b_1().border_color(if header {
+                p.border_strong
+            } else if framed {
+                cx.theme().border
+            } else {
+                ctx.theme.table_rule
+            })
         })
         .children(cells)
         .into_any_element()
@@ -1368,8 +1537,9 @@ fn row_control(
     ctx: &BlockContext,
     row: usize,
     row_height: gpui_kit::Pixels,
-    _cx: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
+    let p = crate::theme::Palette::current(cx);
     let id = ctx.id;
     let editor = ctx.editor.clone();
     div()
@@ -1384,42 +1554,59 @@ fn row_control(
             })
         })
         .child(
-            Button::new(("drop-row", row))
-                .ghost()
-                .xsmall()
-                .icon(super::ui::Lucide("x"))
-                .tooltip("Delete row")
+            div()
+                .id(("drop-row", row))
+                .size(px(20.))
+                .rounded(px(crate::theme::RADIUS_PILL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(p.text_muted)
+                .hover(|this| this.bg(p.danger.opacity(0.12)).text_color(p.danger))
                 .on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| editor.remove_row(id, row, window, cx));
-                }),
+                })
+                .child(
+                    gpui_kit::component::Icon::new(super::ui::Lucide("x"))
+                        .size(px(12.)),
+                ),
         )
         .into_any_element()
 }
 
 fn add_row_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
+    let p = crate::theme::Palette::current(cx);
     let id = ctx.id;
     let editor = ctx.editor.clone();
     let rows = ctx.grid.map(super::grid::CellGrid::rows).unwrap_or(1);
     div()
         .w_full()
         .h(ctx.theme.rems(1.25))
-        .rounded(ctx.theme.radius_sm)
+        .mt(px(4.))
+        .rounded(px(crate::theme::RADIUS_PILL))
+        .border_1()
+        .border_dashed()
+        .border_color(p.border.opacity(0.7))
+        .bg(p.ink(0.02))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(4.))
         .cursor_pointer()
-        .text_color(cx.theme().muted_foreground)
+        .text_size(px(11.))
+        .text_color(p.text_muted)
         .when(!ctx.reveal_controls || !ctx.editable, |this| {
             this.invisible().when(ctx.editable, |this| {
                 this.group_hover(super::view::group_name(id), |this| this.visible())
             })
         })
-        .hover(|this| this.bg(cx.theme().muted.opacity(0.6)))
-        .child(super::ui::icon(
-            "plus",
-            ctx.theme.rems(0.875),
-            cx.theme().muted_foreground,
-        ))
+        .hover(|this| {
+            this.border_color(p.accent)
+                .bg(p.accent.opacity(0.08))
+                .text_color(p.accent)
+        })
+        .child(SharedString::from("+ Row"))
         .id(("add-row", id.0 as usize))
         .test_support()
         .on_click(move |_, window, cx| {
@@ -1431,6 +1618,7 @@ fn add_row_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
 }
 
 fn add_column_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
+    let p = crate::theme::Palette::current(cx);
     let id = ctx.id;
     let editor = ctx.editor.clone();
     let columns = ctx.grid.map(super::grid::CellGrid::columns).unwrap_or(1);
@@ -1439,23 +1627,31 @@ fn add_column_button(ctx: &BlockContext, cx: &mut App) -> AnyElement {
     div()
         .flex_1()
         .w_full()
-        .rounded(ctx.theme.radius_sm)
+        .ml(px(4.))
+        .rounded(px(crate::theme::RADIUS_PILL))
+        .border_1()
+        .border_dashed()
+        .border_color(p.border.opacity(0.7))
+        .bg(p.ink(0.02))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(p.text_muted)
         .when(!ctx.reveal_controls || !ctx.editable, |this| {
             this.invisible().when(ctx.editable, |this| {
                 this.group_hover(super::view::group_name(id), |this| this.visible())
             })
         })
-        .hover(|this| this.bg(cx.theme().muted.opacity(0.6)))
-        .child(super::ui::icon(
-            "plus",
-            ctx.theme.rems(0.875),
-            cx.theme().muted_foreground,
-        ))
+        .hover(|this| {
+            this.border_color(p.accent)
+                .bg(p.accent.opacity(0.08))
+                .text_color(p.accent)
+        })
+        .child(
+            gpui_kit::component::Icon::new(super::ui::Lucide("plus"))
+                .size(px(12.)),
+        )
         .id(("add-column", id.0 as usize))
         .test_support()
         .on_click(move |_, window, cx| {

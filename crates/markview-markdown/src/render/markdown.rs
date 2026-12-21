@@ -178,10 +178,11 @@ pub fn render_block(
             render_code_block(language.as_deref(), code, ix, opts, theme)
         }
         Block::Math { tex } => render_math_block(tex, ix, opts, theme),
-        Block::BlockQuote { children } if alert_of(children).is_some() => {
-            let (icon, children) = alert_of(children).unwrap_or_default();
-            callout(
-                callout_icon(icon, theme),
+        Block::BlockQuote { children } if alert_tone_of(children).is_some() => {
+            let (tone, children) = alert_tone_of(children).unwrap();
+            callout_with_tone(
+                Some(tone),
+                callout_icon_with_color(tone.icon_name(), tone.color(theme)),
                 div()
                     .flex()
                     .flex_col()
@@ -503,15 +504,69 @@ pub fn toggle_chevron(open: bool, theme: &Theme) -> Div {
         .child(Icon::new(if open { Icons::ChevronDown } else { Icons::ChevronRight }).size(px(14.0)))
 }
 
+/// Semantic tone for GitHub alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutTone {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl CalloutTone {
+    /// Resolve a tone from an alert label (`NOTE`) or the emoji the editor keeps for it.
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        match kind.trim().to_ascii_uppercase().as_str() {
+            "NOTE" | "ℹ️" | "ℹ" => Some(Self::Note),
+            "TIP" | "💡" => Some(Self::Tip),
+            "IMPORTANT" | "❗" => Some(Self::Important),
+            "WARNING" | "⚠️" | "⚠" => Some(Self::Warning),
+            "CAUTION" | "🛑" => Some(Self::Caution),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Note => "NOTE",
+            Self::Tip => "TIP",
+            Self::Important => "IMPORTANT",
+            Self::Warning => "WARNING",
+            Self::Caution => "CAUTION",
+        }
+    }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::Note => "info",
+            Self::Tip => "lightbulb",
+            Self::Important => "message-square-warning",
+            Self::Warning => "triangle-alert",
+            Self::Caution => "octagon-alert",
+        }
+    }
+
+    pub fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Note => theme.accent_luminous,
+            Self::Tip => theme.success,
+            Self::Important => theme.accent,
+            Self::Warning => theme.warning,
+            Self::Caution => theme.danger,
+        }
+    }
+}
+
 /// A GitHub alert (`> [!NOTE]` and its kin) as the editor's callout: the
-/// icon its kind stands for, and the quote's blocks without the marker.
-fn alert_of(children: &[Block]) -> Option<(&'static str, Vec<Block>)> {
+/// tone its kind stands for, and the quote's blocks without the marker.
+fn alert_tone_of(children: &[Block]) -> Option<(CalloutTone, Vec<Block>)> {
     let Some(Block::Paragraph { runs }) = children.first() else { return None };
     let first = runs.first()?;
     let text = first.text.trim_start();
     let close = text.find(']')?;
     let label = text.strip_prefix("[!")?.get(..close - 2)?;
-    let icon = alert_icon(label)?;
+    let tone = CalloutTone::from_kind(label)?;
     let mut rest = runs.clone();
     let after = text[close + 1..].trim_start().to_string();
     if after.is_empty() {
@@ -527,20 +582,18 @@ fn alert_of(children: &[Block]) -> Option<(&'static str, Vec<Block>)> {
         blocks.push(Block::Paragraph { runs: rest });
     }
     blocks.extend(children[1..].iter().cloned());
-    Some((icon, blocks))
+    Some((tone, blocks))
 }
 
 /// The Lucide icon for an alert's kind, by its label (`NOTE`) or by the
 /// emoji the editor keeps for it.
 pub fn alert_icon(kind: &str) -> Option<&'static str> {
-    Some(match kind.to_ascii_uppercase().as_str() {
-        "NOTE" | "ℹ️" | "ℹ" => "info",
-        "TIP" | "💡" => "lightbulb",
-        "IMPORTANT" | "❗" => "message-square-warning",
-        "WARNING" | "⚠️" | "⚠" => "triangle-alert",
-        "CAUTION" | "🛑" => "octagon-alert",
-        _ => return None,
-    })
+    CalloutTone::from_kind(kind).map(CalloutTone::icon_name)
+}
+
+/// A callout's icon tinted in an explicit semantic color.
+pub fn callout_icon_with_color(name: &'static str, color: Hsla) -> AnyElement {
+    crate::editor::ui::icon(name, px(16.0), color).into_any_element()
 }
 
 /// A callout's icon, in the muted text color.
@@ -548,20 +601,69 @@ pub fn callout_icon(name: &'static str, theme: &Theme) -> AnyElement {
     crate::editor::ui::icon(name, px(18.0), theme.text_muted).into_any_element()
 }
 
-/// A callout: a tinted panel with its icon beside the content.
-pub fn callout(marker: AnyElement, content: AnyElement, theme: &Theme) -> AnyElement {
+/// An expressive callout card: `RADIUS_CONTROL` corners, a `3px` left accent
+/// spine, calibrated semantic wash, tinted icon, and optional uppercase
+/// micro-label header.
+pub fn callout_with_tone(
+    tone: Option<CalloutTone>,
+    marker: AnyElement,
+    content: AnyElement,
+    theme: &Theme,
+) -> AnyElement {
+    let accent = tone.map(|t| t.color(theme)).unwrap_or(theme.accent);
+    let wash = accent.opacity(if theme.dark { 0.13 } else { 0.08 });
     div()
         .w_full()
         .flex()
         .flex_row()
-        .items_start()
-        .gap(px(10.0))
-        .p(px(16.0))
-        .rounded(px(6.0))
-        .bg(theme.accent.opacity(if theme.dark { 0.12 } else { 0.07 }))
-        .child(div().flex_none().h(px(theme.md_line_height)).flex().items_center().child(marker))
-        .child(div().flex_1().min_w_0().child(content))
+        .items_stretch()
+        .rounded(px(crate::theme::RADIUS_CONTROL))
+        .bg(wash)
+        .overflow_hidden()
+        .child(div().w(px(3.0)).flex_none().bg(accent))
+        .child(match tone {
+            Some(tone) => div()
+                .flex_1()
+                .min_w_0()
+                .px(px(14.0))
+                .py(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(marker)
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent)
+                                .child(SharedString::from(tone.label())),
+                        ),
+                )
+                .child(content),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .px(px(14.0))
+                .py(px(12.0))
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(10.0))
+                .child(div().flex_none().h(px(theme.md_line_height)).flex().items_center().child(marker))
+                .child(div().flex_1().min_w_0().child(content)),
+        })
         .into_any_element()
+}
+
+/// A callout: a tinted panel with its icon beside the content.
+pub fn callout(marker: AnyElement, content: AnyElement, theme: &Theme) -> AnyElement {
+    callout_with_tone(None, marker, content, theme)
 }
 
 fn render_list_item(
@@ -1790,17 +1892,18 @@ fn code_copy_button(
         let key = id.clone();
         div()
             .id(id)
-            .h(px(CODE_ACTION_SIZE))
-            .px(px(6.0))
-            .rounded(px(5.0))
+            .h(px(22.0))
+            .px(px(8.0))
+            .rounded(px(crate::theme::RADIUS_PILL))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .text_size(px(10.5))
-            .text_color(theme.text_muted)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if copied { theme.success } else { theme.text_muted })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 handler(key.clone(), code_text.clone(), window, cx);
@@ -1808,23 +1911,19 @@ fn code_copy_button(
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Copy code").build(window, cx)
             })
-            // Done reads as done: the check and its word in the success
-            // green the toasts use.
-            .when(copied, |el| el.text_color(theme.success))
             .child(
                 Icon::new(if copied { Icons::Check } else { Icons::Copy })
                     .size(px(12.0))
                     .text_color(if copied { theme.success } else { theme.text_muted }),
             )
-            .when(copied, |el| el.child(SharedString::from("Copied")))
+            .child(SharedString::from(if copied { "Copied" } else { "Copy" }))
             .into_any_element()
     })
 }
 
-/// gpui-notion's code block: a bordered, tinted frame with the code inset
-/// evenly on every side. The language and the actions (copy, the diagram's
-/// source toggle) stay out of the way in the top corner until the pointer is
-/// over the block, as the editor's language button does.
+/// Editorial code block frame: a bordered, tinted container with a dedicated
+/// non-overlapping 32px top header bar (language pill left, persistent actions
+/// right) so line 1 is never obscured.
 fn code_block_frame(
     id: SharedString,
     language: Option<&str>,
@@ -1832,35 +1931,47 @@ fn code_block_frame(
     body: AnyElement,
     theme: &Theme,
 ) -> gpui_kit::Stateful<Div> {
-    let group = id.clone();
-    let corner = (language.is_some() || !actions.is_empty()).then(|| {
-        div()
-            .absolute()
-            .top(px(4.0))
-            .right(px(4.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .rounded(px(6.0))
-            .bg(theme.bg.opacity(0.85))
-            .invisible()
-            .group_hover(group.clone(), |this| this.visible())
-            .children(language.map(|lang| {
-                div()
-                    .h(px(CODE_ACTION_SIZE))
-                    .px(px(6.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(lang.to_string()))
-            }))
-            .children(actions)
-    });
+    let lang_label: SharedString = language
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or("plain text")
+        .to_string()
+        .into();
+    let header = div()
+        .w_full()
+        .h(px(32.0))
+        .flex_none()
+        .px_3()
+        .bg(theme.ink(0.025))
+        .border_b_1()
+        .border_color(theme.border.opacity(0.5))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .h(px(20.0))
+                .px(px(8.0))
+                .rounded(px(crate::theme::RADIUS_PILL))
+                .bg(theme.ink(0.055))
+                .flex()
+                .items_center()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .child(lang_label),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .children(actions),
+        );
     div()
         .id(id)
-        .group(group)
         .w_full()
         .min_w_0()
         .flex()
@@ -1868,11 +1979,10 @@ fn code_block_frame(
         .rounded(px(CODE_RADIUS))
         .bg(theme.ink(0.035))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.65))
         .overflow_hidden()
-        .relative()
+        .child(header)
         .child(body)
-        .children(corner)
 }
 
 fn render_code_block_source(

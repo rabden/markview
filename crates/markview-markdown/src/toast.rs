@@ -23,7 +23,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::Theme;
 use gpui_kit::component::notification::Notification;
@@ -40,18 +40,18 @@ const MAX_WIDTH: f32 = 400.0;
 const BOTTOM_MARGIN: f32 = 22.0;
 const TEXT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 20.0;
-/// The kind icon, and the close button's round plate.
-const ICON_SIZE: f32 = 16.0;
+/// The circular tonal icon disc behind the kind glyph, and the close plate.
+const ICON_DISC_SIZE: f32 = 22.0;
+const ICON_SIZE: f32 = 13.0;
 const CLOSE_GLYPH: f32 = 11.0;
-/// From the card's edge to the icon, and to the close button: the same on
-/// top as at the side.
-const INSET: f32 = 8.0;
-/// Between an icon and the text beside it.
+/// From the card's edge to the icon disc, and to the close button.
+const INSET: f32 = 6.0;
+/// Between the icon disc and the text beside it.
 const GAP: f32 = 8.0;
-/// The one-line capsule: an icon with `INSET` above and below.
-const HEIGHT: f32 = INSET * 2.0 + ICON_SIZE;
+/// The one-line capsule: an icon disc with `INSET` above and below.
+const HEIGHT: f32 = INSET * 2.0 + ICON_DISC_SIZE;
 /// Where text beside the icons starts and stops, from either edge.
-const BESIDE: f32 = INSET + ICON_SIZE + GAP;
+const BESIDE: f32 = INSET + ICON_DISC_SIZE + GAP;
 /// The opened toast: the message's own row, inset like the header's icons
 /// optically (text needs a little more air than an icon).
 const OPEN_PAD_X: f32 = 10.0;
@@ -61,6 +61,10 @@ const RADIUS: f32 = HEIGHT / 2.0;
 /// The card's hairline; pieces are placed inside it.
 const BORDER: f32 = 1.0;
 const OPEN_RADIUS: f32 = 14.0;
+/// Bottom auto-dismiss progress hairline height.
+const PROGRESS_HEIGHT: f32 = 2.0;
+/// Matches gpui-component's `NotificationList` autohide timeout (5 seconds).
+const AUTO_HIDE_SECS: f32 = 5.0;
 /// How long the pointer rests on a cut-off toast before it opens.
 const HOVER_OPEN: Duration = Duration::from_secs(3);
 
@@ -117,6 +121,9 @@ struct State {
     hover_epoch: u64,
     /// 0 for one line, 1 for opened.
     morph: SpringValue,
+    /// Active (unhovered) display time elapsed, for the bottom progress hairline.
+    elapsed_secs: f32,
+    last_tick: Instant,
 }
 
 /// A toast of `kind` saying `message`.
@@ -129,6 +136,8 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
         hovered: false,
         hover_epoch: 0,
         morph: SpringValue::new(0.0),
+        elapsed_secs: 0.0,
+        last_tick: Instant::now(),
     }));
     Notification::new()
         .bare(true)
@@ -170,18 +179,30 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .max(1);
             let open_h = OPEN_TEXT_TOP + lines as f32 * LINE_HEIGHT + OPEN_PAD_BOTTOM;
 
-            let t = {
+            let (t, progress) = {
                 let mut s = state.borrow_mut();
                 if !cut {
                     s.open = false;
                 }
+                let now = Instant::now();
+                let dt = now.duration_since(s.last_tick).as_secs_f32().min(0.1);
+                s.last_tick = now;
+                if !s.hovered && !p.reduce_motion {
+                    s.elapsed_secs = (s.elapsed_secs + dt).min(AUTO_HIDE_SECS);
+                }
+                let progress = if p.reduce_motion {
+                    1.0
+                } else {
+                    (1.0 - s.elapsed_secs / AUTO_HIDE_SECS).clamp(0.0, 1.0)
+                };
                 let target = if s.open { 1.0 } else { 0.0 };
                 let t = s.morph.step(target, p.reduce_motion);
-                if s.morph.moving() {
+                let counting = !s.hovered && !p.reduce_motion && progress > 0.0;
+                if s.morph.moving() || counting {
                     window.request_animation_frame();
                     cx.notify();
                 }
-                t
+                (t, progress)
             };
             // Size and position may overshoot a hair with the spring; the
             // fades may not.
@@ -191,20 +212,16 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
             let card_w = lerp(closed_w, MAX_WIDTH).max(HEIGHT);
             let card_h = lerp(HEIGHT, open_h).max(HEIGHT);
             let radius = lerp(RADIUS, OPEN_RADIUS);
-            let (bg, border) = if p.dark {
-                (hsla(240.0 / 360.0, 0.04, 0.17, 1.0), hsla(0.0, 0.0, 1.0, 0.10))
-            } else {
-                (hsla(0.0, 0.0, 1.0, 1.0), hsla(0.0, 0.0, 0.0, 0.08))
-            };
             note.style().refine(
                 &Card::default()
                     .w(px(card_w))
                     .h(px(card_h))
                     .mx_auto()
                     .rounded(px(radius))
-                    .bg(bg)
+                    .bg(p.surface_overlay)
                     .border_1()
-                    .border_color(border)
+                    .border_color(p.floating_border())
+                    .shadow(p.floating_shadows())
                     .0,
             );
 
@@ -224,6 +241,8 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
             };
+            let inner_w = (card_w - BORDER * 2.0).max(0.0);
+            let progress_alpha = if p.reduce_motion { 0.35 } else { 0.65 };
 
             let hover_state = state.clone();
             let click_state = state.clone();
@@ -238,10 +257,23 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .overflow_hidden()
                 .rounded(px(radius))
                 .when(cut, |el| el.cursor_pointer())
-                // The kind's icon, `INSET` from the top and the left.
+                // Overhead specular top-edge rim highlight in dark mode.
+                .when(p.dark, |el| {
+                    el.child(
+                        layer(div(), 0.0, 0.0, 1.0)
+                            .w_full()
+                            .bg(p.specular_rim()),
+                    )
+                })
+                // The kind's icon in a 22x22 circular tonal disc.
                 .child(
-                    layer(div(), INSET - BORDER, INSET - BORDER, ICON_SIZE)
-                        .w(px(ICON_SIZE))
+                    layer(div(), INSET - BORDER, INSET - BORDER, ICON_DISC_SIZE)
+                        .w(px(ICON_DISC_SIZE))
+                        .rounded_full()
+                        .bg(color.opacity(0.16))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .child(Icon::new(icon).size(px(ICON_SIZE)).text_color(color)),
                 )
                 // Opened, the header names the kind between the icons.
@@ -277,9 +309,9 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 })
                 // Close, `INSET` from the top and the right.
                 .child(
-                    layer(div(), card_w - BORDER - INSET - ICON_SIZE, INSET - BORDER, ICON_SIZE)
+                    layer(div(), card_w - BORDER - INSET - ICON_DISC_SIZE, INSET - BORDER, ICON_DISC_SIZE)
                         .id("markview-toast-close")
-                        .w(px(ICON_SIZE))
+                        .w(px(ICON_DISC_SIZE))
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -294,6 +326,12 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             cx.stop_propagation();
                             this.dismiss(window, cx);
                         })),
+                )
+                // Subtle 2px bottom auto-dismiss progress hairline in normal flow.
+                .child(
+                    layer(div(), 0.0, card_h - BORDER * 2.0 - PROGRESS_HEIGHT, PROGRESS_HEIGHT)
+                        .w(px(inner_w * progress))
+                        .bg(color.opacity(progress_alpha)),
                 )
                 .when(cut, |el| {
                     el.on_click(move |_, _, cx| {

@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId,
+    ParentElement as _,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId,
     InteractiveElement as _, IntoElement, SharedString, Styled as _, div, hsla, px,
 };
 
@@ -42,17 +44,25 @@ impl Lucide {
 pub fn popover_surface(cx: &App) -> Div {
     let p = crate::theme::Palette::current(cx);
     div()
+        .relative()
+        .overflow_hidden()
         .bg(p.surface_overlay)
         .text_color(p.text)
         .rounded(px(crate::theme::RADIUS_CARD))
         .border_1()
-        .border_color(p.border.opacity(0.75))
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(12.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.14 }))
-                .blur_radius(px(32.)),
-            BoxShadow::new(px(0.), px(3.), hsla(0., 0., 0., if p.dark { 0.24 } else { 0.08 }))
-                .blur_radius(px(8.)),
-        ])
+        .border_color(p.floating_border())
+        .shadow(p.floating_shadows())
+        .when(p.dark, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(p.specular_rim()),
+            )
+        })
         .p(cx.editor_theme().rems(0.375))
 }
 

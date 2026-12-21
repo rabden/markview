@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use gpui_kit::accesskit::Role;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -344,6 +345,13 @@ pub struct SettingsDialog {
     keyboard_nav: bool,
     /// The whole dialog, never a tab stop: tells a click inside it.
     root_focus: FocusHandle,
+    /// Keyboard tab live shortcut filter input and current query text.
+    shortcut_input: Entity<InputState>,
+    shortcut_query: String,
+    /// Brief "Copied" confirmation state for the About settings path button.
+    path_copied: Rc<Cell<bool>>,
+    copy_epoch: Rc<Cell<u64>>,
+    _shortcut_sub: Subscription,
     _keystrokes: Subscription,
 }
 
@@ -353,7 +361,16 @@ impl SettingsDialog {
         let settings = Settings::load();
         let system_dark = system_dark(cx);
         let system_reduced_motion = cx.reduce_motion();
+        let shortcut_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter shortcuts…"));
+        let shortcut_input_sub = shortcut_input.clone();
         let dialog = cx.new(|cx: &mut Context<Self>| {
+            let shortcut_sub = cx.subscribe(&shortcut_input_sub, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.shortcut_query = input.read(cx).value().to_string();
+                    this.scroll.set_offset(Point::default());
+                    cx.notify();
+                }
+            });
             // Runs after a key is handled, so it also sees Tab, which the
             // window root takes before this view's own listeners.
             let keystrokes = cx.observe_keystrokes(move |this, event, _, cx| {
@@ -442,6 +459,11 @@ impl SettingsDialog {
                 focus_pending: true,
                 keyboard_nav: false,
                 root_focus: cx.focus_handle(),
+                shortcut_input,
+                shortcut_query: String::new(),
+                path_copied: Rc::new(Cell::new(false)),
+                copy_epoch: Rc::new(Cell::new(0)),
+                _shortcut_sub: shortcut_sub,
                 _keystrokes: keystrokes,
             }
         });
@@ -619,6 +641,7 @@ impl SettingsDialog {
     /// `ix` is its place on the page.
     fn card(&self, ix: usize, title: &'static str, rows: Vec<AnyElement>, p: &Palette) -> impl IntoElement {
         let len = rows.len();
+        let top_rim = p.dark.then(|| specular_rim(p));
         v_flex()
             .id(SharedString::from(format!("card-{title}")))
             .track_focus(&self.card_focus[ix])
@@ -644,6 +667,9 @@ impl SettingsDialog {
                             .relative()
                             .bg(p.surface_card)
                             .overflow_hidden()
+                            .when_some(top_rim.filter(|_| r == 0), |el, rim| {
+                                el.border_t_1().border_color(rim)
+                            })
                             .map(|el| {
                                 if len == 1 {
                                     el.rounded(px(STACK_OUTER_RADIUS))
@@ -945,7 +971,11 @@ impl SettingsDialog {
                     let active_bg = composite_over(p.surface_raised, p.element_active);
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(move |style| style.bg(active_bg))
+                        .active(move |style| style.bg(active_bg).pt(px(1.0)))
+                })
+                .when(chosen, |el| {
+                    el.cursor_pointer()
+                        .active(|style| style.opacity(0.86).pt(px(1.0)))
                 })
                 .child(*label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1050,6 +1080,7 @@ impl SettingsDialog {
             // A card under the pointer lifts a little; the chosen one is
             // already marked and stays put.
             .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover).shadow(lift.clone())))
+            .active(move |style| style.bg(p.element_active).pt(px(7.0)).pb(px(5.0)))
             .cursor_pointer()
             .when(t > 0.01 && !(focused && self.keyboard_nav), |el| {
                 el.child(
@@ -1551,39 +1582,176 @@ impl SettingsDialog {
 
     fn keyboard_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
-        SHORTCUTS
+        let query = self.shortcut_query.trim().to_lowercase();
+        let has_query = !query.is_empty();
+        let total: usize = SHORTCUTS.iter().map(|(_, rows)| rows.len()).sum();
+
+        let filtered: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = SHORTCUTS
             .iter()
-            .enumerate()
-            .map(|(ix, (group, rows))| {
-                let rows = rows
+            .filter_map(|(group, rows)| {
+                let matches: Vec<(&'static str, &'static str)> = rows
                     .iter()
-                    .map(|(label, keys)| {
-                        h_flex()
-                            .px(px(18.0))
-                            .h(px(40.0))
-                            .gap(px(12.0))
-                            .child(div().flex_1().text_size(px(13.0)).text_color(p.text).child(*label))
-                            .child(
-                                h_flex().flex_none().items_center().gap(px(4.0)).children(
-                                    keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(Kbd::new),
-                                ),
-                            )
-                            .into_any_element()
+                    .copied()
+                    .filter(|(label, keys)| {
+                        !has_query
+                            || label.to_lowercase().contains(&query)
+                            || keys.to_lowercase().contains(&query)
+                            || group.to_lowercase().contains(&query)
                     })
                     .collect();
-                self.card(ix, group, rows, &p).into_any_element()
+                (!matches.is_empty()).then_some((*group, matches))
             })
-            .collect()
+            .collect();
+        let matched: usize = filtered.iter().map(|(_, rows)| rows.len()).sum();
+
+        let filter_input = self.shortcut_input.clone();
+        let search_bar = h_flex()
+            .id("shortcut-filter-bar")
+            .h(px(40.0))
+            .px(px(14.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(px(RADIUS_PILL))
+            .bg(p.surface_card)
+            .border_1()
+            .border_color(if has_query {
+                p.accent_luminous.opacity(0.48)
+            } else {
+                p.border.opacity(0.75)
+            })
+            .when(p.dark && !has_query, |el| {
+                el.border_t_1().border_color(specular_rim(&p))
+            })
+            .child(
+                Icon::new(Icons::Search)
+                    .size(px(15.0))
+                    .text_color(if has_query { p.accent } else { p.text_muted }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Input::new(&self.shortcut_input)
+                            .id("shortcut-filter")
+                            .appearance(false),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_PILL))
+                    .bg(if has_query { p.accent_wash } else { p.surface_raised })
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if has_query { p.accent } else { p.text_muted })
+                    .child(format!("{matched} of {total}")),
+            )
+            .when(has_query, |el| {
+                let clear_input = filter_input.clone();
+                el.child(
+                    Button::new("shortcut-filter-clear")
+                        .icon(Icon::new(Icons::X))
+                        .ghost()
+                        .xsmall()
+                        .accessibility_label("Clear shortcut filter")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            clear_input.update(cx, |input, cx| input.set_value("", window, cx));
+                            this.shortcut_query.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let mut elements: Vec<AnyElement> = vec![search_bar.into_any_element()];
+
+        if filtered.is_empty() {
+            let clear_empty = self.shortcut_input.clone();
+            let raw_query = self.shortcut_query.trim().to_string();
+            elements.push(
+                v_flex()
+                    .id("shortcut-empty")
+                    .items_center()
+                    .justify_center()
+                    .py(px(40.0))
+                    .px(px(24.0))
+                    .gap(px(10.0))
+                    .rounded(px(STACK_OUTER_RADIUS))
+                    .bg(p.surface_card)
+                    .when(p.dark, |el| el.border_t_1().border_color(specular_rim(&p)))
+                    .child(
+                        div()
+                            .size(px(40.0))
+                            .rounded_full()
+                            .bg(p.surface_raised)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(Icons::Search).size(px(18.0)).text_color(p.text_faint)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child("No shortcuts match"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(p.text_muted)
+                            .child(format!("Nothing matched “{raw_query}”. Try a key like ctrl or a command name.")),
+                    )
+                    .child(
+                        Button::new("shortcut-empty-clear")
+                            .label("Clear filter")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                clear_empty.update(cx, |input, cx| input.set_value("", window, cx));
+                                this.shortcut_query.clear();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            return elements;
+        }
+
+        for (ix, (group, rows)) in filtered.into_iter().enumerate() {
+            let row_elements = rows
+                .into_iter()
+                .map(|(label, keys)| {
+                    h_flex()
+                        .px(px(18.0))
+                        .h(px(40.0))
+                        .gap(px(12.0))
+                        .child(div().flex_1().text_size(px(13.0)).text_color(p.text).child(label))
+                        .child(
+                            h_flex().flex_none().items_center().gap(px(4.0)).children(
+                                keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(Kbd::new),
+                            ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            elements.push(self.card(ix, group, row_elements, &p).into_any_element());
+        }
+        elements
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
+        let raw_path = settings_file().map(|path| path.display().to_string());
         let config = settings_file()
             .map(|path| match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
                 Some(rest) => format!("~/{}", rest.display()),
                 None => path.display().to_string(),
             })
             .unwrap_or_else(|| "Not available".into());
+        let copied = self.path_copied.get();
         let line = |label: &'static str, value: String| {
             h_flex()
                 .px(px(18.0))
@@ -1594,51 +1762,168 @@ impl SettingsDialog {
                 .child(div().flex_1().min_w_0().text_size(px(13.0)).text_color(p.text).child(value))
                 .into_any_element()
         };
-        vec![
+
+        let copy_row = h_flex()
+            .px(px(18.0))
+            .min_h(px(44.0))
+            .py(px(8.0))
+            .gap(px(12.0))
+            .items_center()
+            .child(div().w(px(120.0)).flex_none().text_size(px(13.0)).text_color(p.text_muted).child("Settings file"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(p.font_mono.clone())
+                    .text_size(px(12.0))
+                    .text_color(p.text)
+                    .child(config),
+            )
+            .when_some(raw_path, |el, path_to_copy| {
+                let path_copied = self.path_copied.clone();
+                let copy_epoch = self.copy_epoch.clone();
+                el.child(
+                    Button::new("about-copy-path")
+                        .icon(Icon::new(if copied { Icons::Check } else { Icons::Copy }))
+                        .label(if copied { "Copied" } else { "Copy path" })
+                        .ghost()
+                        .xsmall()
+                        .accessibility_label("Copy settings file path")
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path_to_copy.clone()));
+                            window.push_notification(markview_markdown::toast::done("Settings path copied"), cx);
+                            path_copied.set(true);
+                            let mine = copy_epoch.get() + 1;
+                            copy_epoch.set(mine);
+                            window.refresh();
+                            let (path_copied, copy_epoch) = (path_copied.clone(), copy_epoch.clone());
+                            cx.spawn(async move |cx| {
+                                cx.background_executor().timer(std::time::Duration::from_millis(2000)).await;
+                                if copy_epoch.get() == mine {
+                                    path_copied.set(false);
+                                    cx.update(|cx| cx.refresh_windows());
+                                }
+                            })
+                            .detach();
+                        }),
+                )
+            })
+            .into_any_element();
+
+        let spec_chip = |label: &'static str, value: &'static str| {
             h_flex()
-                .gap(px(16.0))
-                .items_center()
-                .child(
-                    div()
-                        .size(px(52.0))
-                        .flex_none()
-                        .rounded(px(14.0))
-                        .bg(gpui_kit::linear_gradient(
-                            135.0,
-                            gpui_kit::linear_color_stop(p.accent_wash, 0.0),
-                            gpui_kit::linear_color_stop(p.accent_glow, 1.0),
-                        ))
-                        .border_1()
-                        .border_color(p.accent_luminous.opacity(0.32))
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(4.0), p.accent_luminous.opacity(0.22))
-                                .blur_radius(px(16.0))
-                                .spread_radius(px(-2.0)),
-                            BoxShadow::new(px(0.0), px(1.0), p.accent.opacity(0.14))
-                                .blur_radius(px(3.0)),
-                        ])
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.accent)),
-                )
-                .child(
-                    v_flex()
-                        .gap(px(2.0))
-                        .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("markview"))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(p.text_muted)
-                                .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-                        ),
-                )
-                .into_any_element(),
+                .gap(px(5.0))
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_PILL))
+                .bg(p.surface_card.opacity(if p.dark { 0.72 } else { 0.85 }))
+                .border_1()
+                .border_color(p.border.opacity(0.65))
+                .text_size(px(11.5))
+                .child(div().text_color(p.text_faint).child(label))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text).child(value))
+        };
+
+        let hero_card = v_flex()
+            .id("about-hero")
+            .relative()
+            .p(px(22.0))
+            .gap(px(16.0))
+            .rounded(px(STACK_OUTER_RADIUS))
+            .overflow_hidden()
+            .bg(gpui_kit::linear_gradient(
+                135.0,
+                gpui_kit::linear_color_stop(p.accent_wash, 0.0),
+                gpui_kit::linear_color_stop(p.surface_card, 1.0),
+            ))
+            .border_1()
+            .border_color(if p.dark {
+                specular_rim(&p)
+            } else {
+                p.accent_luminous.opacity(0.22)
+            })
+            .child(
+                h_flex()
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(54.0))
+                            .flex_none()
+                            .rounded(px(15.0))
+                            .bg(gpui_kit::linear_gradient(
+                                135.0,
+                                gpui_kit::linear_color_stop(p.accent_wash, 0.0),
+                                gpui_kit::linear_color_stop(p.accent_glow, 1.0),
+                            ))
+                            .border_1()
+                            .border_color(p.accent_luminous.opacity(0.36))
+                            .shadow(vec![
+                                BoxShadow::new(px(0.0), px(4.0), p.accent_luminous.opacity(0.24))
+                                    .blur_radius(px(16.0))
+                                    .spread_radius(px(-2.0)),
+                                BoxShadow::new(px(0.0), px(1.0), p.accent.opacity(0.16))
+                                    .blur_radius(px(3.0)),
+                            ])
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.accent)),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(px(5.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("markview"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.accent.opacity(if p.dark { 0.22 } else { 0.14 }))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .line_height(px(18.0))
+                                    .text_color(p.text_muted)
+                                    .child("A quiet, native Markdown workspace — read cleanly, edit in place."),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(spec_chip("Engine", "Rust"))
+                    .child(spec_chip("Renderer", "GPUI + gpui-kit"))
+                    .child(spec_chip("Platform", std::env::consts::OS)),
+            );
+
+        vec![
+            hero_card.into_any_element(),
             self.card(
                 0,
                 "Details",
                 vec![
-                    line("Settings file", config),
+                    copy_row,
                     line("License", "MIT".into()),
                     line("Fonts", "Geist and the reading fonts, under the SIL Open Font License.".into()),
                     line("Built with", "GPUI and gpui-kit.".into()),
@@ -1761,6 +2046,7 @@ impl Render for SettingsDialog {
             .chain([
                 self.language_select.read(cx).focus_handle().clone(),
                 self.text_stepper.read(cx).focus_handle().clone(),
+                self.shortcut_input.read(cx).focus_handle(cx),
             ])
             .collect();
         let root = self.root_focus.clone();
@@ -1787,6 +2073,7 @@ impl Render for SettingsDialog {
                     }
                 });
             })
+            .relative()
             .h(px(height))
             .w_full()
             .items_start()
@@ -1802,6 +2089,17 @@ impl Render for SettingsDialog {
                     .blur_radius(px(12.0)),
             ])
             .overflow_hidden()
+            .when(p.dark, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(RADIUS_DIALOG))
+                        .right(px(RADIUS_DIALOG))
+                        .h(px(1.0))
+                        .bg(specular_rim(&p)),
+                )
+            })
             .child(self.render_nav(window, cx))
             .child(
                 div()
@@ -2004,12 +2302,22 @@ fn language_choices(languages: &[markview_markdown::spell::Language], system: &s
     choices
 }
 
-/// A few lines in the document's own fonts and sizes, so the Reading
-/// choices show their effect without leaving the dialog.
+/// Subtle top-edge catchlight in dark mode; crisp border tone in light mode.
+fn specular_rim(p: &Palette) -> Hsla {
+    if p.dark {
+        hsla(0.0, 0.0, 1.0, 0.16)
+    } else {
+        p.border.opacity(0.75)
+    }
+}
+
+/// Framed paper specimen nested in a `p.shell_bg` well mirroring the main app
+/// shell, so every Reading choice shows its live effect in context.
 fn sample(p: &Palette) -> impl IntoElement {
     let code = |text: &'static str| {
         div()
-            .px(px(4.0))
+            .px(px(5.0))
+            .py(px(1.0))
             .rounded(px(4.0))
             .bg(p.code_wash)
             .text_color(p.code_text)
@@ -2017,39 +2325,139 @@ fn sample(p: &Palette) -> impl IntoElement {
             .text_size(px(p.code_text_size))
             .child(text)
     };
-    v_flex()
+    let min_w = CONTENT_WIDTHS.iter().map(|(w, _)| *w).fold(f32::INFINITY, f32::min);
+    let max_w = CONTENT_WIDTHS.iter().map(|(w, _)| *w).fold(0.0_f32, f32::max);
+    let width_ratio = if max_w > min_w {
+        0.48 + 0.52 * ((p.content_width - min_w) / (max_w - min_w)).clamp(0.0, 1.0)
+    } else {
+        0.75
+    };
+    let h_size = p.md_text_size * 1.4;
+    let footer_meta = format!("{}  ·  {}  ·  {}", p.font_heading, p.font_body, p.font_mono);
+
+    div()
         .id("reading-sample")
         .role(Role::Figure)
-        .aria_label("Sample text in the chosen fonts and size")
-        .px(px(20.0))
-        .py(px(16.0))
-        .gap(px(6.0))
+        .aria_label("Sample document preview in the chosen fonts, size, and reading width")
+        .p(px(14.0))
+        .bg(p.shell_bg)
         .overflow_hidden()
         .child(
-            div()
-                .font_family(p.font_heading.clone())
-                .text_size(px(p.md_text_size * 1.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text)
-                .line_height(px(p.md_text_size * 1.5 * 1.25))
-                .child("A quiet place to read"),
-        )
-        .child(
-            div()
-                .font_family(p.font_body.clone())
-                .text_size(px(p.md_text_size))
-                .line_height(px(p.md_line_height))
-                .text_color(p.text)
-                .child("Markdown opens ready to read, and edits in place."),
-        )
-        .child(
-            h_flex()
-                .font_family(p.font_body.clone())
-                .text_size(px(p.md_text_size))
-                .line_height(px(p.md_line_height))
-                .text_color(p.text)
-                .child("Code reads like\u{a0}")
-                .child(code("cargo run")),
+            v_flex()
+                .relative()
+                .w_full()
+                .rounded(px(14.0))
+                .bg(p.bg)
+                .border_1()
+                .border_color(if p.dark {
+                    specular_rim(p)
+                } else {
+                    p.border.opacity(0.8)
+                })
+                .shadow(vec![
+                    BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.32 } else { 0.06 }))
+                        .blur_radius(px(14.0))
+                        .spread_radius(px(-2.0)),
+                ])
+                .px(px(20.0))
+                .py(px(16.0))
+                .gap(px(10.0))
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_faint)
+                                .child("DOCUMENT PREVIEW"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.surface_card)
+                                .border_1()
+                                .border_color(p.border.opacity(0.65))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_muted)
+                                .child(format!("{:.0} px · {:.0} px", p.md_text_size, p.content_width)),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(p.font_heading.clone())
+                        .text_size(px(h_size))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .line_height(px(h_size * 1.24))
+                        .child("A quiet place to read"),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .font_family(p.font_body.clone())
+                        .text_size(px(p.md_text_size))
+                        .line_height(px(p.md_line_height))
+                        .text_color(p.text)
+                        .child("Markdown opens ready to read, with ")
+                        .child(
+                            div()
+                                .text_color(p.accent)
+                                .border_b_1()
+                                .border_color(p.accent.opacity(0.45))
+                                .child("live typography"),
+                        )
+                        .child(" and inline code like\u{a0}")
+                        .child(code("cargo run"))
+                        .child("."),
+                )
+                .child(
+                    div()
+                        .border_l_2()
+                        .border_color(p.accent)
+                        .pl(px(10.0))
+                        .py(px(2.0))
+                        .font_family(p.font_body.clone())
+                        .text_size(px((p.md_text_size - 1.0).max(11.0)))
+                        .line_height(px(p.md_line_height * 0.94))
+                        .text_color(p.text_muted)
+                        .child("Good typography stays out of the way of the words."),
+                )
+                .child(
+                    v_flex()
+                        .pt(px(6.0))
+                        .gap(px(6.0))
+                        .border_t_1()
+                        .border_color(p.border.opacity(0.5))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.surface_raised)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(width_ratio))
+                                        .rounded(px(RADIUS_PILL))
+                                        .bg(p.accent.opacity(0.78)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(p.text_faint)
+                                .child(footer_meta),
+                        ),
+                ),
         )
 }
 
