@@ -30,7 +30,7 @@ mod sidebar;
 mod outline;
 #[path = "drafts_menu.rs"]
 mod drafts_menu;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
 
 /// zeron's title bar height, raised for concentric clearance inside RADIUS_SHEET.
 const HEADER_HEIGHT: f32 = 44.;
@@ -368,10 +368,10 @@ fn library_name(path: &Path) -> String {
 }
 
 /// A library row's box, the same for drafts and files: a fixed height that
-/// a long list never squeezes, and the accent wash on the open one. The
-/// hover wash is drawn under it by the list's hover layer (`crate::hover`),
-/// so it is relatively placed and carries no hover style of its own.
+/// a long list never squeezes, and the accent wash on the open one. Carries
+/// an immediate M3 hover wash for non-active rows.
 pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> Stateful<Div> {
+    let hover = p.element_hover;
     h_flex()
         .id(id)
         .relative()
@@ -381,6 +381,7 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
         .gap(px(9.0))
         .rounded(px(RADIUS_PILL))
         .cursor_pointer()
+        .when(!current, |this| this.hover(move |style| style.bg(hover)))
         .active(|style| style.opacity(0.84))
         .when(current, |this| this.bg(p.secondary_container))
 }
@@ -390,14 +391,14 @@ fn library_section(label: &'static str, p: &Palette) -> Div {
     h_flex()
         .flex_none()
         .px(px(12.0))
-        .pt(px(10.0))
-        .pb(px(4.0))
+        .pt(px(14.0))
+        .pb(px(5.0))
         .items_center()
         .child(
             div()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_faint)
+                .text_color(p.text_muted)
                 .child(label),
         )
 }
@@ -1465,7 +1466,8 @@ impl Workspace {
                     });
                 })
             };
-            menu.item(item("Open", RecentAction::Open))
+            let menu = menu
+                .item(item("Open", RecentAction::Open))
                 .item(item(if is_pinned { "Unpin" } else { "Pin to top" }, RecentAction::TogglePin))
                 .item(item("Rename…", RecentAction::Rename))
                 .item(item("Show in folder", RecentAction::ShowInFolder))
@@ -1473,10 +1475,30 @@ impl Workspace {
                 .separator()
                 .item(item("Move up", RecentAction::MoveUp).disabled(first))
                 .item(item("Move down", RecentAction::MoveDown).disabled(last))
+                .separator();
+            let menu = if changed {
+                menu.item(item("Discard unsaved changes…", RecentAction::DiscardChanges))
+            } else {
+                menu
+            };
+            menu.item(item("Remove from library", RecentAction::RemoveFromList))
                 .separator()
-                .item(item("Discard unsaved changes…", RecentAction::DiscardChanges).disabled(!changed))
-                .item(item("Remove from library", RecentAction::RemoveFromList))
-                .item(item("Delete file…", RecentAction::Delete))
+                .item(
+                    PopupMenuItem::element(|_, cx| {
+                        div().text_color(Palette::of(cx).danger).child("Delete file…")
+                    })
+                    .on_click({
+                        let this = this.clone();
+                        let path = menu_path.clone();
+                        move |_, window, cx| {
+                            let this = this.clone();
+                            let path = path.clone();
+                            window.defer(cx, move |window, cx| {
+                                _ = this.update(cx, |this, cx| this.recent_action(RecentAction::Delete, path, window, cx));
+                            });
+                        }
+                    }),
+                )
         });
         let dismiss = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.recent_menu = None;
@@ -1787,24 +1809,24 @@ impl Workspace {
         if in_card {
             list("recents-list")
                 .track_scroll(&self.recents_scroll)
-                .px(px(8.))
+                .px(px(12.))
                 .pb(px(8.))
                 .children(elements)
                 .into_any_element()
         } else {
             list("sidebar-library")
                 .track_scroll(&self.sidebar_scroll)
-                .px(px(8.))
+                .px(px(12.))
                 .pb(px(8.))
                 .when(!show_headers, |el| {
                     el.child(
                         div()
                             .px(px(12.))
                             .pt(px(14.))
-                            .pb(px(4.))
+                            .pb(px(5.))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_faint)
+                            .text_color(p.text_muted)
                             .child("Library"),
                     )
                 })
@@ -1851,8 +1873,6 @@ impl Workspace {
                     .size(px(15.0))
                     .text_color(if current {
                         p.on_secondary_container
-                    } else if pinned {
-                        p.accent
                     } else {
                         p.text_muted
                     }),
@@ -1891,9 +1911,7 @@ impl Workspace {
                     .child(
                         Icon::new(Icons::Pin)
                             .size(px(12.5))
-                            .text_color(if pinned {
-                                p.accent
-                            } else if current {
+                            .text_color(if current {
                                 p.on_secondary_container
                             } else {
                                 p.text_muted
@@ -2112,13 +2130,13 @@ impl Workspace {
     /// fills with `p.secondary_container` / `p.on_secondary_container` and
     /// the inactive side stays transparent.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const HEIGHT: f32 = 28.0;
-        const TRACK_PAD: f32 = 3.0;
+        const HEIGHT: f32 = 26.0;
+        const TRACK_PAD: f32 = 2.0;
         const TEXT: f32 = 13.0;
         const ICON: f32 = 14.0;
         const GAP: f32 = 6.0;
         const PAD_X: f32 = 13.0;
-        const SQUARE: f32 = 30.0;
+        const SQUARE: f32 = HEIGHT;
         const GROUP_GAP: f32 = 2.0;
         const INNER_REST: f32 = 8.0;
         const PILL_MORPH: f32 = HEIGHT / 2.0;
@@ -2205,10 +2223,10 @@ impl Workspace {
                 .when(!chosen, |el| {
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(|style| style.opacity(0.84).mt(px(0.5)).mb(px(-0.5)))
+                        .active(|style| style.opacity(0.84))
                 })
                 .when(chosen, |el| {
-                    el.active(|style| style.opacity(0.92).mt(px(0.5)).mb(px(-0.5)))
+                    el.active(|style| style.opacity(0.92))
                 })
                 .child(Icon::new(icon).size(px(ICON)).text_color(ink))
                 .when(labeled, |el| el.child(label))
@@ -2380,6 +2398,8 @@ impl Workspace {
                                             .id("header-filename")
                                             .max_w_full()
                                             .min_w_0()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
                                             .gap(px(7.))
                                             .items_center()
                                             .child(
@@ -2397,10 +2417,10 @@ impl Workspace {
                                                     .px(px(7.))
                                                     .py(px(1.5))
                                                     .rounded(px(RADIUS_PILL))
-                                                    .bg(p.secondary_container.opacity(0.65))
+                                                    .bg(p.ink(0.06))
                                                     .text_size(px(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.on_secondary_container)
+                                                    .text_color(p.text_muted)
                                                     .child("Draft"),
                                             )
                                             .tooltip(|window, cx| {
@@ -2423,34 +2443,11 @@ impl Workspace {
                                             )
                                         })
                                         .child(filename)
-                                        .when(roomy && self.word_count > 0, |this| {
-                                            let words = self.word_count;
-                                            let mins = self.reading_mins;
-                                            let stats_tip = format!("{words} words · ~{mins} min read (220 wpm)");
-                                            this.child(
-                                                h_flex()
-                                                    .id("header-reading-stats")
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .text_size(px(11.5))
-                                                    .text_color(p.text_faint)
-                                                    .tooltip(move |window, cx| {
-                                                        Tooltip::new(stats_tip.clone()).build(window, cx)
-                                                    })
-                                                    .child(format!("~{mins} min · {words} w")),
-                                            )
-                                        })
                                 }
-                                None => this.child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text)
-                                        .child("markview"),
-                                ),
+                                None => this,
                             }),
                     )
-                    // Right: the Preview / Edit switch, recents and
+                    // Right: reading stats, Preview / Edit switch, recents and
                     // settings.
                     .child(
                         h_flex()
@@ -2458,7 +2455,31 @@ impl Workspace {
                             .items_center()
                             .gap(px(2.))
                             .when(self.doc.is_some(), |this| {
-                                this.child(h_flex().mr(px(6.)).child(mode_tabs))
+                                this.child(
+                                    h_flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .mr(px(6.))
+                                        .when(roomy && self.word_count > 0, |el| {
+                                            let words = self.word_count;
+                                            let mins = self.reading_mins;
+                                            let stats_tip = format!("{words} words · ~{mins} min read (220 wpm)");
+                                            el.child(
+                                                h_flex()
+                                                    .id("header-reading-stats")
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.text_muted)
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(stats_tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(format!("~{mins} min · {words} w")),
+                                            )
+                                        })
+                                        .child(mode_tabs),
+                                )
                             })
                             .when(self.has_library(), |this| {
                                 this.child(
@@ -2698,7 +2719,9 @@ impl Workspace {
     fn render_welcome(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let top_bar = p.layout == Layout::TopBar;
-        let show_library = top_bar && !self.recents_shown && !self.library.is_empty();
+        let show_actions = top_bar || !self.sidebar_open;
+        let show_library = (top_bar && !self.recents_shown || !top_bar && !self.sidebar_open)
+            && !self.library.is_empty();
         // Rise 8px into place while fading up; the margins give the space
         // back so the rest of the layout never moves.
         let d = 8. * (1. - progress);
@@ -2721,20 +2744,14 @@ impl Workspace {
                             .gap(px(16.))
                             .child(
                                 div()
-                                    .size(px(56.))
-                                    .rounded(px(RADIUS_CARD))
-                                    .bg(linear_gradient(
-                                        135.0,
-                                        linear_color_stop(p.accent_luminous, 0.0),
-                                        linear_color_stop(p.accent, 1.0),
-                                    ))
-                                    .border_1()
-                                    .border_color(p.accent_glow)
+                                    .size(px(64.))
+                                    .rounded(px(20.))
+                                    .bg(p.primary_container)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .flex_none()
-                                    .child(Icon::new(Icons::BookOpenText).size(px(26.)).text_color(p.on_accent)),
+                                    .child(Icon::new(Icons::BookOpenText).size(px(28.)).text_color(p.on_primary_container)),
                             )
                             .child(
                                 v_flex()
@@ -2754,10 +2771,37 @@ impl Workspace {
                                             .text_color(p.text_muted)
                                             .text_center()
                                             .child("Read Markdown cleanly. Edit it like a Notion page."),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .mt(px(4.))
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .text_color(p.text_faint)
+                                            .child(kbd_chip(
+                                                if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" },
+                                                &p,
+                                            ))
+                                            .child("New")
+                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
+                                            .child(kbd_chip(
+                                                if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" },
+                                                &p,
+                                            ))
+                                            .child("Open")
+                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
+                                            .child(kbd_chip(
+                                                if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" },
+                                                &p,
+                                            ))
+                                            .child("Search")
+                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
+                                            .child("Drop .md"),
                                     ),
                             ),
                     )
-                    .when(top_bar, |this| {
+                    .when(show_actions, |this| {
                         this.child(
                             h_flex()
                                 .p(px(5.))
@@ -2765,46 +2809,90 @@ impl Workspace {
                                 .items_center()
                                 .rounded(px(RADIUS_PILL))
                                 .bg(p.surface_card)
-                                .child(
-                                    h_flex()
-                                        .id("welcome-open")
-                                        .h(px(40.))
-                                        .px(px(18.))
-                                        .gap(px(8.))
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(RADIUS_PILL))
-                                        .bg(p.accent)
-                                        .text_color(p.on_accent)
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .cursor_pointer()
-                                        .hover(|style| style.opacity(0.92))
-                                        .active(|style| style.opacity(0.84))
-                                        .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.on_accent))
-                                        .child("Open Markdown file")
-                                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
-                                )
-                                .child(
-                                    h_flex()
-                                        .id("welcome-new")
-                                        .h(px(40.))
-                                        .px(px(18.))
-                                        .gap(px(8.))
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(RADIUS_PILL))
-                                        .bg(p.primary_container)
-                                        .text_color(p.on_primary_container)
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .cursor_pointer()
-                                        .hover(|style| style.opacity(0.92))
-                                        .active(|style| style.opacity(0.84))
-                                        .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
-                                        .child("New file")
-                                        .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
-                                ),
+                                .when(top_bar, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .id("welcome-open")
+                                            .h(px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.accent)
+                                            .text_color(p.on_accent)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.on_accent))
+                                            .child("Open Markdown file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("welcome-new")
+                                            .h(px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.primary_container)
+                                            .text_color(p.on_primary_container)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
+                                            .child("New file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                                    )
+                                })
+                                .when(!top_bar, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .id("welcome-new")
+                                            .h(px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.primary_container)
+                                            .text_color(p.on_primary_container)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
+                                            .child("New file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("welcome-open")
+                                            .h(px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.surface_raised)
+                                            .text_color(p.text)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.text))
+                                            .child("Open")
+                                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                                    )
+                                }),
                         )
                     })
                     .when(show_library, |this| {
@@ -3377,7 +3465,7 @@ impl Workspace {
                 );
             }
             let is_selected = ix == selected;
-            let hover_bg = p.element_hover;
+            let hover_bg = p.ink(if p.dark { 0.04 } else { 0.03 });
             let base_color = if is_selected { p.on_secondary_container } else { p.text };
             let base_weight = if is_selected { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             let label_el = highlighted_label(&item.label, &item.highlights, base_color, base_weight, &p);
@@ -3385,11 +3473,11 @@ impl Workspace {
             rows.push(
                 h_flex()
                     .id(("palette-item", ix))
-                    .h(px(40.))
+                    .h(px(38.))
                     .px(px(12.))
                     .gap(px(10.))
                     .items_center()
-                    .rounded(px(RADIUS_PILL))
+                    .rounded(px(RADIUS_CONTROL))
                     .cursor_pointer()
                     .when(is_selected, |el| el.bg(p.secondary_container))
                     .when(!is_selected, |el| el.hover(move |style| style.bg(hover_bg)))
@@ -3454,11 +3542,11 @@ impl Workspace {
                 .on_action(cx.listener(Self::on_palette_cancel))
                 .absolute()
                 .inset_0()
-                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.34 } else { 0.14 }))
+                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.50 } else { 0.22 }))
                 .flex()
                 .items_start()
                 .justify_center()
-                .pt(px(96.))
+                .pt(px(88.))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
@@ -3467,11 +3555,11 @@ impl Workspace {
                     v_flex()
                         .id("command-palette")
                         .relative()
-                        .w(px(520.))
-                        .max_h(px(440.))
+                        .w(px(560.))
+                        .max_h(px(460.))
                         .max_w_full()
                         .overflow_hidden()
-                        .rounded(px(RADIUS_SHEET))
+                        .rounded(px(RADIUS_DIALOG))
                         .bg(p.surface_overlay)
                         .border_1()
                         .border_color(p.floating_border())
@@ -3481,18 +3569,21 @@ impl Workspace {
                         .child(
                             h_flex()
                                 .flex_none()
-                                .h(px(50.))
+                                .h(px(52.))
                                 .px(px(16.))
                                 .gap(px(10.))
                                 .items_center()
+                                .border_b_1()
+                                .border_color(p.ink(if p.dark { 0.06 } else { 0.08 }))
                                 .child(Icon::new(Icons::Search).flex_none().size(px(16.)).text_color(p.text_muted))
-                                .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false))),
+                                .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false)))
+                                .child(kbd_chip("Esc", &p)),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_h_0()
-                                .max_h(px(390.))
+                                .max_h(px(408.))
                                 .relative()
                                 .child(
                                     v_flex()
@@ -3500,8 +3591,22 @@ impl Workspace {
                                         .size_full()
                                         .overflow_y_scroll()
                                         .p(px(8.))
+                                        .pb(px(10.))
                                         .gap(px(1.))
                                         .children(rows),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(18.))
+                                        .bg(linear_gradient(
+                                            0.0,
+                                            linear_color_stop(p.surface_overlay, 0.0),
+                                            linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
+                                        )),
                                 ),
                         ),
                 )

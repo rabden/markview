@@ -311,12 +311,12 @@ impl Palette {
         let accent_luminous = a.accent.luminous(true);
         let strong = mix(accent, black(), 0.18);
         let text = hex_hsla(0xf0f1f4);
-        let shell_bg = tint_neutral(0.045, accent.h, 0.06);
+        let shell_bg = tint_neutral(0.055, accent.h, 0.06);
         let bg = hex_hsla(0x131417);
-        let surface = tint_neutral(0.068, accent.h, 0.06);
-        let surface_card = tint_neutral(0.112, accent.h, 0.065);
-        let surface_raised = tint_neutral(0.142, accent.h, 0.07);
-        let surface_overlay = tint_neutral(0.168, accent.h, 0.075);
+        let surface = shell_bg;
+        let surface_card = tint_neutral(0.125, accent.h, 0.065);
+        let surface_raised = tint_neutral(0.175, accent.h, 0.07);
+        let surface_overlay = tint_neutral(0.215, accent.h, 0.075);
         let primary_container = hsla(accent.h, (accent.s * 0.54).min(0.64), 0.23, 1.0);
         let on_primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.82).min(0.92), 0.88, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.42).min(0.52), 0.19, 1.0);
@@ -335,7 +335,7 @@ impl Palette {
             border_strong: hsla(0.0, 0.0, 1.0, 0.14),
             text,
             text_muted: hex_hsla(0x9ea2ad),
-            text_faint: hex_hsla(0x6e727d),
+            text_faint: hex_hsla(0x858a96),
             solid: text,
             on_solid: shell_bg,
             accent,
@@ -381,11 +381,11 @@ impl Palette {
         let accent = a.accent.color(false);
         let accent_luminous = a.accent.luminous(false);
         let text = hex_hsla(0x1b1e24);
-        let shell_bg = tint_neutral(0.965, accent.h, 0.055);
-        let surface = tint_neutral(0.960, accent.h, 0.055);
-        let surface_card = tint_neutral(0.945, accent.h, 0.065);
-        let surface_raised = tint_neutral(0.985, accent.h, 0.035);
-        let surface_overlay = tint_neutral(0.994, accent.h, 0.025);
+        let shell_bg = tint_neutral(0.955, accent.h, 0.05);
+        let surface = shell_bg;
+        let surface_card = tint_neutral(0.925, accent.h, 0.055);
+        let surface_raised = tint_neutral(0.978, accent.h, 0.03);
+        let surface_overlay = tint_neutral(0.994, accent.h, 0.02);
         let primary_container = hsla(accent_luminous.h, (accent_luminous.s * 0.76).min(0.88), 0.90, 1.0);
         let on_primary_container = hsla(accent.h, (accent.s * 0.92).min(0.96), 0.26, 1.0);
         let secondary_container = hsla(accent.h, (accent.s * 0.68).min(0.82), 0.92, 1.0);
@@ -404,7 +404,7 @@ impl Palette {
             border_strong: hsla(0.0, 0.0, 0.0, 0.12),
             text,
             text_muted: hex_hsla(0x525866),
-            text_faint: hex_hsla(0x747b8a),
+            text_faint: hex_hsla(0x5e6574),
             solid: hex_hsla(0x181b20),
             on_solid: hex_hsla(0xffffff),
             accent,
@@ -420,7 +420,7 @@ impl Palette {
             selection: accent_luminous.opacity(0.20),
             caret: accent,
             code_text: accent,
-            code_wash: accent_luminous.opacity(0.10),
+            code_wash: accent_luminous.opacity(0.13),
             mark_wash: gpui_kit::hsla(0.14, 0.95, 0.55, 0.38),
             danger,
             warning: oklch(0.555, 0.163, 48.998),

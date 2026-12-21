@@ -107,12 +107,14 @@ impl Render for HoverLayer {
         }
 
         let target_opacity = if active_row.is_some() { 1.0 } else { 0.0 };
-        let opacity_frame = self.effects_opacity.sample(
-            Motion::new(MotionTarget::default().opacity(target_opacity))
-                .initial(MotionTarget::default().opacity(0.0))
-                .transition(motion::effects()),
-            reduced,
-        );
+        let opacity_motion = Motion::new(MotionTarget::default().opacity(target_opacity))
+            .transition(motion::effects());
+        let opacity_motion = if !was_visible && active_row.is_some() {
+            opacity_motion.initial(MotionTarget::default().opacity(1.0))
+        } else {
+            opacity_motion.initial(MotionTarget::default().opacity(0.0))
+        };
+        let opacity_frame = self.effects_opacity.sample(opacity_motion, reduced);
         let alpha = opacity_frame.target().alpha();
 
         let Some(anchor) = self.last_rect else {

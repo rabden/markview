@@ -2,14 +2,14 @@
 //! opens: turn into, link and color.
 
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, hsla, px,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
+    IntoElement, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
 };
 
 use super::actions;
@@ -102,12 +102,7 @@ impl super::view::NotionEditor {
             .text_color(p.on_primary_container)
             .border_1()
             .border_color(p.on_primary_container.opacity(if p.dark { 0.16 } else { 0.10 }))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(14.), hsla(0., 0., 0., if p.dark { 0.48 } else { 0.16 }))
-                    .blur_radius(px(34.)),
-                BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.09 }))
-                    .blur_radius(px(10.)),
-            ])
+            .shadow(p.elevation_popover())
             .flex()
             .flex_row()
             .items_center()
@@ -145,20 +140,12 @@ impl super::view::NotionEditor {
             .when(!in_cell, |this| this.child(toolbar_separator(cx))
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
-                    div()
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(crate::theme::RADIUS_PILL))
-                        .text_color(p.on_primary_container)
-                        .child(
-                            Button::new("comment")
-                                .ghost()
-                                .small()
-                                .icon(ui::Lucide("message-square-plus"))
-                                .tooltip("Comment")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
-                        ),
+                    ui::toolbar_button("comment", false, cx)
+                        .child(ui::icon("message-square-plus", px(15.), p.on_primary_container))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Comment").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
                 )
             })
             .child(self.render_link_button(cx))
@@ -285,9 +272,10 @@ impl super::view::NotionEditor {
         };
         let label = if mixed { "Turn into".into() } else { self.active_block_label(cx) };
         let editor = cx.entity().downgrade();
+        let p = crate::theme::Palette::current(cx);
         Some(
             Button::new("turn-into")
-                .ghost()
+                .custom(toolbar_ghost_variant(&p, cx))
                 .small()
                 .label(label)
                 .icon(Lucide("chevron-down"))
@@ -345,8 +333,9 @@ impl super::view::NotionEditor {
 
     fn render_more_menu(&self, focus: &FocusHandle, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = focus.clone();
+        let p = crate::theme::Palette::current(cx);
         Button::new("more-marks")
-            .ghost()
+            .custom(toolbar_ghost_variant(&p, cx))
             .small()
             .icon(Lucide("ellipsis"))
             .tooltip("More formatting")
@@ -398,14 +387,14 @@ impl super::view::NotionEditor {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_highlight(None, window, cx)))
                 .into_any_element();
         }
-        toolbar_pill_wrap(false, p)
+        toolbar_pill_wrap(&p)
             .size(px(28.))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 Button::new("color")
-                    .ghost()
+                    .custom(toolbar_ghost_variant(&p, cx))
                     .small()
                     .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
                     .tooltip(if text_colors { "Color" } else { "Highlight" })
@@ -620,22 +609,20 @@ fn toolbar_separator(cx: &App) -> impl IntoElement {
         .bg(p.on_primary_container.opacity(0.16))
 }
 
-fn toolbar_pill_wrap(active: bool, p: crate::theme::Palette) -> gpui_kit::Div {
-    let (active_bg, active_fg, active_ring) = if p.dark {
-        (p.surface_overlay, p.accent, hsla(0., 0., 1., 0.14))
-    } else {
-        (p.bg, p.on_primary_container, p.on_primary_container.opacity(0.14))
-    };
+fn toolbar_ghost_variant(p: &crate::theme::Palette, cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(gpui_kit::transparent_black())
+        .foreground(p.on_primary_container)
+        .hover(p.on_primary_container.opacity(0.10))
+        .active(p.on_primary_container.opacity(0.16))
+        .shadow(false)
+}
+
+fn toolbar_pill_wrap(p: &crate::theme::Palette) -> gpui_kit::Div {
     div()
         .h(px(28.))
         .rounded(px(crate::theme::RADIUS_PILL))
-        .when(active, |this| {
-            this.bg(active_bg)
-                .text_color(active_fg)
-                .border_1()
-                .border_color(active_ring)
-        })
-        .when(!active, |this| this.text_color(p.on_primary_container))
+        .text_color(p.on_primary_container)
 }
 
 /// A palette entry: the color, then its name.

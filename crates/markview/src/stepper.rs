@@ -43,7 +43,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// The track: as the segmented controls.
-const HEIGHT: f32 = 32.0;
+const HEIGHT: f32 = 34.0;
 const RADIUS: f32 = RADIUS_PILL;
 const INSET: f32 = 2.0;
 const BUTTON_WIDTH: f32 = HEIGHT - INSET * 2.0;
@@ -180,7 +180,7 @@ impl Stepper {
     fn button(&self, delta: isize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
-        let resting = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { p.ink(0.05) };
+        let resting = p.surface_raised;
         let hover = p.element_hover;
         let sunk = p.element_active;
         div()
@@ -193,6 +193,7 @@ impl Stepper {
             .items_center()
             .justify_center()
             .text_color(if enabled { p.text } else { p.text_faint.opacity(0.6) })
+            .when(!enabled, |el| el.cursor_default())
             .when(held, |el| el.bg(sunk))
             .when(enabled && !held, |el| {
                 el.bg(resting)
@@ -267,7 +268,14 @@ impl Render for Stepper {
                         (t_clamped * 1.4).clamp(0.0, 1.0),
                     )),
             )
-            .child(div().text_size(px(12.0)).text_color(p.text_muted).child(self.unit.clone()));
+            .child(
+                div()
+                    .h(px(LINE))
+                    .line_height(px(LINE))
+                    .text_size(px(12.0))
+                    .text_color(p.text_muted)
+                    .child(self.unit.clone()),
+            );
 
         div()
             .relative()
@@ -298,7 +306,7 @@ impl Render for Stepper {
                     .h(px(HEIGHT))
                     .px(px(INSET))
                     .rounded(px(RADIUS))
-                    .bg(p.surface_raised)
+                    .bg(p.ink(0.06))
                     .child(self.button(-1, &p, cx))
                     .child(rolling)
                     .child(self.button(1, &p, cx)),

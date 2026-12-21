@@ -65,7 +65,22 @@ impl Workspace {
             menu.label("Draft, kept in markview until saved")
                 .item(item("Open", false))
                 .separator()
-                .item(item("Discard draft…", true))
+                .item(
+                    PopupMenuItem::element(|_, cx| {
+                        div().text_color(Palette::of(cx).danger).child("Discard draft…")
+                    })
+                    .on_click({
+                        let this = this.clone();
+                        let id = id.clone();
+                        move |_, window, cx| {
+                            let this = this.clone();
+                            let id = id.clone();
+                            window.defer(cx, move |window, cx| {
+                                _ = this.update(cx, |this, cx| this.confirm_discard(id, window, cx));
+                            });
+                        }
+                    }),
+                )
         });
         let dismiss = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.drafts_menu = None;
@@ -121,6 +136,7 @@ impl Workspace {
                             .when(is_current, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .child(d.title.clone()),
                     )
+                    .child(div().flex_none().w(px(22.0)))
                     .tooltip({
                         let modified = super::relative_time(d.modified);
                         move |window, cx| Tooltip::new(format!("Draft · {modified}")).build(window, cx)

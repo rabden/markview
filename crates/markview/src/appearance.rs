@@ -165,7 +165,7 @@ impl Section {
             Self::Reading => "How documents look, in Preview and Edit alike.",
             Self::Writing => "Spelling and grammar, checked on this computer while you edit.",
             Self::Keyboard => "Shortcuts. Text and block shortcuts work while editing.",
-            Self::About => "markview, a Markdown viewer and editor for Linux.",
+            Self::About => "Version, configuration, and credits.",
         }
     }
 
@@ -815,7 +815,7 @@ impl SettingsDialog {
                         .role(Role::Heading)
                         .flex_none()
                         .h(px(TOP_BAR_HEIGHT))
-                        .px(px(12.0))
+                        .px(px(14.0))
                         .flex()
                         .items_center()
                         .text_size(px(15.0))
@@ -947,13 +947,20 @@ impl SettingsDialog {
                         el.rounded(px(inner_r))
                     }
                 })
-                .bg(if chosen { p.secondary_container } else { p.surface_raised })
+                .bg(if chosen {
+                    p.secondary_container
+                } else if p.dark {
+                    p.ink(0.07)
+                } else {
+                    p.surface_raised
+                })
                 .text_size(px(SEGMENT_TEXT))
                 .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .text_color(if chosen { p.on_secondary_container } else { p.text_muted })
                 .when(!chosen, |el| {
-                    let hover_bg = composite_over(p.surface_raised, p.element_hover);
-                    let active_bg = composite_over(p.surface_raised, p.element_active);
+                    let base = if p.dark { p.ink(0.07) } else { p.surface_raised };
+                    let hover_bg = composite_over(base, p.element_hover);
+                    let active_bg = composite_over(base, p.element_active);
                     el.cursor_pointer()
                         .hover(move |style| style.bg(hover_bg).text_color(p.text))
                         .active(move |style| style.bg(active_bg).rounded(px(RADIUS_CONTROL)))
@@ -1057,8 +1064,9 @@ impl SettingsDialog {
             .p(px(6.0))
             .gap(px(6.0))
             .rounded(px(14.0))
-            .bg(if selected { p.accent_wash } else { p.surface_card })
-            .when(selected, |el| el.border_2().border_color(p.accent))
+            .bg(if selected { p.accent_wash } else { p.bg })
+            .border_2()
+            .border_color(if selected { p.accent } else { gpui_kit::transparent_black() })
             .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover)))
             .active(move |style| style.bg(p.element_active).pt(px(7.0)).pb(px(5.0)))
             .cursor_pointer()
@@ -1066,7 +1074,7 @@ impl SettingsDialog {
             .child(
                 div()
                     .w_full()
-                    .h(px(44.0))
+                    .h(px(56.0))
                     .flex_none()
                     .rounded(px(8.0))
                     .overflow_hidden()
@@ -1500,21 +1508,20 @@ impl SettingsDialog {
                         .gap_y(px(10.0))
                         .child(
                             label("Check grammar", grammar_help, &p)
-                                .when(grammar_disabled, |el| el.opacity(0.55))
+                                .when(grammar_disabled, |el| el.opacity(0.65))
                                 .flex_1()
                                 .min_w(px(180.0)),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .when(grammar_disabled, |el| el.opacity(0.45))
                                 .child(grammar),
                         )
                         .into_any_element(),
                     row(
                         "Language",
                         "English uses the built-in checker. For other languages, install the system's Hunspell dictionary, such as hunspell-fr.",
-                        language_select,
+                        div().max_w(px(260.0)).child(language_select),
                         &p,
                     )
                     .into_any_element(),
@@ -1566,9 +1573,12 @@ impl SettingsDialog {
             .gap(px(8.0))
             .items_center()
             .rounded(px(RADIUS_PILL))
-            .bg(p.surface_card)
-            .when(has_query || search_focused, |el| {
-                el.border_1().border_color(p.accent)
+            .bg(p.surface_raised)
+            .border_1()
+            .border_color(if has_query || search_focused {
+                p.accent
+            } else {
+                gpui_kit::transparent_black()
             })
             .child(
                 Icon::new(Icons::Search)
@@ -1742,19 +1752,14 @@ impl SettingsDialog {
                         } else {
                             p.surface_raised
                         })
-                        .border_1()
-                        .border_color(if copied {
-                            p.success.opacity(0.45)
-                        } else {
-                            p.border.opacity(0.75)
-                        })
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if copied { p.success } else { p.text_muted })
                         .cursor_pointer()
                         .when(!copied, |el| {
-                            let hover_bg = composite_over(p.surface_raised, p.element_hover);
-                            el.hover(move |style| style.bg(hover_bg).text_color(p.text))
+                            let hover_bg = p.secondary_container;
+                            let hover_fg = p.on_secondary_container;
+                            el.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                         })
                         .child(Icon::new(if copied { Icons::Check } else { Icons::Copy }).size(px(12.5)))
                         .child(if copied { "Copied" } else { "Copy path" })
@@ -1812,7 +1817,7 @@ impl SettingsDialog {
                     .child(
                         h_flex()
                             .gap(px(8.0))
-                            .items_baseline()
+                            .items_center()
                             .child(
                                 div()
                                     .text_size(px(20.0))
@@ -1822,7 +1827,12 @@ impl SettingsDialog {
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .px(px(7.0))
+                                    .py(px(1.5))
+                                    .rounded_full()
+                                    .bg(p.surface_raised)
+                                    .font_family(p.font_mono.clone())
+                                    .text_size(px(11.0))
                                     .text_color(p.text_muted)
                                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                             ),
@@ -1936,13 +1946,14 @@ impl Render for SettingsDialog {
 
         let close_button = div()
             .absolute()
-            .top(px(12.0))
-            .right(px(12.0))
+            .top(px(16.0))
+            .right(px(18.0))
             .child(
                 Button::new("settings-close")
                     .icon(Icon::new(Icons::X))
                     .ghost()
                     .small()
+                    .rounded_full()
                     .accessibility_label("Close settings")
                     .tooltip("Close (Esc)")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
@@ -2018,6 +2029,25 @@ impl Render for SettingsDialog {
                         }
                     }))
                     .child(motion::apply_settle(div().size_full(), frame).child(content))
+                    .when(
+                        self.scroll.max_offset().y > px(0.0)
+                            && -self.scroll.offset().y < self.scroll.max_offset().y - px(2.0),
+                        |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(px(32.0))
+                                    .bg(gpui_kit::linear_gradient(
+                                        180.0,
+                                        gpui_kit::linear_color_stop(p.bg.opacity(0.0), 0.0),
+                                        gpui_kit::linear_color_stop(p.bg, 1.0),
+                                    )),
+                            )
+                        },
+                    )
                     .when(content_focused, |el| {
                         el.child(
                             div()
@@ -2179,8 +2209,13 @@ fn language_choices(languages: &[markview_markdown::spell::Language], system: &s
         .map(|l| l.name.clone())
         .unwrap_or_else(|| system.to_string());
     let mut choices = Vec::with_capacity(languages.len() + 1);
+    let default_label = if system_name == "English (United States)" {
+        "System default (English · US)".to_string()
+    } else {
+        format!("System default ({system_name})")
+    };
     choices.push(select::Choice {
-        name: SharedString::from(format!("Same as the system ({system_name})")),
+        name: SharedString::from(default_label),
         group: None,
         family: None,
         tag: None,
@@ -2235,21 +2270,22 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     };
     parts.push(("key", key_label));
 
-    let mut row = h_flex().flex_none().items_center().gap(px(3.0));
+    let mut row = h_flex().flex_none().items_center().gap(px(2.5));
     for (ix, (kind, text)) in parts.into_iter().enumerate() {
         if ix > 0 {
-            row = row.child(div().text_size(px(10.0)).text_color(p.text_faint).child("+"));
+            row = row.child(div().text_size(px(11.0)).text_color(p.text_muted).child("+"));
         }
         let is_mod = kind == "mod";
         row = row.child(
             div()
                 .h(px(22.0))
+                .min_w(px(22.0))
                 .px(px(7.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.0))
-                .bg(p.surface_raised)
+                .bg(if p.dark { p.ink(0.09) } else { p.surface_raised })
                 .font_family(p.font_mono.clone())
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -2265,8 +2301,8 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
 fn sample(p: &Palette) -> impl IntoElement {
     let code = |text: &'static str| {
         div()
-            .px(px(5.0))
-            .py(px(1.0))
+            .px(px(4.0))
+            .py(px(0.5))
             .rounded(px(4.0))
             .bg(p.code_wash)
             .text_color(p.code_text)
@@ -2282,9 +2318,11 @@ fn sample(p: &Palette) -> impl IntoElement {
         .aria_label("Sample document preview in the chosen fonts, size, and reading width")
         .w_full()
         .rounded(px(STACK_OUTER_RADIUS))
-        .bg(p.surface_card)
-        .px(px(20.0))
-        .py(px(16.0))
+        .bg(p.bg)
+        .border_1()
+        .border_color(p.border.opacity(0.45))
+        .px(px(22.0))
+        .py(px(18.0))
         .gap(px(10.0))
         .overflow_hidden()
         .child(
@@ -2307,8 +2345,7 @@ fn sample(p: &Palette) -> impl IntoElement {
                 .child(
                     div()
                         .text_color(p.accent)
-                        .border_b_1()
-                        .border_color(p.accent.opacity(0.45))
+                        .underline()
                         .child("live typography"),
                 )
                 .child(" and inline code like\u{a0}")
@@ -2353,16 +2390,16 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
         .flex_col()
         .items_center()
         .gap(px(6.0))
-        .pt(px(10.0))
+        .pt(px(9.0))
         .bg(theme.bg)
         .child(
             div()
                 .w(px(80.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .child(bar(0.55, strong))
-                .child(bar(0.95, line))
+                .child(bar(0.95, theme.accent.opacity(0.6)))
                 .child(bar(0.8, line)),
         );
     match layout {
@@ -2375,6 +2412,9 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
                 div()
                     .h(px(14.0))
                     .flex_none()
+                    .bg(theme.surface)
+                    .border_b_1()
+                    .border_color(theme.border)
                     .flex()
                     .items_center()
                     .gap(px(3.0))

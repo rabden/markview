@@ -514,51 +514,25 @@ impl BlockSpec for Blockquote {
         _: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let theme = &ctx.theme;
+        let _ = ctx;
         let p = crate::theme::Palette::current(cx);
-        if let Some(background) = theme.quote_background {
-            return h_flex()
-                .w_full()
-                .items_stretch()
-                .bg(background)
-                .rounded_tr(px(10.))
-                .rounded_br(px(10.))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .w(px(3.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(p.accent.opacity(0.55)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .pl(px(16.))
-                        .pr(px(14.))
-                        .py(px(10.))
-                        .text_color(p.text.opacity(0.88))
-                        .child(content),
-                )
-                .into_any_element();
-        }
         h_flex()
             .w_full()
             .items_stretch()
-            .py(theme.rems(0.375))
+            .bg(p.surface_card.opacity(0.45))
+            .rounded_r(px(10.))
+            .overflow_hidden()
             .child(
                 div()
                     .w(px(3.))
                     .flex_none()
-                    .rounded_full()
                     .bg(p.accent.opacity(0.55)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .pl(px(16.))
+                    .pl(px(14.))
                     .pr(px(14.))
                     .py(px(10.))
                     .text_color(p.text.opacity(0.88))
@@ -1381,7 +1355,7 @@ fn table_frame(ctx: &BlockContext, rows: Vec<AnyElement>, cx: &mut App) -> AnyEl
     v_flex()
         .id(("table", id.0 as usize))
         .test_support()
-        .rounded(ctx.theme.radius)
+        .rounded(px(crate::theme::RADIUS_CONTROL))
         .overflow_hidden()
         .border_1()
         .border_color(if framed { cx.theme().border } else { gpui_kit::transparent_black() })
@@ -1507,7 +1481,7 @@ fn render_row(
                     .child(probe)
                     .when(picked, |this| this.bg(cx.theme().selection.opacity(0.55)))
                     .when(framed && column + 1 < columns, |this| {
-                        this.border_r_1().border_color(cx.theme().border)
+                        this.border_r_1().border_color(crate::theme::Palette::current(cx).hairline(0.04))
                     })
                     .when(fitted.is_some(), |this| {
                         this.flex().when(align == ColumnAlign::Center, |this| this.justify_center())
@@ -1538,7 +1512,9 @@ fn render_row(
         .w_full()
         .h(row_height + inset * 2.)
         .items_stretch()
-        .when(framed && header, |this| this.bg(ctx.theme.table_header_background))
+        .when(framed && header, |this| {
+            this.bg(p.surface_card.opacity(if p.dark { 0.72 } else { 0.65 }))
+        })
         .when(!header, |this| this.hover(|s| s.bg(p.ink(0.03))))
         // Header row gets a crisp border_strong bottom rule; framed rows show
         // lines under every row; bare tables only between rows.

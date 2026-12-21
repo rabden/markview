@@ -7,7 +7,7 @@
 //! A child module of `workspace`, so it reaches the workspace's own state.
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -138,7 +138,7 @@ impl Workspace {
             .id("sidebar-top")
             .h(px(HEADER_HEIGHT))
             .flex_none()
-            .px(px(8.))
+            .px(px(12.))
             .items_center()
             .justify_between()
             .on_mouse_down(
@@ -172,6 +172,8 @@ impl Workspace {
                 &p,
             ));
 
+        let new_hover = crate::select::mix(p.primary_container, p.on_primary_container, 0.08);
+        let new_active = crate::select::mix(p.primary_container, p.on_primary_container, 0.14);
         let open_hover = p.element_hover;
         let open_active = p.secondary_container.opacity(0.75);
         let content = v_flex()
@@ -183,8 +185,8 @@ impl Workspace {
             .child(
                 h_flex()
                     .px(px(12.))
-                    .pt(px(6.))
-                    .pb(px(6.))
+                    .pt(px(2.))
+                    .pb(px(4.))
                     .gap(px(2.))
                     .items_center()
                     .child(
@@ -192,26 +194,26 @@ impl Workspace {
                             .id("sidebar-new")
                             .flex_1()
                             .min_w_0()
-                            .h(px(40.))
-                            .px(px(14.))
-                            .gap(px(8.))
+                            .h(px(36.))
+                            .px(px(12.))
+                            .gap(px(6.))
                             .items_center()
                             .justify_center()
-                            .rounded_l(px(20.))
-                            .rounded_r(px(8.))
+                            .rounded_l(px(18.))
+                            .rounded_r(px(6.))
                             .bg(p.primary_container)
                             .text_color(p.on_primary_container)
-                            .text_size(px(13.5))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
-                            .hover(|style| style.opacity(0.92))
-                            .active(|style| style.opacity(0.88).rounded_r(px(12.)))
+                            .hover(move |style| style.bg(new_hover))
+                            .active(move |style| style.bg(new_active).rounded_r(px(12.)))
                             .tooltip(|window, cx| {
                                 Tooltip::new("New Markdown file")
                                     .action(&NewFile, None)
                                     .build(window, cx)
                             })
-                            .child(Icon::new(Icons::FilePlus).flex_none().size(px(16.)).text_color(p.on_primary_container))
+                            .child(Icon::new(Icons::FilePlus).flex_none().size(px(15.)).text_color(p.on_primary_container))
                             .child(div().truncate().child("New file"))
                             .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                     )
@@ -219,14 +221,14 @@ impl Workspace {
                         h_flex()
                             .id("sidebar-open")
                             .flex_none()
-                            .h(px(40.))
-                            .px(px(14.))
+                            .h(px(36.))
+                            .px(px(12.))
                             .gap(px(6.))
                             .items_center()
                             .justify_center()
-                            .rounded_l(px(8.))
-                            .rounded_r(px(20.))
-                            .bg(p.surface_raised)
+                            .rounded_l(px(6.))
+                            .rounded_r(px(18.))
+                            .bg(p.ink(if p.dark { 0.06 } else { 0.05 }))
                             .text_color(p.text)
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
@@ -246,19 +248,19 @@ impl Workspace {
             .child(
                 div()
                     .px(px(12.))
-                    .pt(px(2.))
-                    .pb(px(6.))
+                    .pt(px(4.))
+                    .pb(px(8.))
                     .child(
                         h_flex()
                             .id("sidebar-search-trigger")
                             .w_full()
-                            .h(px(34.))
-                            .px(px(10.))
-                            .gap(px(8.))
+                            .h(px(32.))
+                            .px(px(12.))
+                            .gap(px(9.))
                             .items_center()
                             .rounded(px(RADIUS_PILL))
                             .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
-                            .text_size(px(12.5))
+                            .text_size(px(13.))
                             .text_color(p.text_faint)
                             .cursor_pointer()
                             .hover({
@@ -266,11 +268,15 @@ impl Workspace {
                                 move |style| style.bg(hover)
                             })
                             .active(|style| style.opacity(0.86))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Search library (Ctrl+K)").build(window, cx)
-                            })
-                            .child(Icon::new(Icons::Search).flex_none().size(px(13.)).text_color(p.text_faint))
+                            .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
                             .child(div().flex_1().min_w_0().truncate().child("Search library…"))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_faint)
+                                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
                     ),
             )
@@ -283,6 +289,7 @@ impl Workspace {
                         div()
                             .id("sidebar-scroll")
                             .size_full()
+                            .px(px(4.))
                             .overflow_hidden()
                             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                             .children(library),
@@ -323,9 +330,13 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .p(px(8.))
+                    .border_t_1()
+                    .border_color(p.border.opacity(0.35))
+                    .px(px(12.))
+                    .py(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
+                            .h(px(34.))
                             .active(|style| style.opacity(0.82))
                             .tooltip(|window, cx| {
                                 Tooltip::new("Settings")
@@ -418,7 +429,7 @@ impl Workspace {
         // Crossfade the reopen button in only after the drawer has nearly cleared,
         // so two panel toggle buttons are never visible at the same time.
         let show_toggle_t = ((0.35 - effective_reveal) / 0.35).clamp(0.0, 1.0);
-        let pad_left = 14.0 + 2.0 * effective_reveal;
+        let pad_left = 12.0 + 4.0 * effective_reveal;
         let settled_pane_w = (content_width - px(sidebar.settled_docked_width)).max(px(0.));
         let roomy = Self::roomy(settled_pane_w);
         let scroll_y = self
@@ -466,36 +477,85 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(px(8.))
-                            .when(dirty, |this| {
-                                this.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
-                            })
-                            .child(match full {
-                                // Interactive pill: hover wash + trailing Copy icon,
-                                // full path tooltip, click copies it.
-                                Some(full) => {
-                                    let shown = full.display().to_string();
-                                    let tip = if self.path_copied {
-                                        "Path copied".to_string()
-                                    } else {
-                                        shown.clone()
-                                    };
-                                    let copied = self.path_copied;
-                                    let group: SharedString = "sidebar-header-name-pill".into();
-                                    h_flex()
+                            .when(self.doc.is_some(), |this| {
+                                this.child(match full {
+                                    // Interactive pill: hover wash + trailing Copy icon,
+                                    // compact path tooltip, click copies full path.
+                                    Some(full) => {
+                                        let shown = full.display().to_string();
+                                        let compact = match (
+                                            full.parent().and_then(|d| d.file_name()),
+                                            full.file_name(),
+                                        ) {
+                                            (Some(parent), Some(file)) => {
+                                                format!("…/{}/{}", parent.to_string_lossy(), file.to_string_lossy())
+                                            }
+                                            (_, Some(file)) => file.to_string_lossy().to_string(),
+                                            _ => shown.clone(),
+                                        };
+                                        let tip = if self.path_copied {
+                                            "Path copied".to_string()
+                                        } else {
+                                            format!("{compact} · Click to copy")
+                                        };
+                                        let copied = self.path_copied;
+                                        let group: SharedString = "sidebar-header-name-pill".into();
+                                        h_flex()
+                                            .id("sidebar-header-name")
+                                            .group(group.clone())
+                                            .min_w_0()
+                                            .max_w(px(340.))
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .cursor_pointer()
+                                            .when(copied, |style| style.bg(p.success.opacity(0.10)))
+                                            .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
+                                            .active(|style| style.opacity(0.84))
+                                            .when(dirty, |el| {
+                                                el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
+                                            })
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text)
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .when(!copied, |el| {
+                                                        el.opacity(0.0).group_hover(group, |style| style.opacity(1.0))
+                                                    })
+                                                    .child(
+                                                        Icon::new(if copied { Icons::Check } else { Icons::Copy })
+                                                            .size(px(12.))
+                                                            .text_color(if copied { p.success } else { p.text_faint }),
+                                                    ),
+                                            )
+                                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.copy_doc_path(shown.clone(), window, cx);
+                                            }))
+                                            .into_any_element()
+                                    }
+                                    None => h_flex()
                                         .id("sidebar-header-name")
-                                        .group(group.clone())
                                         .min_w_0()
                                         .max_w(px(340.))
                                         .px(px(8.))
                                         .py(px(3.))
                                         .gap(px(6.))
                                         .items_center()
-                                        .rounded(px(RADIUS_PILL))
-                                        .cursor_pointer()
-                                        .when(copied, |style| style.bg(p.success.opacity(0.10)))
-                                        .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
-                                        .active(|style| style.opacity(0.84))
+                                        .when(dirty, |el| {
+                                            el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
+                                        })
                                         .child(
                                             div()
                                                 .min_w_0()
@@ -508,62 +568,30 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .when(!copied, |el| {
-                                                    el.opacity(0.0).group_hover(group, |style| style.opacity(1.0))
-                                                })
-                                                .child(
-                                                    Icon::new(if copied { Icons::Check } else { Icons::Copy })
-                                                        .size(px(12.))
-                                                        .text_color(if copied { p.success } else { p.text_faint }),
-                                                ),
-                                        )
-                                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.copy_doc_path(shown.clone(), window, cx);
-                                        }))
-                                        .into_any_element()
-                                }
-                                None => h_flex()
-                                    .id("sidebar-header-name")
-                                    .min_w_0()
-                                    .max_w(px(340.))
-                                    .gap(px(7.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child(name),
-                                    )
-                                    .when(self.doc.is_some(), |el| {
-                                        el.child(
-                                            div()
-                                                .flex_none()
                                                 .px(px(7.))
                                                 .py(px(1.5))
                                                 .rounded(px(RADIUS_PILL))
-                                                .bg(p.secondary_container.opacity(0.65))
+                                                .bg(p.ink(0.06))
                                                 .text_size(px(10.5))
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.on_secondary_container)
+                                                .text_color(p.text_muted)
                                                 .child("Draft"),
                                         )
-                                    })
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Kept in markview as a draft. Save to make it a file.").build(window, cx)
-                                    })
-                                    .into_any_element(),
+                                        .when(self.doc.is_some(), |el| {
+                                            el.tooltip(|window, cx| {
+                                                Tooltip::new("Kept in markview as a draft. Save to make it a file.")
+                                                    .build(window, cx)
+                                            })
+                                        })
+                                        .into_any_element(),
+                                })
                             }),
                     )
                     .child(
                         h_flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(12.))
                             .when(roomy && self.doc.is_some() && self.word_count > 0, |this| {
                                 let words = self.word_count;
                                 let mins = self.reading_mins;
@@ -573,8 +601,8 @@ impl Workspace {
                                         .id("sidebar-reading-stats")
                                         .flex_none()
                                         .items_center()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_faint)
+                                        .text_size(px(12.0))
+                                        .text_color(p.text_muted)
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(stats_tip.clone()).build(window, cx)
                                         })

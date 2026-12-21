@@ -24,14 +24,14 @@ const RAIL_ROOM: f32 = 64.0;
 /// The rail's distance from the body's edge.
 const RAIL_INSET: f32 = 20.0;
 /// How far into the body, from its right edge, the rail reaches when it
-/// sits there (its inset, padding and longest dash).
-pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 18.0;
+/// sits there (its inset, padding and 24px track+ticks canvas).
+pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 24.0;
 /// Width of the list that opens on hover.
 const PANEL_WIDTH: f32 = 240.0;
 /// Height of the expanded outline header bar.
-const HEADER_HEIGHT: f32 = 28.0;
+const HEADER_HEIGHT: f32 = 34.0;
 /// One heading's row in that list, and the list's inner padding.
-const ENTRY_HEIGHT: f32 = 28.0;
+const ENTRY_HEIGHT: f32 = 32.0;
 const PANEL_PADDING: f32 = 8.0;
 /// How long typing has to pause before the outline catches up with it.
 const OUTLINE_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
@@ -157,7 +157,7 @@ impl Workspace {
             // the current one stay, with the hover wash on a layer of its
             // own. Rows are a fixed height, so the panel sizes to them.
             let max_h = window.viewport_size().height * 0.7;
-            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING + HEADER_HEIGHT).min(max_h);
+            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING + HEADER_HEIGHT + 1.0).min(max_h);
             let key = crate::hover::key((
                 self.outline.iter().map(|entry| (entry.level, entry.text.as_str())).collect::<Vec<_>>(),
                 active,
@@ -165,13 +165,15 @@ impl Workspace {
             let rows = self.outline_list.rows(key, StyleRefinement::default().size_full(), cx, |this, _, cx| {
                 this.outline_rows(cx)
             });
-            let shift = (1.0 - reveal_spatial) * 10.0;
+            let shift = (1.0 - reveal_spatial) * 6.0;
             let header = h_flex()
                 .flex_none()
                 .h(px(HEADER_HEIGHT))
-                .px(px(14.0))
+                .px(px(18.0))
                 .items_center()
                 .justify_between()
+                .border_b_1()
+                .border_color(p.border.opacity(0.35))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -199,6 +201,8 @@ impl Workspace {
                 // Tonal floating surface with concentric RADIUS_SHEET corners.
                 .rounded(px(RADIUS_SHEET))
                 .bg(p.surface_overlay)
+                .border_1()
+                .border_color(p.floating_border())
                 .shadow(p.elevation_popover())
                 .overflow_hidden()
                 .child(header)
@@ -245,21 +249,21 @@ impl Workspace {
                     let is_active = Some(shown.start + i) == active;
                     let rel_depth = entry.level.saturating_sub(min_level);
                     let (width, thickness, alpha) = if is_active {
-                        (18., 3., 1.0)
+                        (20., 3.5, 1.0)
                     } else {
                         match rel_depth {
-                            0 => (16., 2.5, 0.62),
-                            1 => (12., 2.0, 0.48),
-                            _ => (8., 1.5, 0.36),
+                            0 => (20., 2.5, 0.65),
+                            1 => (14., 2.0, 0.48),
+                            _ => (9., 2.0, 0.36),
                         }
                     };
-                    let color = if is_active { p.accent } else { p.text_faint.opacity(alpha) };
+                    let color = if is_active { p.accent } else { p.text_muted.opacity(alpha) };
                     let radius = thickness * 0.5;
                     (width, thickness, color, radius)
                 })
                 .collect();
             let height = 16. + dashes.len() as f32 * 2.5 + dashes.len().saturating_sub(1) as f32 * gap;
-            let track_color = p.border.opacity(0.45);
+            let track_color = p.border.opacity(0.70);
             let fill_color = p.accent;
             let tick_count = dashes.len();
             canvas(
@@ -268,7 +272,8 @@ impl Workspace {
                     if tick_count == 0 {
                         return;
                     }
-                    let rail_w = 1.5_f32;
+                    let rail_w = 2.0_f32;
+                    let rail_gap = 2.0_f32;
                     let rail_x = if on_right {
                         bounds.right() - px(rail_w)
                     } else {
@@ -283,7 +288,7 @@ impl Workspace {
                                 Bounds::new(point(rail_x, bounds.top() + px(first_cy)), size(px(rail_w), px(track_h))),
                                 track_color,
                             )
-                            .corner_radii(px(0.75)),
+                            .corner_radii(px(1.0)),
                         );
                         if let Some(act_i) = active_in_shown {
                             let act_cy = 8. + act_i as f32 * step + 1.25;
@@ -297,13 +302,17 @@ impl Workspace {
                                         ),
                                         fill_color,
                                     )
-                                    .corner_radii(px(0.75)),
+                                    .corner_radii(px(1.0)),
                                 );
                             }
                         }
                     }
                     for (i, (width, thickness, color, radius)) in dashes.iter().enumerate() {
-                        let x = if on_right { bounds.right() - px(*width) } else { bounds.left() };
+                        let x = if on_right {
+                            bounds.right() - px(rail_w + rail_gap + *width)
+                        } else {
+                            bounds.left() + px(rail_w + rail_gap)
+                        };
                         let cy = 8. + i as f32 * step + 1.25;
                         let y = bounds.top() + px(cy - thickness * 0.5);
                         window.paint_quad(
@@ -313,7 +322,7 @@ impl Workspace {
                     }
                 },
             )
-            .w(px(18.))
+            .w(px(24.))
             .h(px(height))
             .opacity(1.0 - reveal_alpha)
             .into_any_element()
@@ -324,13 +333,25 @@ impl Workspace {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .map(|this| if on_right { this.right(px(RAIL_INSET)) } else { this.left(px(RAIL_INSET)) })
+                .map(|this| if on_right { this.right_0() } else { this.left_0() })
                 .flex()
                 .items_center()
                 .child(
                     div()
                         .id("outline-rail")
-                        .when(!panel_shown, |this| this.p(px(8.)).cursor_pointer())
+                        .min_w(px(56.0))
+                        .min_h(px(140.0))
+                        .py(px(28.0))
+                        .flex()
+                        .items_center()
+                        .map(|this| {
+                            if on_right {
+                                this.justify_end().pr(px(RAIL_INSET)).pl(px(12.0))
+                            } else {
+                                this.justify_start().pl(px(RAIL_INSET)).pr(px(12.0))
+                            }
+                        })
+                        .when(!panel_shown, |this| this.cursor_pointer())
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if this.outline_hover != *hovered {
                                 this.outline_hover = *hovered;

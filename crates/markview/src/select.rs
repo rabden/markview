@@ -25,7 +25,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::{Palette, RADIUS_CARD, RADIUS_PILL};
+use crate::theme::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL};
 
 actions!(markview_select, [SelectPrev, SelectNext, SelectFirst, SelectLast, SelectConfirm, SelectCancel]);
 
@@ -613,8 +613,7 @@ impl Select {
             .overflow_hidden()
             .rounded(px(PANEL_RADIUS))
             .bg(surface)
-            .border_1()
-            .border_color(hairline.opacity(hairline.a * alpha))
+            .when(p.dark, |el| el.border_1().border_color(hairline.opacity(hairline.a * alpha)))
             .shadow(shadow)
             .opacity(alpha)
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -651,7 +650,7 @@ impl Render for Select {
         let trigger_width = (widest_row + TRIGGER_PAD_X + 6.0 + 13.0 + 10.0 + 4.0)
             .ceil()
             .clamp(200.0, max_trigger_w);
-        let trigger_radius = if open { 10.0 } else { TRIGGER_RADIUS };
+        let trigger_radius = if open { RADIUS_CONTROL } else { TRIGGER_RADIUS };
         let panel = self.render_panel(widest_row, window, cx);
 
         div()
@@ -684,11 +683,12 @@ impl Render for Select {
                     .gap(px(6.0))
                     .rounded(px(trigger_radius))
                     .bg(if open { pressed } else { rest })
-                    .when(open, |el| el.border_1().border_color(p.accent.opacity(0.5)))
+                    .border_1()
+                    .border_color(if open { p.accent.opacity(0.5) } else { transparent_black() })
                     .when(!open, |el| el.hover(move |s| s.bg(hover)))
                     .active(move |s| {
                         s.bg(pressed)
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .opacity(0.92)
                     })
                     .cursor_pointer()

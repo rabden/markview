@@ -61,11 +61,11 @@ pub const TABLE_MIN_COLUMN_CONTENT: f32 = 48.0;
 /// floor, then the table scrolls.
 pub const TABLE_MIN_COLUMN_WIDTH: f32 = 96.0;
 
-/// Inline-code wash geometry: x extends 2px past the glyphs, y insets 2px
+/// Inline-code wash geometry: x extends 4.5px past the glyphs, y insets 1.5px
 /// from the line box.
-pub const INLINE_CODE_RADIUS: f32 = 4.5;
-pub const INLINE_CODE_PAD_X: f32 = 2.0;
-pub const INLINE_CODE_INSET_Y: f32 = 2.0;
+pub const INLINE_CODE_RADIUS: f32 = 5.5;
+pub const INLINE_CODE_PAD_X: f32 = 4.5;
+pub const INLINE_CODE_INSET_Y: f32 = 1.5;
 
 /// Per-line syntax colors for a code block: `(byte range in the line, color)`.
 pub type Highlight = Rc<Vec<Vec<(Range<usize>, Hsla)>>>;
@@ -195,23 +195,29 @@ pub fn render_block(
             )
         }
         Block::BlockQuote { children } => div()
-            // Accent-tinted quote: an indigo rail and a whisper of the same
-            // hue behind it (the inline-code treatment, dialed down).
-            .border_l_2()
-            .border_color(theme.accent.opacity(0.6))
-            .bg(theme.accent.opacity(0.05))
-            .rounded_tr(px(6.0))
-            .rounded_br(px(6.0))
-            .pl(px(12.0))
-            .pr(px(10.0))
-            .py(px(6.0))
+            .w_full()
             .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .text_color(theme.text_muted)
-            .children(children.iter().enumerate().map(|(ci, child)| {
-                render_block(child, quote_child_ix(ix, ci), opts, theme, window)
-            }))
+            .flex_row()
+            .items_stretch()
+            .bg(theme.surface_card.opacity(0.45))
+            .rounded_r(px(10.0))
+            .overflow_hidden()
+            .child(div().w(px(3.0)).flex_none().bg(theme.accent.opacity(0.55)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(14.0))
+                    .pr(px(14.0))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .text_color(theme.text.opacity(0.88))
+                    .children(children.iter().enumerate().map(|(ci, child)| {
+                        render_block(child, quote_child_ix(ix, ci), opts, theme, window)
+                    })),
+            )
             .into_any_element(),
         Block::List {
             ordered_start,
@@ -473,16 +479,17 @@ pub fn number_marker(label: String, theme: &Theme, size: f32, line: f32) -> Div 
 /// The task checkbox, 16px, filled with the accent once checked. The caller
 /// gives it an id and what a click does.
 pub fn task_box(checked: bool, theme: &Theme) -> Div {
+    let unchecked_border = theme.text_faint.opacity(if theme.dark { 0.72 } else { 0.60 });
     div()
         .size(px(16.0))
         .border_1()
-        .rounded(px(3.0))
-        .border_color(if checked { theme.accent } else { theme.border_strong })
+        .rounded(px(5.0))
+        .border_color(if checked { theme.accent } else { unchecked_border })
         .bg(if checked { theme.accent } else { gpui_kit::transparent_black() })
         .flex()
         .items_center()
         .justify_center()
-        .when(checked, |el| el.child(Icon::new(Icons::Check).size(px(12.0)).text_color(theme.bg)))
+        .when(checked, |el| el.child(Icon::new(Icons::Check).size(px(12.0)).text_color(theme.on_accent)))
 }
 
 /// The slot a marker sits in: as wide as the marker column, one line tall.
@@ -958,26 +965,32 @@ fn render_table(
     // gpui-notion's table: a framed grid, a tinted header row, rules between
     // rows and between columns.
     let hairline = theme.hairline(0.10);
+    let soft_col = theme.hairline(0.04);
     let mut inner = div()
         .flex()
         .flex_col()
         .w_full()
         .min_w(px(geo.min_table_width))
-        .rounded(px(6.0))
+        .rounded(px(crate::theme::RADIUS_CONTROL))
         .border_1()
         .border_color(hairline)
         .overflow_hidden();
     for (r, row) in flats.iter().enumerate() {
         if r > 0 {
-            inner = inner.child(div().flex_none().h(px(TABLE_DIVIDER)).w_full().bg(hairline));
+            let rule_color = if has_header && r == 1 {
+                theme.border_strong
+            } else {
+                hairline
+            };
+            inner = inner.child(div().flex_none().h(px(TABLE_DIVIDER)).w_full().bg(rule_color));
         }
         let mut row_el = div().flex().flex_row();
         if has_header && r == 0 {
-            row_el = row_el.bg(theme.hairline(0.03));
+            row_el = row_el.bg(theme.surface_card.opacity(if theme.dark { 0.72 } else { 0.65 }));
         }
         for (c, cell_flat) in row.iter().enumerate() {
             let mut cell = div()
-                .when(c + 1 < cols, |this| this.border_r_1().border_color(hairline))
+                .when(c + 1 < cols, |this| this.border_r_1().border_color(soft_col))
                 .overflow_hidden()
                 .flex_grow(geo.naturals[c])
                 .flex_shrink(geo.naturals[c])
@@ -1243,7 +1256,15 @@ pub fn flatten_runs(
             // A formula in a link label paints over its slot; an underline
             // there would strike through it.
             underline: ((is_link || run.style.underline) && slot.is_none()).then_some(UnderlineStyle {
-                color: Some(if is_link { theme.text_muted } else { color }),
+                color: Some(if is_link {
+                    if theme.dark {
+                        theme.accent_luminous.opacity(0.55)
+                    } else {
+                        theme.accent.opacity(0.45)
+                    }
+                } else {
+                    color
+                }),
                 thickness: px(1.0),
                 wavy: false,
             }),

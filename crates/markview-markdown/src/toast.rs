@@ -32,7 +32,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::spring::Spring as SpringValue;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CARD};
 
 /// The widest a toast gets, and the width of an opened one.
 const MAX_WIDTH: f32 = 400.0;
@@ -58,9 +58,7 @@ const OPEN_PAD_X: f32 = 14.0;
 const OPEN_TEXT_TOP: f32 = HEIGHT - 4.0;
 const OPEN_PAD_BOTTOM: f32 = 11.0;
 const RADIUS: f32 = HEIGHT / 2.0;
-/// The card's hairline; pieces are placed inside it.
-const BORDER: f32 = 1.0;
-const OPEN_RADIUS: f32 = 14.0;
+const OPEN_RADIUS: f32 = RADIUS_CARD;
 /// How long the pointer rests on a cut-off toast before it opens.
 const HOVER_OPEN: Duration = Duration::from_secs(3);
 
@@ -194,31 +192,22 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 Kind::Warning => (IconName::TriangleAlert, p.warning),
                 Kind::Error => (IconName::CircleX, p.danger),
             };
-            let border_color = match kind {
-                Kind::Warning | Kind::Error => Some(color.opacity(if p.dark { 0.34 } else { 0.28 })),
-                Kind::Done | Kind::Info => None,
-            };
-            let border = if border_color.is_some() { BORDER } else { 0.0 };
-
             let card_w = lerp(closed_w, MAX_WIDTH).max(HEIGHT);
             let card_h = lerp(HEIGHT, open_h).max(HEIGHT);
             let radius = lerp(RADIUS, OPEN_RADIUS);
-            let mut card = Card::default()
+            let card = Card::default()
                 .w(px(card_w))
                 .h(px(card_h))
                 .mx_auto()
                 .rounded(px(radius))
                 .bg(p.surface_overlay)
                 .shadow(p.elevation_popover());
-            if let Some(bc) = border_color {
-                card = card.border_1().border_color(bc);
-            }
             note.style().refine(&card.0);
             // The message's path from beside the icon to its own row.
             let text_left = lerp(BESIDE, OPEN_PAD_X);
             let text_top = lerp((HEIGHT - LINE_HEIGHT) / 2.0, OPEN_TEXT_TOP);
             let text = |el: Div, h: f32| {
-                layer(el, text_left - border, text_top - border, h)
+                layer(el, text_left, text_top, h)
                     .text_size(px(TEXT_SIZE))
                     .line_height(px(LINE_HEIGHT))
                     .font_weight(FontWeight::MEDIUM)
@@ -240,7 +229,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .when(cut, |el| el.cursor_pointer())
                 // The kind's icon in a 24x24 circular tonal disc.
                 .child(
-                    layer(div(), INSET - border, INSET - border, ICON_DISC_SIZE)
+                    layer(div(), INSET, INSET, ICON_DISC_SIZE)
                         .w(px(ICON_DISC_SIZE))
                         .rounded_full()
                         .bg(color.opacity(0.16))
@@ -252,7 +241,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 // Opened, the header names the kind between the icons.
                 .when(cut && fade > 0.0, |el| {
                     el.child(
-                        layer(div(), BESIDE - border, (HEIGHT - LINE_HEIGHT) / 2.0 - border, LINE_HEIGHT)
+                        layer(div(), BESIDE, (HEIGHT - LINE_HEIGHT) / 2.0, LINE_HEIGHT)
                             .text_size(px(12.0))
                             .line_height(px(LINE_HEIGHT))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -282,7 +271,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 })
                 // Close, `INSET` from the top and the right.
                 .child(
-                    layer(div(), card_w - border - INSET - ICON_DISC_SIZE, INSET - border, ICON_DISC_SIZE)
+                    layer(div(), card_w - INSET - ICON_DISC_SIZE, INSET, ICON_DISC_SIZE)
                         .id("markview-toast-close")
                         .w(px(ICON_DISC_SIZE))
                         .rounded_full()
@@ -291,8 +280,8 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                         .justify_center()
                         .cursor_pointer()
                         .text_color(p.text_muted)
-                        .hover(|style| style.bg(p.ink(0.09)).text_color(p.text))
-                        .active(|style| style.bg(p.ink(0.14)))
+                        .hover(|style| style.bg(p.element_hover).text_color(p.text))
+                        .active(|style| style.bg(p.element_active))
                         .aria_label("Dismiss")
                         .child(Icon::new(IconName::Close).size(px(CLOSE_GLYPH)))
                         .on_click(cx.listener(|this, _, window, cx| {
