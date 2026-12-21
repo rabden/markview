@@ -11,7 +11,7 @@ use gpui_kit::component::{Icon, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Doc, HEADER_HEIGHT, NewFile, Save, ToggleSidebar, Workspace};
+use super::{Doc, HEADER_HEIGHT, NewFile, OpenSettings, Save, ToggleSidebar, Workspace};
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
@@ -20,6 +20,23 @@ use gpui_ce_motion::Motion;
 
 /// zeron's sidebar width.
 pub(super) const SIDEBAR_WIDTH: f32 = 260.0;
+/// Below this content width (excluding client-side shadow paddings), the
+/// sidebar floats over the document as a drawer so the main pane stays usable.
+const SIDEBAR_DOCK_MIN_WIDTH: f32 = 680.0;
+
+/// Per-frame snapshot of the sidebar animation, sampled once before layout so
+/// the sidebar, header, main pane, and outline rail stay strictly in sync.
+#[derive(Clone, Copy)]
+pub(super) struct SidebarFrame {
+    pub mounted: bool,
+    pub overlay: bool,
+    /// Clamped reveal progress: `0.0` (hidden) ..= `1.0` (fully open).
+    pub reveal: f32,
+    /// Width occupied in the root horizontal split (`0.0` in overlay mode).
+    pub docked_width: f32,
+    /// Final docked width once the spring settles (for wrapping text once).
+    pub settled_docked_width: f32,
+}
 
 impl Workspace {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -30,49 +47,85 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Dismiss the floating overlay drawer on narrow windows without altering
+    /// the user's saved desktop `sidebar_open` preference.
+    pub(super) fn close_sidebar_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_open {
+            self.sidebar_open = false;
+            cx.notify();
+        }
+    }
+
     pub(super) fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         if Palette::of(cx).layout == crate::settings::Layout::Sidebar {
             self.toggle_sidebar(cx);
         }
     }
 
-    /// The sidebar as it opens or folds: its width rides one spring, its
-    /// content keeps its width and is clipped, so nothing rewraps mid-way.
-    pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Sample the sidebar's critically damped spring once for this render frame.
+    /// No `.initial(...)` is set, so launching with `sidebar_open == true` starts
+    /// settled open instead of sliding in on startup.
+    pub(super) fn sample_sidebar(
+        &mut self,
+        content_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SidebarFrame {
         let reduced = motion::reduced_motion(cx);
+        let overlay = f32::from(content_width) < SIDEBAR_DOCK_MIN_WIDTH;
+        let target = if self.sidebar_open { 1.0 } else { 0.0 };
         let frame = self.sidebar_motion.sample(
-            Motion::new(MotionTarget::default().opacity(1.0))
-                .initial(MotionTarget::default().opacity(0.0))
-                .exit(MotionTarget::default().opacity(0.0))
-                .present(self.sidebar_open)
-                .transition(motion::spring()),
+            Motion::new(MotionTarget::default().x(target)).transition(motion::drawer()),
             reduced,
         );
-        self.sidebar_animating = frame.is_mounted() && frame.is_animating();
-        if !frame.is_mounted() {
-            return None;
-        }
-        if frame.is_animating() {
+        let reveal = frame.target().x_px().clamp(0.0, 1.0);
+        let animating = frame.is_animating();
+        if animating {
             window.request_animation_frame();
             cx.notify();
         }
-        let reveal = frame.target().alpha();
+        let mounted = self.sidebar_open || reveal > 0.002;
+        self.sidebar_animating = mounted && animating && !overlay;
+        let docked_width = if overlay { 0.0 } else { SIDEBAR_WIDTH * reveal };
+        let settled_docked_width = if overlay || !self.sidebar_open { 0.0 } else { SIDEBAR_WIDTH };
+        SidebarFrame {
+            mounted,
+            overlay,
+            reveal,
+            docked_width,
+            settled_docked_width,
+        }
+    }
+
+    /// The sidebar panel: fixed-width content anchored to its divider edge
+    /// inside an animated clipping wrapper so nothing wraps or slices from the
+    /// right. Renders inline when docked, or as a shadowed drawer over a scrim
+    /// on narrow windows.
+    pub(super) fn render_sidebar(
+        &mut self,
+        sidebar: SidebarFrame,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !sidebar.mounted {
+            return None;
+        }
+        let reveal = sidebar.reveal;
         let p = Palette::of(cx).clone();
 
         let row = |id: SharedString, icon: Icons, label: &'static str| {
             let hover = p.element_hover;
             h_flex()
                 .id(id)
-                .h(px(32.))
+                .h(px(30.))
                 .px(px(8.))
-                .gap(px(10.))
+                .gap(px(9.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .text_size(px(13.5))
+                .text_size(px(13.))
                 .text_color(p.text)
                 .hover(move |style| style.bg(hover))
-                .child(Icon::new(icon).size(px(16.)).text_color(p.text_muted))
-                .child(label)
+                .child(Icon::new(icon).flex_none().size(px(15.)).text_color(p.text_muted))
+                .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let library = (!self.library.is_empty() || !self.drafts.is_empty()).then(|| self.library_list(false, cx));
 
@@ -81,14 +134,20 @@ impl Workspace {
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(8.))
+            .items_center()
             .justify_between()
-            // Empty room here moves the window, like the title bar: only
-            // once the pointer drags, so a press on the button below is
-            // never taken by the compositor's move grab.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.sidebar_drag = event.click_count == 1;
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        this.sidebar_drag = false;
+                        #[cfg(target_os = "linux")]
+                        window.zoom_window();
+                        #[cfg(target_os = "macos")]
+                        window.titlebar_double_click();
+                    } else {
+                        this.sidebar_drag = event.click_count == 1;
+                    }
                 }),
             )
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.sidebar_drag = false))
@@ -111,12 +170,13 @@ impl Workspace {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
+            .bg(p.surface)
             .child(top)
             .child(
                 v_flex()
                     .px(px(8.))
-                    .pt(px(6.))
-                    .gap(px(2.))
+                    .pt(px(4.))
+                    .gap(px(1.))
                     .child(
                         row("sidebar-open".into(), Icons::FolderOpen, "Open file")
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
@@ -131,6 +191,7 @@ impl Workspace {
                     .id("sidebar-scroll")
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .children(library),
             )
             .child(
@@ -145,6 +206,52 @@ impl Workspace {
                     ),
             );
 
+        let content_opacity = (0.35 + 0.65 * reveal).clamp(0.0, 1.0);
+        let border_alpha = (reveal * 2.0).clamp(0.0, 1.0);
+
+        if sidebar.overlay {
+            let offset_x = -SIDEBAR_WIDTH * (1.0 - reveal);
+            return Some(
+                div()
+                    .id("sidebar-overlay-host")
+                    .absolute()
+                    .inset_0()
+                    .child(
+                        div()
+                            .id("sidebar-scrim")
+                            .absolute()
+                            .inset_0()
+                            .bg(hsla(0.0, 0.0, 0.0, (if p.dark { 0.45 } else { 0.18 }) * reveal))
+                            .when(self.sidebar_open, |scrim| {
+                                scrim.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.close_sidebar_overlay(cx)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(offset_x))
+                            .w(px(SIDEBAR_WIDTH))
+                            .overflow_hidden()
+                            .bg(p.surface)
+                            .border_r_1()
+                            .border_color(p.border.opacity(border_alpha))
+                            .shadow(vec![
+                                BoxShadow::new(px(4.), px(0.), hsla(0., 0., 0., (if p.dark { 0.42 } else { 0.12 }) * reveal))
+                                    .blur_radius(px(24.)),
+                            ])
+                            .occlude()
+                            .child(div().size_full().opacity(content_opacity).child(content)),
+                    )
+                    .into_any_element(),
+            );
+        }
+
         Some(
             div()
                 .id("sidebar")
@@ -152,24 +259,46 @@ impl Workspace {
                 .flex_none()
                 .w(px(SIDEBAR_WIDTH * reveal))
                 .overflow_hidden()
+                .flex()
+                .justify_end()
                 .bg(p.surface)
                 .border_r_1()
-                .border_color(p.border.opacity(reveal))
-                .child(div().h_full().opacity(reveal).child(content))
+                .border_color(p.border.opacity(border_alpha))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(SIDEBAR_WIDTH))
+                        .h_full()
+                        .opacity(content_opacity)
+                        .child(content),
+                )
                 .into_any_element(),
         )
     }
 
-    /// The header beside the sidebar: the file and where it lives on the
-    /// left, the save button and the Preview / Edit switch on the right.
-    pub(super) fn render_sidebar_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The header beside the sidebar: the file name on the left, the save
+    /// button, Preview / Edit switch, and (when collapsed) Settings on the right.
+    pub(super) fn render_sidebar_header(
+        &self,
+        sidebar: SidebarFrame,
+        content_width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
         let name = self.doc.as_ref().map(Doc::name).unwrap_or_else(|| "markview".into());
         let full = self.doc.as_ref().and_then(|doc| doc.path.clone());
+        let effective_reveal = if sidebar.overlay { 0.0 } else { sidebar.reveal };
+        // Crossfade the reopen button in only after the drawer has nearly cleared,
+        // so two panel toggle buttons are never visible at the same time.
+        let show_toggle_t = ((0.35 - effective_reveal) / 0.35).clamp(0.0, 1.0);
+        let pad_left = 8.0 + 8.0 * effective_reveal;
+        let settled_pane_w = (content_width - px(sidebar.settled_docked_width)).max(px(0.));
+
         TitleBar::new()
             .h(px(HEADER_HEIGHT))
-            .pl(px(if self.sidebar_open { 16. } else { 8. }))
+            .pl(px(pad_left))
             .bg(p.bg)
             .border_b_0()
             .child(
@@ -180,15 +309,20 @@ impl Workspace {
                     .h_full()
                     .pr(px(6.))
                     .gap(px(10.))
-                    .when(!self.sidebar_open, |this| {
-                        this.child(Self::icon_button(
-                            "sidebar-show",
-                            Icons::PanelLeftOpen,
-                            "Show sidebar",
-                            Some(Box::new(ToggleSidebar)),
-                            cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-                            false,
-                        ))
+                    .when(show_toggle_t > 0.01, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .opacity(show_toggle_t)
+                                .child(Self::icon_button(
+                                    "sidebar-show",
+                                    Icons::PanelLeftOpen,
+                                    "Show sidebar",
+                                    Some(Box::new(ToggleSidebar)),
+                                    cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
+                                    false,
+                                )),
+                        )
                     })
                     .child(
                         h_flex()
@@ -206,10 +340,10 @@ impl Workspace {
                                     let tip = shown.clone();
                                     div()
                                         .id("sidebar-header-name")
-                                        .flex_none()
-                                        .max_w(px(260.))
+                                        .min_w_0()
+                                        .max_w(px(320.))
                                         .truncate()
-                                        .text_size(px(14.))
+                                        .text_size(px(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text)
                                         .cursor_pointer()
@@ -223,10 +357,10 @@ impl Workspace {
                                 }
                                 None => div()
                                     .id("sidebar-header-name")
-                                    .flex_none()
-                                    .max_w(px(260.))
+                                    .min_w_0()
+                                    .max_w(px(320.))
                                     .truncate()
-                                    .text_size(px(14.))
+                                    .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .child(name)
@@ -252,8 +386,22 @@ impl Workspace {
                                 ))
                             })
                             .when(self.doc.is_some(), |this| {
-                                let sidebar = if self.sidebar_open { px(SIDEBAR_WIDTH) } else { px(0.) };
-                                this.child(self.mode_tabs(Self::roomy(window.viewport_size().width - sidebar), window, cx))
+                                this.child(self.mode_tabs(Self::roomy(settled_pane_w), window, cx))
+                            })
+                            .when(show_toggle_t > 0.01, |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .opacity(show_toggle_t)
+                                        .child(Self::icon_button(
+                                            "sidebar-header-settings",
+                                            Icons::Settings,
+                                            "Settings",
+                                            Some(Box::new(OpenSettings)),
+                                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                                            false,
+                                        )),
+                                )
                             }),
                     ),
             )

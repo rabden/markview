@@ -9,7 +9,6 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1596,7 +1595,7 @@ impl Workspace {
         // With drafts listed, the two kinds get a heading each.
         if drafts > 0 {
             rows.insert(drafts, library_section("Files", &p).into_any_element());
-            rows.insert(0, library_section("Drafts", &p).mt(px(-6.)).into_any_element());
+            rows.insert(0, library_section("Drafts", &p).pt(px(4.)).into_any_element());
         }
         let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
         if in_card {
@@ -1660,8 +1659,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .flex_shrink_0()
-                    .max_w(relative(0.7))
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.0))
@@ -2355,151 +2353,141 @@ impl Workspace {
         }
     }
 
-    fn render_welcome(&self, progress: impl Fn(usize) -> f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_welcome(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
-        // A part rises 8px into place while it fades up; the margins give
-        // the space back, so the rest of the layout never moves.
-        let settle = |part: usize, el: Div| {
-            let t = progress(part);
-            let d = 8. * (1. - t);
-            el.opacity(t).mt(px(d)).mb(px(-d))
-        };
-        // The actions are gpui-kit buttons (primary / secondary variants);
-        // the shortcut chips are its `Kbd`.
-        let key = |stroke: &'static str, label: &'static str| {
-            h_flex()
-                .gap(px(6.))
-                .child(Kbd::new(
-                    gpui_kit::Keystroke::parse(stroke).unwrap_or_else(|_| gpui_kit::Keystroke::parse("ctrl-o").unwrap()),
-                ))
-                .child(div().text_size(px(12.5)).text_color(p.text_faint).child(label))
-        };
+        let top_bar = p.layout == Layout::TopBar;
+        let show_library = top_bar && !self.recents_shown && !self.library.is_empty();
+        // Rise 8px into place while fading up; the margins give the space
+        // back so the rest of the layout never moves.
+        let d = 8. * (1. - progress);
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(28.))
             .p(px(32.))
             .pb(px(64.))
-            .child(settle(
-                0,
+            .child(
                 v_flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(24.))
+                    .opacity(progress)
+                    .mt(px(d))
+                    .mb(px(-d))
                     .child(
-                        div()
-                            .size(px(52.))
-                            .rounded(px(14.))
-                            .bg(p.accent_wash)
-                            .border_1()
-                            .border_color(p.accent.opacity(0.16))
-                            .shadow(vec![BoxShadow::new(px(0.), px(2.), p.accent.opacity(0.14)).blur_radius(px(8.))])
-                            .flex()
+                        v_flex()
                             .items_center()
-                            .justify_center()
-                            .child(Icon::new(Icons::BookOpenText).size(px(26.)).text_color(p.accent)),
+                            .gap(px(14.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(14.))
+                                    .child(
+                                        div()
+                                            .size(px(40.))
+                                            .rounded(px(11.))
+                                            .bg(p.accent_wash)
+                                            .border_1()
+                                            .border_color(p.accent.opacity(0.16))
+                                            .shadow(vec![
+                                                BoxShadow::new(px(0.), px(2.), p.accent.opacity(0.14)).blur_radius(px(8.)),
+                                            ])
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_none()
+                                            .child(Icon::new(Icons::BookOpenText).size(px(20.)).text_color(p.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(28.))
+                                            .line_height(px(32.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("markview"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(p.text_muted)
+                                    .text_center()
+                                    .child("Read Markdown cleanly. Edit it like a Notion page."),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("markview"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(p.text_muted)
-                            .child("Read Markdown cleanly. Edit it like a Notion page."),
-                    ),
-            ))
-            .child(settle(
-                1,
-                h_flex()
-                    .gap(px(10.))
-                    .child(
-                        Button::new("welcome-open")
-                            .primary()
-                            .label("Open Markdown file")
-                            .icon(Icons::FolderOpen)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
-                    )
-                    .child(
-                        Button::new("welcome-new")
-                            .secondary()
-                            .label("New file")
-                            .icon(Icons::FilePlus)
-                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
-                    ),
-            ))
-            .child(settle(
-                2,
-                h_flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(16.))
-                    .child(key("ctrl-o", "open"))
-                    .child(key("ctrl-n", "new"))
-                    .child(key("ctrl-e", "preview / edit"))
-                    .child(key("ctrl-s", "save")),
-            ))
-            .children(self.render_welcome_drafts(cx).map(|drafts| settle(3, div().child(drafts))))
-            .when(!self.library.is_empty(), |this| {
-                let hover = p.element_hover;
-                this.child(settle(
-                    3,
-                    v_flex()
-                        .w(px(440.))
-                        .max_w_full()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .px(px(10.))
-                                .pb(px(4.))
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text_faint)
-                                .child("Library"),
-                        )
-                        .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
-                            let name = library_name(&path);
-                            let dir = path.parent().map(short_dir).unwrap_or_default();
-                            let group = SharedString::from(format!("welcome-recent-{i}"));
+                    .when(top_bar, |this| {
+                        this.child(
                             h_flex()
-                                .id(("recent", i))
-                                .group(group.clone())
-                                .h(px(34.))
-                                .px(px(10.))
                                 .gap(px(10.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(hover))
-                                .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
-                                .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).child(name))
+                                .child(
+                                    Button::new("welcome-open")
+                                        .primary()
+                                        .label("Open Markdown file")
+                                        .icon(Icons::FolderOpen)
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                                )
+                                .child(
+                                    Button::new("welcome-new")
+                                        .secondary()
+                                        .label("New file")
+                                        .icon(Icons::FilePlus)
+                                        .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                                ),
+                        )
+                    })
+                    .when(show_library, |this| {
+                        let hover = p.element_hover;
+                        this.child(
+                            v_flex()
+                                .w(px(440.))
+                                .max_w_full()
+                                .gap(px(2.))
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .w(px(0.))
-                                        .truncate()
+                                        .px(px(10.))
+                                        .pb(px(4.))
                                         .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.text_faint)
-                                        .child(dir),
+                                        .child("Library"),
                                 )
-                                // An arrow shows the row opens, under the
-                                // pointer only.
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .opacity(0.)
-                                        .group_hover(group, |style| style.opacity(1.))
-                                        .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_recent(path.clone(), window, cx)
-                                }))
-                        })),
-                ))
-            })
+                                .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
+                                    let name = library_name(&path);
+                                    let dir = path.parent().map(short_dir).unwrap_or_default();
+                                    let group = SharedString::from(format!("welcome-recent-{i}"));
+                                    h_flex()
+                                        .id(("recent", i))
+                                        .group(group.clone())
+                                        .h(px(34.))
+                                        .px(px(10.))
+                                        .gap(px(10.))
+                                        .rounded(px(8.))
+                                        .cursor_pointer()
+                                        .hover(move |style| style.bg(hover))
+                                        .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
+                                        .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).child(name))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .w(px(0.))
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .text_color(p.text_faint)
+                                                .child(dir),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .opacity(0.)
+                                                .group_hover(group, |style| style.opacity(1.))
+                                                .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_recent(path.clone(), window, cx)
+                                        }))
+                                })),
+                        )
+                    }),
+            )
     }
 
     fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -2728,6 +2716,7 @@ fn link_target(url: &str, base: Option<&Path>) -> Link {
     if safe { Link::Open(full) } else { Link::Ask(full) }
 }
 
+
 /// `dir` with the home folder shown as `~`.
 fn short_dir(dir: &Path) -> String {
     let dir = dir.display().to_string();
@@ -2743,6 +2732,17 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::tick();
         let p = Palette::of(cx).clone();
+        let sidebar_layout = p.layout == Layout::Sidebar;
+        let paddings = window_paddings(window);
+        let content_width = (window.viewport_size().width - paddings.left - paddings.right).max(px(0.));
+        // The sidebar lists recent files itself; the card is the top bar's.
+        // Sampled before `render_welcome` so `self.recents_shown` is current
+        // on the very first frame when toggling the right-side Library panel.
+        let (recents, reserve) = if sidebar_layout {
+            (None, 0.0)
+        } else {
+            self.render_recents(window, cx)
+        };
         let body: AnyElement = match (&self.doc, &self.editor) {
             // markview: a cached view. The workspace redraws on its own for
             // the library card, the header, the dialog scrim and the sidebar;
@@ -2753,43 +2753,39 @@ impl Render for Workspace {
                 .child(editor.clone().cached(StyleRefinement::default().size_full()))
                 .into_any_element(),
             _ => {
-                // The welcome screen settles in, its parts one after another
-                // (icon and title, the buttons, the shortcuts, the lists).
+                // The welcome screen settles in smoothly on launch.
                 let since = *self.welcome_since.get_or_insert_with(std::time::Instant::now);
                 let elapsed = since.elapsed().as_secs_f32();
-                if elapsed < WELCOME_STAGGER * 4. + WELCOME_RISE && !p.reduce_motion {
+                if elapsed < WELCOME_RISE && !p.reduce_motion {
                     window.request_animation_frame();
                     cx.notify();
                 }
-                let reduce = p.reduce_motion;
-                self.render_welcome(move |part| welcome_progress(elapsed, part, reduce), cx).into_any_element()
+                let progress = welcome_progress(elapsed, p.reduce_motion);
+                self.render_welcome(progress, cx).into_any_element()
             }
         };
         if self.doc.is_some() {
             self.welcome_since = None;
         }
-        let sidebar_layout = p.layout == Layout::Sidebar;
-        // The sidebar lists recent files itself; the card is the top bar's.
-        let (recents, reserve) = if sidebar_layout {
-            (None, 0.0)
-        } else {
-            self.render_recents(window, cx)
+        let sidebar_frame = sidebar_layout.then(|| self.sample_sidebar(content_width, window, cx));
+        let (docked_sidebar, overlay_sidebar) = match sidebar_frame {
+            Some(frame) => {
+                let panel = self.render_sidebar(frame, cx);
+                if frame.overlay { (None, panel) } else { (panel, None) }
+            }
+            None => {
+                self.sidebar_animating = false;
+                (None, None)
+            }
         };
-        let sidebar = if sidebar_layout {
-            self.render_sidebar(window, cx)
-        } else {
-            None
-        };
-        let body_width = window.viewport_size().width
-            - if sidebar_layout && self.sidebar_open { px(sidebar::SIDEBAR_WIDTH) } else { px(0.) };
+        let body_width = (content_width - px(sidebar_frame.map_or(0.0, |f| f.docked_width))).max(px(0.));
         // markview: while the sidebar springs open or shut, the document is
         // laid out at the width it ends at, centred in the room it has now
         // and clipped to it. Following the room frame by frame rewrapped and
         // re-shaped every line in view on every frame; this way the text
         // wraps once, when the spring starts, and only slides after that.
         let body = if sidebar_layout && self.sidebar_animating && self.editor.is_some() {
-            let paddings = window_paddings(window);
-            let settled = (body_width - paddings.left - paddings.right).max(px(0.));
+            let settled = (content_width - px(sidebar_frame.map_or(0.0, |f| f.settled_docked_width))).max(px(0.));
             div()
                 .size_full()
                 .flex()
@@ -2821,15 +2817,14 @@ impl Render for Workspace {
         {
             cx.defer(move |cx| editor.update(cx, |editor, cx| editor.set_right_obstacle(obstacle, cx)));
         }
-        let header = if sidebar_layout {
-            self.render_sidebar_header(window, cx).into_any_element()
-        } else {
-            self.render_header(window, cx).into_any_element()
+        let header = match sidebar_frame {
+            Some(frame) => self.render_sidebar_header(frame, content_width, window, cx).into_any_element(),
+            None => self.render_header(window, cx).into_any_element(),
         };
 
         let reduced = motion::reduced_motion(cx);
         let entrance = self.body_motion.sample(motion::enter(0), reduced);
-        let body = motion::apply_settle(div().size_full(), entrance).child(body);
+        let body = motion::apply_settle(div().size_full().min_w_0().overflow_hidden(), entrance).child(body);
         let scrim = self.scrim_motion.sample(
             Motion::new(MotionTarget::default().opacity(1.0))
                 .initial(MotionTarget::default().opacity(0.0))
@@ -2873,16 +2868,19 @@ impl Render for Workspace {
                 }
             }))
             .size_full()
+            .relative()
+            .overflow_hidden()
             .items_start()
             .bg(p.surface)
             .text_color(p.text)
             .font_family(p.font_sans.clone())
-            .children(sidebar)
+            .children(docked_sidebar)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .overflow_hidden()
                     .bg(p.bg)
                     .child(header)
                     .children(self.render_banner(cx))
@@ -2893,8 +2891,11 @@ impl Render for Workspace {
                     .child(
                         div()
                             .id("body-host")
+                            .w_full()
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
+                            .overflow_hidden()
                             .relative()
                             .pr(px(reserve))
                             .child(body)
@@ -2902,6 +2903,7 @@ impl Render for Workspace {
                             .children(recents),
                     ),
             )
+            .children(overlay_sidebar)
             // markview's own dialog scrim. gpui-kit's backdrop paints across
             // the whole window surface — which, under client-side
             // decorations, includes the shadow margin outside the visible
@@ -2998,17 +3000,15 @@ mod tests {
     }
 }
 
-/// The welcome screen's entrance: each part starts this long after the one
-/// before, and takes this long to settle.
-const WELCOME_STAGGER: f32 = 0.06;
+/// How long the welcome screen takes to settle in.
 const WELCOME_RISE: f32 = 0.38;
 
-/// How far part `part` of the welcome screen has settled, `elapsed` seconds
-/// after it came up (eased out, 0 to 1).
-fn welcome_progress(elapsed: f32, part: usize, reduce: bool) -> f32 {
+/// How far the welcome screen has settled, `elapsed` seconds after it came up
+/// (eased out, 0 to 1).
+fn welcome_progress(elapsed: f32, reduce: bool) -> f32 {
     if reduce {
         return 1.;
     }
-    let t = ((elapsed - part as f32 * WELCOME_STAGGER) / WELCOME_RISE).clamp(0., 1.);
+    let t = (elapsed / WELCOME_RISE).clamp(0., 1.);
     1. - (1. - t).powi(3)
 }

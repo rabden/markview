@@ -62,6 +62,15 @@ pub fn spring() -> Transition {
     )
 }
 
+/// Critically damped spring for structural drawers and sidebars: settles in
+/// ~240 ms with zero overshoot.
+pub fn drawer() -> Transition {
+    Transition::Spring(
+        Spring::visual(Duration::from_millis(240), 0.0)
+            .expect("positive duration and bounce in -1..=1"),
+    )
+}
+
 /// A gentle 200 ms ease-out tween, for fades.
 pub fn fade() -> Transition {
     Transition::Tween(Duration::from_millis(200), Easing::EaseOut)

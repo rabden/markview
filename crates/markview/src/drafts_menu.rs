@@ -7,7 +7,7 @@
 use std::time::SystemTime;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -171,84 +171,4 @@ impl Workspace {
         .detach();
     }
 
-    /// The welcome screen's Drafts list: open with a click, discard with ×.
-    pub(super) fn render_welcome_drafts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.drafts.is_empty() {
-            return None;
-        }
-        let p = Palette::of(cx).clone();
-        let hover = p.element_hover;
-        let rows = self.drafts.iter().take(6).enumerate().map(|(i, d)| {
-            let open = d.id.clone();
-            let discard = d.id.clone();
-            h_flex()
-                .id(("draft", i))
-                .group("draft-row")
-                .h(px(34.))
-                .px(px(10.))
-                .gap(px(10.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(Icon::new(Icons::FilePen).size(px(15.)).text_color(p.text_muted))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).child(d.title.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.5))
-                        .text_color(p.text_faint)
-                        .child(drafts::ago(d.modified)),
-                )
-                .child(
-                    div()
-                        .id(("draft-discard", i))
-                        .flex_none()
-                        .size(px(22.))
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .invisible()
-                        .group_hover("draft-row", |s| s.visible())
-                        .hover(move |s| s.bg(hover))
-                        .child(Icon::new(Icons::X).size(px(13.)).text_color(p.text_muted))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Discard draft").build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.confirm_discard(discard.clone(), window, cx)
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show(Next::Draft(open.clone()), window, cx)
-                }))
-        });
-        Some(
-            v_flex()
-                .w(px(440.))
-                .max_w_full()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .px(px(10.))
-                        .pb(px(4.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_faint)
-                        .child("Drafts"),
-                )
-                .children(rows)
-                .when(self.drafts.len() > 6, |this| {
-                    this.child(
-                        div()
-                            .px(px(10.))
-                            .text_size(px(12.))
-                            .text_color(p.text_faint)
-                            .child(format!("{} more in the library", self.drafts.len() - 6)),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
 }

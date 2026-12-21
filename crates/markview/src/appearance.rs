@@ -22,7 +22,6 @@ use std::rc::Rc;
 use gpui_kit::accesskit::Role;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -318,6 +317,8 @@ pub struct SettingsDialog {
     width_focus: Vec<FocusHandle>,
     /// Body, heading and code font pickers.
     font_selects: [Entity<Select>; 3],
+    /// Spellcheck language picker.
+    language_select: Entity<Select>,
     /// The document text size.
     text_stepper: Entity<Stepper>,
     /// The sliding thumb of each segmented control, by `Choice::SEGMENTED`.
@@ -417,6 +418,26 @@ impl SettingsDialog {
                                 }
                             }, cx)
                         })
+                    })
+                },
+                language_select: {
+                    let this = cx.entity().downgrade();
+                    let languages = spell_languages();
+                    let system = markview_markdown::spell::system_language();
+                    let choices = language_choices(&languages, &system);
+                    cx.new(|cx| {
+                        Select::new(
+                            "spell-language",
+                            "Language",
+                            choices,
+                            move |ix, cx| {
+                                let code = ix.checked_sub(1).and_then(|i| languages.get(i)).map(|l| l.code.clone());
+                                if let Some(this) = this.upgrade() {
+                                    Self::edit(&this, cx, move |settings| settings.spell_language = code);
+                                }
+                            },
+                            cx,
+                        )
                     })
                 },
                 content_focus: cx.focus_handle(),
@@ -1414,56 +1435,12 @@ impl SettingsDialog {
                 }
             });
 
-        let label = current.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| language.clone());
-        let language_menu = {
-            let this = this.clone();
-            let chosen = s.spell_language.clone();
-            let system = markview_markdown::spell::system_language();
-            Button::new("spell-language")
-                .label(label.clone())
-                .accessibility_label(format!("Language: {label}"))
-                .dropdown_caret(true)
-                .outline()
-                .small()
-                .w(px(230.0))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
-                    let mut menu = menu.min_w(px(260.0)).max_h(px(360.0)).scrollable(true);
-                    let system_name = languages
-                        .iter()
-                        .find(|l| l.code == system)
-                        .map(|l| l.name.clone())
-                        .unwrap_or_else(|| system.clone());
-                    let this_auto = this.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("Same as the system ({system_name})"))
-                            .checked(chosen.is_none())
-                            .on_click(move |_, _, cx| Self::edit(&this_auto, cx, |settings| settings.spell_language = None)),
-                    );
-                    let mut grammar_header = false;
-                    let mut spelling_header = false;
-                    for lang in languages.iter().cloned() {
-                        if lang.grammar && !grammar_header {
-                            grammar_header = true;
-                            menu = menu.label("Spelling and grammar");
-                        }
-                        if !lang.grammar && !spelling_header {
-                            spelling_header = true;
-                            menu = menu.label("Spelling only");
-                        }
-                        let this = this.clone();
-                        let code = lang.code.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(lang.name.clone())
-                                .checked(chosen.as_deref() == Some(lang.code.as_str()))
-                                .on_click(move |_, _, cx| {
-                                    let code = code.clone();
-                                    Self::edit(&this, cx, move |settings| settings.spell_language = Some(code))
-                                }),
-                        );
-                    }
-                    menu
-                })
+        let current_ix = match s.spell_language.as_deref() {
+            None => 0,
+            Some(code) => languages.iter().position(|l| l.code == code).map(|ix| ix + 1).unwrap_or(0),
         };
+        let language_select = self.language_select.clone();
+        language_select.update(cx, |select, cx| select.set_current(current_ix, cx));
 
         let words = markview_markdown::spell::dictionary::all();
         let dictionary: AnyElement = if words.is_empty() {
@@ -1547,7 +1524,7 @@ impl SettingsDialog {
                     row(
                         "Language",
                         "English uses the built-in checker. For other languages, install the system's Hunspell dictionary, such as hunspell-fr.",
-                        language_menu,
+                        language_select,
                         &p,
                     )
                     .into_any_element(),
@@ -1772,7 +1749,10 @@ impl Render for SettingsDialog {
             .chain(&self.width_focus)
             .cloned()
             .chain(self.font_selects.iter().map(|s| s.read(cx).focus_handle().clone()))
-            .chain([self.text_stepper.read(cx).focus_handle().clone()])
+            .chain([
+                self.language_select.read(cx).focus_handle().clone(),
+                self.text_stepper.read(cx).focus_handle().clone(),
+            ])
             .collect();
         let root = self.root_focus.clone();
         // Focus goes back to the section's entry, so Tab carries on from there.
@@ -1955,6 +1935,36 @@ fn font_choices(list: &'static [(&'static str, fonts::Kind)], default: &'static 
             tag: (*name == default).then(|| SharedString::from("Default")),
         })
         .collect()
+}
+
+/// Spellcheck languages as the picker shows them: system default first,
+/// followed by grammar-capable English and any installed Hunspell dictionaries.
+fn language_choices(languages: &[markview_markdown::spell::Language], system: &str) -> Vec<select::Choice> {
+    let system_name = languages
+        .iter()
+        .find(|l| l.code == system)
+        .map(|l| l.name.clone())
+        .unwrap_or_else(|| system.to_string());
+    let mut choices = Vec::with_capacity(languages.len() + 1);
+    choices.push(select::Choice {
+        name: SharedString::from(format!("Same as the system ({system_name})")),
+        group: None,
+        family: None,
+        tag: None,
+    });
+    for lang in languages {
+        choices.push(select::Choice {
+            name: SharedString::from(lang.name.clone()),
+            group: Some(SharedString::from(if lang.grammar {
+                "Spelling and grammar"
+            } else {
+                "Spelling only"
+            })),
+            family: None,
+            tag: None,
+        });
+    }
+    choices
 }
 
 /// A few lines in the document's own fonts and sizes, so the Reading
