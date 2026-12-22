@@ -440,7 +440,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let body = max(min(f.half * 0.18, 3.0 * G.ppp), 1.5 * G.ppp);
         let e = 1.0 - smoothstep(0.0, body, depth);
         c = c * (1.0 - g.inner_shadow * 0.35 * e * e * near * op);
-        c = mix(c, vec3f(1.0), g.inner_glow * 0.25 * e * e * far * op);
+        c = mix(c, vec3f(1.0), g.inner_glow * 0.16 * e * e * far * op);
 
         // Dark line just inside the outline, then the specular rim on top. Both
         // are soft profiles of the signed distance, so they stay even around
@@ -467,8 +467,8 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let line = gauss((sd - rw * 0.55) / (rw * 0.68));
         let soft = exp(-max(sd, 0.0) / (rw * 3.2));
         let profile = 0.55 * line + 0.45 * soft * (1.0 - 0.5 * g.tint.z);
-        let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
-        let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
+        let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 1.6, 0.42) * smoothstep(0.0, 0.55, far);
+        let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + 0.62 * pow(far, 1.35);
         let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
         let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.15) * 1.25 + 0.15, vec3f(1.0)), 0.18);
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;

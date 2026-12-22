@@ -2358,6 +2358,106 @@ pub fn glass_input_backdrop(radius: f32, dark: bool, focused: bool) -> AnyElemen
         .into_any_element()
 }
 
+/// Material 3 Expressive + Liquid Glass backdrop for Settings option cards:
+/// subtle frosted refraction, soft drop shadow, crisp specular rim, and luminous
+/// accent wash when selected.
+pub fn glass_option_card_backdrop(
+    radius: f32,
+    dark: bool,
+    selected: bool,
+    accent: Hsla,
+) -> AnyElement {
+    let darkness = if dark { 1.0 } else { 0.0 };
+    let accent_rgba: Rgba = accent.into();
+    let tint = if selected {
+        if dark {
+            [
+                0.15 + accent_rgba.r * 0.20,
+                0.15 + accent_rgba.g * 0.20,
+                0.18 + accent_rgba.b * 0.20,
+                0.52,
+            ]
+        } else {
+            [
+                0.90 + accent_rgba.r * 0.08,
+                0.90 + accent_rgba.g * 0.08,
+                0.93 + accent_rgba.b * 0.08,
+                0.68,
+            ]
+        }
+    } else if dark {
+        [0.17, 0.175, 0.21, 0.38]
+    } else {
+        [0.985, 0.988, 0.996, 0.62]
+    };
+
+    let surface = LiquidGlassSurface::new(move |bounds, _window| {
+        let bx = f32::from(bounds.origin.x);
+        let by = f32::from(bounds.origin.y);
+        let w = f32::from(bounds.size.width).max(1.0);
+        let h = f32::from(bounds.size.height).max(1.0);
+        let mat = Material {
+            refraction: 10.0,
+            depth: 10.0,
+            outer_refraction: 1.5,
+            outer_depth: 2.0,
+            pinch: 0.0,
+            pinch_width: 10.0,
+            sideways: 0.0,
+            dispersion: 0.0,
+            corner_dispersion: 0.0,
+            blur: 7.5,
+            magnify: 1.01,
+            light_range: (0.68, 1.0),
+            dark_range: (0.06, 0.44),
+            saturation: if dark { 1.18 } else { 1.14 },
+            rim: if selected { 0.30 } else { 0.19 },
+            rim_width: 0.85,
+            rim_base: if selected { 0.06 } else { 0.0 },
+            dark_edge: if dark { 0.34 } else { 0.24 },
+            light_spill: 0.06,
+            inner_glow: if selected { 0.055 } else { 0.035 },
+            inner_shadow: 0.0,
+            shadow: if dark {
+                if selected { 0.18 } else { 0.12 }
+            } else if selected {
+                0.11
+            } else {
+                0.07
+            },
+            shadow_radius: if selected { 14.0 } else { 10.0 },
+            shadow_y: if selected { 4.0 } else { 2.5 },
+            shadow_tint: 0.0,
+            tint: Some(tint),
+            tint_follow: 0.0,
+            glass_tint_response: 1.0,
+            liquidity: 0.35,
+        };
+        let shape = GlassShapeSpec {
+            center: [bx + w * 0.5, by + h * 0.5],
+            size: [w, h],
+            corner: Corner::Radius(radius.min(w * 0.5).min(h * 0.5)),
+            tint: None,
+        };
+        material_to_liquid_glass(
+            &[shape],
+            mat,
+            0.0,
+            1.0,
+            darkness,
+            if selected { 0.02 } else { 0.0 },
+            0.0,
+            None,
+        )
+    });
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(surface)
+        .into_any_element()
+}
+
 pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement {
     let presence = presence.clamp(0.0, 1.0);
     let darkness = if dark { 1.0 } else { 0.0 };

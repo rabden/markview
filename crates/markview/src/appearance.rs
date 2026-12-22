@@ -1002,6 +1002,30 @@ impl SettingsDialog {
         if t > 0.0 && t < 1.0 {
             cx.notify();
         }
+        // Proportional fixed-aspect-ratio card sizing with strict min/max bounds so
+        // cards scale smoothly with dialog width and never stretch flat on wide screens.
+        let (dlg_w, _) = dialog_size(window);
+        let nav_w = if dlg_w < COMPACT_BELOW { NAV_WIDTH_COMPACT } else { NAV_WIDTH };
+        let avail_w = (dlg_w - nav_w - 112.0).max(260.0);
+        let gap = 12.0;
+        let raw_w = (avail_w - gap * (count.saturating_sub(1) as f32)) / (count.max(1) as f32);
+        let card_w = raw_w.clamp(146.0, 212.0);
+        let preview_h = ((card_w - 16.0) * 0.58).clamp(76.0, 114.0);
+
+        let idle_border = p.ink(if p.dark { 0.08 } else { 0.07 });
+        let hover_overlay = p.ink(if p.dark { 0.055 } else { 0.035 });
+        let active_overlay = p.ink(if p.dark { 0.09 } else { 0.06 });
+        let badge_bg = if selected {
+            p.primary_container
+        } else {
+            p.ink(if p.dark { 0.09 } else { 0.06 })
+        };
+        let badge_fg = if selected {
+            p.on_primary_container
+        } else {
+            p.text_muted
+        };
+
         v_flex()
             .id(SharedString::from(format!("{choice:?}-{label}")))
             .track_focus(&tab_stop(handle, selected))
@@ -1012,46 +1036,79 @@ impl SettingsDialog {
             .aria_position_in_set(ix + 1)
             .aria_size_of_set(count)
             .relative()
-            .flex_1()
-            // Narrower than this, the cards wrap onto another line.
-            .min_w(px(118.0))
-            .p(px(6.0))
-            .gap(px(6.0))
-            .rounded(px(14.0))
-            .bg(if selected { p.accent_wash } else { p.bg })
+            .flex_none()
+            .w(px(card_w))
+            .min_w(px(146.0))
+            .max_w(px(212.0))
+            .p(px(8.0))
+            .gap(px(8.0))
+            .rounded(px(18.0))
+            .overflow_hidden()
             .border_2()
-            .border_color(if selected { p.accent } else { gpui_kit::transparent_black() })
-            .when(!selected, |el| el.hover(move |style| style.bg(p.element_hover)))
-            .active(move |style| style.bg(p.element_active).pt(px(7.0)).pb(px(5.0)))
+            .border_color(if selected { p.accent.opacity(0.90) } else { idle_border })
+            .when(!selected, |el| el.hover(move |style| style.bg(hover_overlay)))
+            .active(move |style| style.bg(active_overlay).pt(px(9.0)).pb(px(7.0)))
             .cursor_pointer()
             .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
+            .child(liquid_glass::glass_option_card_backdrop(
+                18.0,
+                p.dark,
+                selected,
+                p.accent,
+            ))
             .child(
                 div()
+                    .relative()
                     .w_full()
-                    .h(px(56.0))
+                    .h(px(preview_h))
                     .flex_none()
-                    .rounded(px(8.0))
+                    .rounded(px(11.0))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(p.border.opacity(0.55))
+                    .border_color(if selected {
+                        p.accent.opacity(0.32)
+                    } else {
+                        p.border.opacity(0.55)
+                    })
                     .child(preview),
             )
             .child(
                 h_flex()
+                    .relative()
                     .px(px(2.0))
-                    .gap(px(6.0))
+                    .gap(px(7.0))
+                    .items_center()
                     .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
-                    .child(Icon::new(icon).size(px(14.0)).text_color(p.text_muted))
-                    .child(label)
+                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(if selected { p.text } else { p.text.opacity(0.92) })
+                    .child(
+                        div()
+                            .size(px(22.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(badge_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).size(px(12.5)).text_color(badge_fg)),
+                    )
+                    .child(div().truncate().child(label))
                     .when(t > 0.01, |el| {
                         el.child(
                             div()
                                 .ml_auto()
-                                .opacity(t)
-                                .text_color(p.accent)
-                                .child(Icon::new(Icons::Check).size(px(14.0 * (0.6 + 0.4 * t)))),
+                                .size(px(18.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(p.accent.opacity(t))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(Icons::Check)
+                                        .size(px(11.0 * (0.65 + 0.35 * t)))
+                                        .text_color(p.on_accent),
+                                ),
                         )
                     }),
             )
@@ -2532,81 +2589,136 @@ fn system_dark(cx: &App) -> bool {
 
 // -- Little window previews ------------------------------------------------
 
-/// A shrunken window in one layout: a top bar of little controls over the
-/// page, or a sidebar of rows beside it.
+/// A shrunken window in one layout: modern M3 Expressive inset sheet + glass chrome.
 fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl IntoElement {
     let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.22);
-    let strong = theme.text.opacity(0.34);
-    let page = div()
-        .flex_1()
-        .min_w_0()
+    let line = theme.text.opacity(0.20);
+    let strong = theme.text.opacity(0.36);
+    let glass_pill = theme.text.opacity(if dark { 0.11 } else { 0.08 });
+    let sheet_border = theme.border.opacity(0.65);
+
+    let doc_lines = div()
+        .w(relative(0.76))
         .flex()
         .flex_col()
-        .items_center()
-        .gap(px(6.0))
-        .pt(px(9.0))
-        .bg(theme.bg)
+        .gap(px(5.5))
+        .child(bar(0.52, strong))
         .child(
             div()
-                .w(px(80.0))
+                .w_full()
+                .h(px(11.0))
+                .rounded(px(4.0))
+                .bg(theme.primary_container.opacity(if dark { 0.55 } else { 0.72 }))
+                .px(px(5.0))
                 .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(bar(0.55, strong))
-                .child(bar(0.95, theme.accent.opacity(0.6)))
-                .child(bar(0.8, line)),
-        );
+                .items_center()
+                .child(div().h(px(3.5)).w(relative(0.68)).rounded_full().bg(theme.accent.opacity(0.85))),
+        )
+        .child(bar(0.90, line))
+        .child(bar(0.70, line));
+
     match layout {
         Layout::TopBar => div()
             .size_full()
+            .p(px(5.0))
+            .bg(theme.shell_bg)
             .flex()
             .flex_col()
-            .bg(theme.bg)
             .child(
                 div()
-                    .h(px(14.0))
-                    .flex_none()
-                    .bg(theme.surface)
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .size_full()
+                    .rounded(px(7.0))
+                    .bg(theme.bg)
+                    .border_1()
+                    .border_color(sheet_border)
+                    .overflow_hidden()
                     .flex()
-                    .items_center()
-                    .gap(px(3.0))
-                    .px(px(6.0))
-                    .child(div().size(px(5.0)).rounded(px(1.5)).bg(line))
-                    .child(div().size(px(5.0)).rounded(px(1.5)).bg(line))
-                    .child(div().flex_1())
-                    .child(div().w(px(24.0)).h(px(4.0)).rounded(px(2.0)).bg(strong))
-                    .child(div().flex_1())
-                    .child(div().w(px(14.0)).h(px(5.0)).rounded(px(2.0)).bg(theme.accent.opacity(0.6))),
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(18.0))
+                            .flex_none()
+                            .px(px(6.0))
+                            .border_b_1()
+                            .border_color(theme.border.opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.5))
+                            .child(div().size(px(5.5)).rounded_full().bg(glass_pill))
+                            .child(div().size(px(5.5)).rounded_full().bg(glass_pill))
+                            .child(div().flex_1())
+                            .child(div().w(px(28.0)).h(px(4.5)).rounded_full().bg(strong))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .w(px(22.0))
+                                    .h(px(8.0))
+                                    .rounded_full()
+                                    .bg(theme.accent.opacity(0.78)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .child(doc_lines),
+                    ),
             )
-            .child(page)
             .into_any_element(),
         Layout::Sidebar => div()
             .size_full()
+            .p(px(5.0))
+            .gap(px(4.0))
+            .bg(theme.shell_bg)
             .flex()
             .flex_row()
             .child(
                 div()
-                    .w(px(46.0))
+                    .w(px(48.0))
                     .h_full()
                     .flex_none()
-                    .bg(theme.surface)
-                    .border_r_1()
-                    .border_color(theme.border)
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
-                    .px(px(6.0))
-                    .pt(px(8.0))
-                    .child(bar(0.8, strong))
-                    .child(bar(0.6, line))
-                    .child(bar(0.9, theme.accent.opacity(0.6)))
-                    .child(bar(0.7, line))
-                    .child(bar(0.85, line)),
+                    .gap(px(4.5))
+                    .px(px(4.0))
+                    .py(px(5.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(9.0))
+                            .rounded_full()
+                            .bg(theme.primary_container),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(glass_pill)
+                            .border_1()
+                            .border_color(theme.text.opacity(0.08)),
+                    )
+                    .child(div().mt(px(2.0)).h(px(6.0)).w_full().rounded_full().bg(theme.accent.opacity(0.32)))
+                    .child(bar(0.78, line))
+                    .child(bar(0.64, line)),
             )
-            .child(page)
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(7.0))
+                    .bg(theme.bg)
+                    .border_1()
+                    .border_color(sheet_border)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(doc_lines),
+            )
             .into_any_element(),
     }
 }
@@ -2621,39 +2733,47 @@ fn window_controls_miniature(
     accent: AccentPreset,
 ) -> impl IntoElement {
     let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.22);
-    let strong = theme.text.opacity(0.34);
+    let line = theme.text.opacity(0.20);
+    let strong = theme.text.opacity(0.36);
     let btn_bg = theme.text.opacity(if dark { 0.16 } else { 0.12 });
-    let btn_glyph = theme.text.opacity(if dark { 0.55 } else { 0.48 });
+    let btn_glyph = theme.text.opacity(if dark { 0.65 } else { 0.55 });
+    let sheet_border = theme.border.opacity(0.65);
 
     let dots: AnyElement = match style {
         WindowControlsStyle::TrafficLight => {
-            let red = div().size(px(6.5)).rounded_full().bg(rgb(0xff5f57));
-            let yellow = div().size(px(6.5)).rounded_full().bg(rgb(0xfebc2e));
-            let green = div().size(px(6.5)).rounded_full().bg(rgb(0x28c840));
-            let row = div().flex().items_center().gap(px(3.5));
+            let dot = |color: u32| {
+                div()
+                    .size(px(7.5))
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .border_1()
+                    .border_color(gpui_kit::black().opacity(0.18))
+            };
+            let row = div().flex().items_center().gap(px(4.0));
             match position {
-                WindowControlsPosition::Left => row.child(red).child(yellow).child(green).into_any_element(),
-                WindowControlsPosition::Right => row.child(yellow).child(green).child(red).into_any_element(),
+                WindowControlsPosition::Left => row.child(dot(0xff5f57)).child(dot(0xfebc2e)).child(dot(0x28c840)).into_any_element(),
+                WindowControlsPosition::Right => row.child(dot(0xfebc2e)).child(dot(0x28c840)).child(dot(0xff5f57)).into_any_element(),
             }
         }
         WindowControlsStyle::Default => {
             let glyph_btn = |is_close: bool| {
                 div()
-                    .size(px(7.5))
+                    .size(px(9.0))
                     .rounded_full()
-                    .bg(if is_close { theme.danger.opacity(0.24) } else { btn_bg })
+                    .bg(if is_close { theme.danger.opacity(0.26) } else { btn_bg })
+                    .border_1()
+                    .border_color(if is_close { theme.danger.opacity(0.35) } else { theme.text.opacity(0.08) })
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
                         div()
-                            .size(px(2.5))
+                            .size(px(3.0))
                             .rounded_full()
-                            .bg(if is_close { theme.danger.opacity(0.85) } else { btn_glyph }),
+                            .bg(if is_close { theme.danger } else { btn_glyph }),
                     )
             };
-            let row = div().flex().items_center().gap(px(2.5));
+            let row = div().flex().items_center().gap(px(3.5));
             match position {
                 WindowControlsPosition::Left => {
                     row.child(glyph_btn(true)).child(glyph_btn(false)).child(glyph_btn(false)).into_any_element()
@@ -2666,17 +2786,17 @@ fn window_controls_miniature(
     };
 
     let title_bar = div()
-        .h(px(16.0))
+        .h(px(22.0))
         .flex_none()
         .bg(theme.surface)
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.55))
         .flex()
         .items_center()
-        .px(px(7.0))
-        .gap(px(4.0));
+        .px(px(8.0))
+        .gap(px(5.0));
 
-    let title_pill = div().w(px(30.0)).h(px(4.0)).rounded(px(2.0)).bg(strong);
+    let title_pill = div().w(px(34.0)).h(px(4.5)).rounded_full().bg(strong);
 
     let title_bar = match position {
         WindowControlsPosition::Left => title_bar
@@ -2693,61 +2813,99 @@ fn window_controls_miniature(
 
     div()
         .size_full()
+        .p(px(5.0))
+        .bg(theme.shell_bg)
         .flex()
         .flex_col()
-        .bg(theme.bg)
-        .child(title_bar)
         .child(
             div()
-                .flex_1()
+                .size_full()
+                .rounded(px(7.0))
+                .bg(theme.bg)
+                .border_1()
+                .border_color(sheet_border)
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap(px(5.0))
-                .pt(px(9.0))
+                .child(title_bar)
                 .child(
                     div()
-                        .w(px(80.0))
+                        .flex_1()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
-                        .child(bar(0.55, strong))
-                        .child(bar(0.9, theme.accent.opacity(0.6)))
-                        .child(bar(0.75, line)),
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(relative(0.72))
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.5))
+                                .child(bar(0.50, strong))
+                                .child(bar(0.88, theme.accent.opacity(0.65)))
+                                .child(bar(0.72, line)),
+                        ),
                 ),
         )
 }
 
-/// A shrunken window drawn in one appearance: a top strip over a page of
-/// text bars.
+/// A shrunken window drawn in one appearance: modern tonal shell + inset sheet.
 fn miniature(dark: bool, accent: AccentPreset) -> impl IntoElement {
     let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.22);
-    let strong = theme.text.opacity(0.34);
+    let line = theme.text.opacity(0.20);
+    let strong = theme.text.opacity(0.36);
     div()
         .size_full()
+        .p(px(5.0))
+        .bg(theme.shell_bg)
         .flex()
         .flex_col()
-        .bg(theme.bg)
         .child(
             div()
-                .h(px(12.0))
-                .flex_none()
-                .bg(theme.surface)
-                .border_b_1()
-                .border_color(theme.border),
-        )
-        .child(
-            div()
-                .flex_1()
+                .size_full()
+                .rounded(px(7.0))
+                .bg(theme.bg)
+                .border_1()
+                .border_color(theme.border.opacity(0.65))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .px(px(12.0))
-                .pt(px(9.0))
-                .child(bar(0.5, strong))
-                .child(bar(0.86, theme.accent.opacity(0.6)))
-                .child(bar(0.72, line)),
+                .child(
+                    div()
+                        .h(px(16.0))
+                        .flex_none()
+                        .px(px(7.0))
+                        .bg(theme.surface)
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.45))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().w(px(24.0)).h(px(4.0)).rounded_full().bg(strong))
+                        .child(div().w(px(16.0)).h(px(7.0)).rounded_full().bg(theme.accent.opacity(0.75))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(5.5))
+                        .px(px(11.0))
+                        .child(bar(0.54, strong))
+                        .child(
+                            div()
+                                .w(relative(0.92))
+                                .h(px(10.0))
+                                .rounded(px(3.5))
+                                .bg(theme.primary_container.opacity(if dark { 0.55 } else { 0.72 }))
+                                .px(px(4.0))
+                                .flex()
+                                .items_center()
+                                .child(div().h(px(3.5)).w(relative(0.72)).rounded_full().bg(theme.accent.opacity(0.85))),
+                        )
+                        .child(bar(0.74, line)),
+                ),
         )
 }
 
