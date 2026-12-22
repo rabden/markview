@@ -1757,6 +1757,7 @@ impl Render for PopupMenu {
                             menu.parent_menu = Some(parent.clone());
                             menu.priority = parent_priority + 50;
                         }
+                        menu.priority = self.priority.max(200) + 50;
                         menu.stack_back_label = Some(label.clone());
                         menu.stack_back_icon = icon.clone();
                         menu.stack_parent_width = parent_width;
@@ -2017,28 +2018,18 @@ impl Render for PopupMenu {
                     .flatten()
                     .map(|(top, _)| top)
                     .unwrap_or(0.0);
-                // Render stacked submenu strictly ON TOP of the parent menu with high deferred priority,
-                // aligned 1:1 with the parent menu's left edge and row_top - 10px.
+                // Render stacked submenu directly as the last absolute child of popup-menu
+                // so it paints strictly ON TOP of the parent menu's glass backdrop and dimmed items
+                // without nested deferred() round/anchoring issues.
                 this.child(
                     div()
+                        .id("submenu")
+                        .test_support()
                         .absolute()
                         .left_0()
                         .top(px((MENU_PAD + row_top - 10.0).max(-10.0)))
-                        .child(
-                            deferred(
-                                anchored()
-                                    .anchor(Anchor::TopLeft)
-                                    .snap_to_window_with_margin(Edges::all(px(8.)))
-                                    .child(
-                                        div()
-                                            .id("submenu")
-                                            .test_support()
-                                            .occlude()
-                                            .child(menu.clone()),
-                                    ),
-                            )
-                            .with_priority(self.priority + 50),
-                        ),
+                        .occlude()
+                        .child(menu.clone()),
                 )
             })
     }
