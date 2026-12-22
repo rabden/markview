@@ -107,29 +107,57 @@ impl WindowControlKind {
     }
 }
 
-/// 32×32 circular M3 Expressive window control button for Linux CSD & Windows.
+/// Platform-native window control button for Linux CSD & Windows.
 fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoElement {
     let is_windows = cfg!(target_os = "windows");
     let is_linux = cfg!(target_os = "linux");
     let is_close = matches!(kind, WindowControlKind::Close);
     let fg = p.text_muted;
-    let hover_bg = if is_close { p.danger.opacity(0.16) } else { p.element_hover };
-    let hover_fg = if is_close { p.danger } else { p.text };
-    let active_bg = if is_close { p.danger.opacity(0.24) } else { p.element_active };
     let tooltip_text = kind.tooltip_text();
+
+    let (rest_bg, hover_bg, hover_fg, active_bg, active_fg, icon_size) = if is_windows {
+        let close_hover: Hsla = rgb(0xc42b1c).into();
+        let close_active: Hsla = rgb(0xb5271a).into();
+        let white: Hsla = rgb(0xffffff).into();
+        (
+            gpui_kit::transparent_black(),
+            if is_close { close_hover } else { p.element_hover },
+            if is_close { white } else { p.text },
+            if is_close { close_active } else { p.element_active },
+            if is_close { white } else { p.text },
+            px(14.),
+        )
+    } else {
+        (
+            p.ink(if p.dark { 0.075 } else { 0.055 }),
+            if is_close {
+                p.danger.opacity(0.16)
+            } else {
+                p.ink(if p.dark { 0.14 } else { 0.10 })
+            },
+            if is_close { p.danger } else { p.text },
+            if is_close {
+                p.danger.opacity(0.24)
+            } else {
+                p.ink(if p.dark { 0.20 } else { 0.14 })
+            },
+            if is_close { p.danger } else { p.text },
+            px(14.5),
+        )
+    };
 
     h_flex()
         .id(kind.id())
         .flex_none()
-        .w(px(32.))
-        .h(px(32.))
         .items_center()
         .justify_center()
-        .rounded_full()
         .cursor_pointer()
+        .bg(rest_bg)
         .text_color(fg)
+        .when(is_windows, |el| el.w(px(46.)).h_full().rounded_none())
+        .when(!is_windows, |el| el.w(px(28.)).h(px(28.)).rounded_full())
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-        .active(move |style| style.bg(active_bg).text_color(hover_fg))
+        .active(move |style| style.bg(active_bg).text_color(active_fg))
         .managed_tooltip_at(Placement::Bottom, move |window, cx| {
             Tooltip::new(tooltip_text).build(window, cx)
         })
@@ -148,7 +176,7 @@ fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoEleme
                 }
             })
         })
-        .child(Icon::new(kind.icon()).size(px(15.5)))
+        .child(Icon::new(kind.icon()).size(icon_size))
 }
 
 /// Platform-appropriate window controls inside the 44px sheet header.
@@ -164,13 +192,15 @@ fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
         return None;
     }
 
+    let is_windows = cfg!(target_os = "windows");
     let supported = window.window_controls();
     Some(
         h_flex()
             .id("sidebar-window-controls")
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .when(is_windows, |el| el.h_full().gap(px(0.)))
+            .when(!is_windows, |el| el.gap(px(6.)))
             .when(supported.minimize, |el| {
                 el.child(window_control_button(WindowControlKind::Minimize, p))
             })
@@ -199,6 +229,8 @@ pub(super) struct SidebarFrame {
     pub docked_width: f32,
     /// Final docked width once the spring settles (for wrapping text once).
     pub settled_docked_width: f32,
+    /// Inner corner radii of the window frame (non-zero on untiled Linux CSD).
+    pub corners: Corners<Pixels>,
 }
 
 impl Workspace {
@@ -251,12 +283,14 @@ impl Workspace {
         self.sidebar_animating = mounted && animating && !overlay;
         let docked_width = if overlay { 0.0 } else { SIDEBAR_WIDTH * reveal };
         let settled_docked_width = if overlay || !self.sidebar_open { 0.0 } else { SIDEBAR_WIDTH };
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         SidebarFrame {
             mounted,
             overlay,
             reveal,
             docked_width,
             settled_docked_width,
+            corners,
         }
     }
 
@@ -273,6 +307,7 @@ impl Workspace {
             return None;
         }
         let reveal = sidebar.reveal;
+        let corners = sidebar.corners;
         let p = Palette::of(cx).clone();
 
         let row = |id: SharedString, icon: Icons, label: &'static str| {
@@ -342,6 +377,8 @@ impl Workspace {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
+            .rounded_tl(corners.top_left)
+            .rounded_bl(corners.bottom_left)
             .bg(p.shell_bg)
             .child(top)
             .child(
@@ -524,6 +561,10 @@ impl Workspace {
                             .id("sidebar-scrim")
                             .absolute()
                             .inset_0()
+                            .rounded_tl(corners.top_left)
+                            .rounded_tr(corners.top_right)
+                            .rounded_bl(corners.bottom_left)
+                            .rounded_br(corners.bottom_right)
                             .bg(hsla(0.0, 0.0, 0.0, (if p.dark { 0.45 } else { 0.18 }) * reveal))
                             .when(self.sidebar_open, |scrim| {
                                 scrim.on_mouse_down(
@@ -540,6 +581,8 @@ impl Workspace {
                             .bottom_0()
                             .left(px(offset_x))
                             .w(px(SIDEBAR_WIDTH))
+                            .rounded_tl(corners.top_left)
+                            .rounded_bl(corners.bottom_left)
                             .overflow_hidden()
                             .bg(p.shell_bg)
                             .border_r_1()
@@ -559,6 +602,8 @@ impl Workspace {
                 .h_full()
                 .flex_none()
                 .w(px(SIDEBAR_WIDTH * reveal))
+                .rounded_tl(corners.top_left)
+                .rounded_bl(corners.bottom_left)
                 .overflow_hidden()
                 .bg(p.shell_bg)
                 .border_r_1()
@@ -587,6 +632,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
         let name = self.doc.as_ref().map(Doc::name).unwrap_or_else(|| "markview".into());
         let full = self.doc.as_ref().and_then(|doc| doc.path.clone());
@@ -607,7 +653,11 @@ impl Workspace {
         let name_hover = p.element_hover;
 
         let window_controls = render_window_controls(window, &p);
-        let pad_right = if window_controls.is_some() { 6.0 } else { 14.0 };
+        let pad_right = if window_controls.is_some() {
+            if cfg!(target_os = "windows") { 0.0 } else { 10.0 }
+        } else {
+            14.0
+        };
         let is_web = cfg!(target_family = "wasm");
         let is_linux = cfg!(target_os = "linux");
         let is_macos = cfg!(target_os = "macos");
@@ -625,7 +675,8 @@ impl Workspace {
             .gap(px(10.))
             .items_center()
             .justify_between()
-            .rounded_none()
+            .rounded_tr(corners.top_right)
+            .when(sidebar.reveal < 0.01, |el| el.rounded_tl(corners.top_left))
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)

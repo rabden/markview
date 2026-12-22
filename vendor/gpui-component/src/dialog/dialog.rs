@@ -654,6 +654,7 @@ impl RenderOnce for Dialog {
         let on_cancel = self.button_props.cancel_handler();
 
         let window_paddings = crate::window_border::window_paddings(window);
+        let corners = crate::window_border::window_inner_corner_radii(window);
         let view_size = window.viewport_size()
             - gpui::size(
                 window_paddings.left + window_paddings.right,
@@ -726,7 +727,16 @@ impl RenderOnce for Dialog {
                     .w(view_size.width)
                     .h(view_size.height)
                     .when(fade_overlay, |this| {
-                        this.child(div().absolute().inset_0().bg(overlay_color(true, cx)))
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded_tl(corners.top_left)
+                                .rounded_tr(corners.top_right)
+                                .rounded_bl(corners.bottom_left)
+                                .rounded_br(corners.bottom_right)
+                                .bg(overlay_color(true, cx)),
+                        )
                     })
                     .child(
                         self.base
@@ -742,6 +752,10 @@ impl RenderOnce for Dialog {
                                     div()
                                         .absolute()
                                         .size_full()
+                                        .rounded_tl(corners.top_left)
+                                        .rounded_tr(corners.top_right)
+                                        .rounded_bl(corners.bottom_left)
+                                        .rounded_br(corners.bottom_right)
                                         .window_control_area(WindowControlArea::Drag)
                                         .when(self.props.overlay_visible, |overlay| {
                                             overlay.bg(overlay_color(true, cx))

@@ -15,11 +15,8 @@ pub(crate) const SHADOW_SIZE: Pixels = px(20.0);
 const BORDER_SIZE: Pixels = px(1.0);
 /// Half-width of the resize hit band on each side of the visible frame (inner border).
 const RESIZE_HIT_SIZE: Pixels = px(4.0);
-///
-/// GPUI currently clips overflowing children to a rectangular content mask. A non-zero
-/// radius here would round the frame itself but leave child backgrounds visible in the
-/// corners, so keep the generic window wrapper square until rounded content masks exist.
-pub(crate) const BORDER_RADIUS: Pixels = px(0.0);
+/// Default outer corner radius for client-side decorated windows on Linux.
+pub const WINDOW_CORNER_RADIUS: Pixels = px(12.0);
 
 /// Create a new window border.
 pub fn window_border() -> WindowBorder {
@@ -91,6 +88,48 @@ pub fn window_paddings(window: &Window) -> Edges<Pixels> {
         Decorations::Server => Edges::all(px(0.0)),
         Decorations::Client { tiling } => client_frame_insets(shadow_size, &tiling),
     }
+}
+
+fn corner_radii_for_window(window: &Window, radius: Pixels) -> gpui::Corners<Pixels> {
+    if window.is_fullscreen() || window.is_maximized() {
+        return gpui::Corners::all(px(0.0));
+    }
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return gpui::Corners::all(px(0.0));
+    };
+    gpui::Corners {
+        top_left: if !(tiling.top || tiling.left) {
+            radius
+        } else {
+            px(0.0)
+        },
+        top_right: if !(tiling.top || tiling.right) {
+            radius
+        } else {
+            px(0.0)
+        },
+        bottom_right: if !(tiling.bottom || tiling.right) {
+            radius
+        } else {
+            px(0.0)
+        },
+        bottom_left: if !(tiling.bottom || tiling.left) {
+            radius
+        } else {
+            px(0.0)
+        },
+    }
+}
+
+/// Outer corner radii for client-side decorated windows, zeroing corners that are
+/// fullscreen, maximized, server-decorated, or adjacent to a tiled edge.
+pub fn window_corner_radii(window: &Window) -> gpui::Corners<Pixels> {
+    corner_radii_for_window(window, WINDOW_CORNER_RADIUS)
+}
+
+/// Inner content corner radii concentric with the 1px window border.
+pub fn window_inner_corner_radii(window: &Window) -> gpui::Corners<Pixels> {
+    corner_radii_for_window(window, (WINDOW_CORNER_RADIUS - BORDER_SIZE).max(px(0.0)))
 }
 
 /// Per-side inset from the window bounds to the visible frame's content area.
@@ -169,6 +208,7 @@ impl RenderOnce for WindowBorder {
         window.set_client_inset(platform_inset);
         let window_size = window.window_bounds().get_bounds().size;
         let is_window_active = window.is_window_active();
+        let outer = window_corner_radii(window);
         let border_color = if cx.theme().is_dark() {
             Hsla {
                 h: 0.,
@@ -191,12 +231,10 @@ impl RenderOnce for WindowBorder {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(!(tiling.top || tiling.right), |div| {
-                div.rounded_tr(BORDER_RADIUS)
-            })
-            .when(!(tiling.top || tiling.left), |div| {
-                div.rounded_tl(BORDER_RADIUS)
-            })
+            .rounded_tl(outer.top_left)
+            .rounded_tr(outer.top_right)
+            .rounded_bl(outer.bottom_left)
+            .rounded_br(outer.bottom_right)
             .when(!tiling.top, |div| div.pt(visual_shadow))
             .when(!tiling.bottom, |div| div.pb(visual_shadow))
             .when(!tiling.left, |div| div.pl(visual_shadow))
@@ -228,12 +266,10 @@ impl RenderOnce for WindowBorder {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(!(tiling.top || tiling.right), |div| {
-                        div.rounded_tr(BORDER_RADIUS)
-                    })
-                    .when(!(tiling.top || tiling.left), |div| {
-                        div.rounded_tl(BORDER_RADIUS)
-                    })
+                    .rounded_tl(outer.top_left)
+                    .rounded_tr(outer.top_right)
+                    .rounded_bl(outer.bottom_left)
+                    .rounded_br(outer.bottom_right)
                     .border_color(border_color)
                     .when(!tiling.top, |div| div.border_t(BORDER_SIZE))
                     .when(!tiling.bottom, |div| div.border_b(BORDER_SIZE))

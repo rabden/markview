@@ -2281,9 +2281,10 @@ impl Workspace {
         self.show(Next::File(path), window, cx);
     }
 
-    /// Platform-styled 32x32 circular M3 Expressive window controls (Minimize,
-    /// Maximize/Restore, Close) for Linux and Windows. macOS keeps its native
-    /// traffic lights on the left.
+    /// Platform-native window controls (Minimize, Maximize/Restore, Close):
+    /// macOS keeps its native traffic lights on the left, Windows uses flush
+    /// full-height rectangular controls with red close hover, and Linux uses
+    /// rounded button-like circular controls.
     fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
             return None;
@@ -2296,13 +2297,34 @@ impl Workspace {
         let is_linux = cfg!(target_os = "linux");
         let is_windows = cfg!(target_os = "windows");
         let supported = window.window_controls();
-        let hover_bg = p.element_hover;
-        let hover_fg = p.text;
-        let active_bg = p.ink(if p.dark { 0.12 } else { 0.08 });
-        let close_hover_bg = p.danger.opacity(0.16);
-        let close_active_bg = p.danger.opacity(0.24);
-        let close_fg = p.danger;
         let rest_fg = p.text_muted;
+        let hover_fg = p.text;
+        let (rest_bg, hover_bg, active_bg, close_hover_bg, close_active_bg, close_fg): (
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+        ) = if is_windows {
+            (
+                transparent_black(),
+                p.element_hover,
+                p.ink(if p.dark { 0.14 } else { 0.10 }),
+                rgb(0xc42b1c).into(),
+                rgb(0xb02619).into(),
+                white(),
+            )
+        } else {
+            (
+                p.ink(if p.dark { 0.075 } else { 0.055 }),
+                p.ink(if p.dark { 0.14 } else { 0.10 }),
+                p.ink(if p.dark { 0.20 } else { 0.14 }),
+                p.danger.opacity(0.18),
+                p.danger.opacity(0.28),
+                p.danger,
+            )
+        };
 
         let make_btn = move |id: &'static str,
                              icon: gpui_kit::component::IconName,
@@ -2317,11 +2339,12 @@ impl Workspace {
                 .id(id)
                 .flex()
                 .flex_none()
-                .w(px(32.))
-                .h(px(32.))
+                .when(is_windows, |el| el.w(px(46.)).h_full().rounded_none())
+                .when(!is_windows, |el| {
+                    el.w(px(28.)).h(px(28.)).rounded_full().bg(rest_bg)
+                })
                 .items_center()
                 .justify_center()
-                .rounded_full()
                 .cursor_pointer()
                 .text_color(rest_fg)
                 .hover(move |style| style.bg(h_bg).text_color(h_fg))
@@ -2359,13 +2382,13 @@ impl Workspace {
                 .id("window-controls")
                 .flex_none()
                 .items_center()
-                .gap(px(4.))
-                .ml(px(6.))
+                .when(is_windows, |el| el.h_full().gap(px(0.)).ml(px(4.)))
+                .when(!is_windows, |el| el.gap(px(6.)).ml(px(8.)))
                 .when(supported.minimize, |el| {
                     el.child(make_btn(
                         "window-minimize",
                         gpui_kit::component::IconName::WindowMinimize,
-                        15.0,
+                        14.0,
                         "Minimize",
                         WindowControlArea::Min,
                         false,
@@ -2375,7 +2398,7 @@ impl Workspace {
                     el.child(make_btn(
                         "window-maximize",
                         max_icon,
-                        15.0,
+                        14.0,
                         max_tooltip,
                         WindowControlArea::Max,
                         false,
@@ -2384,7 +2407,7 @@ impl Workspace {
                 .child(make_btn(
                     "window-close",
                     gpui_kit::component::IconName::WindowClose,
-                    16.0,
+                    15.0,
                     "Close",
                     WindowControlArea::Close,
                     true,
@@ -2399,6 +2422,7 @@ impl Workspace {
         }
 
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
         let roomy = Self::roomy(window.viewport_size().width);
         let mode_tabs = self.mode_tabs(roomy, window, cx);
@@ -2416,6 +2440,13 @@ impl Workspace {
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
         let window_controls = Self::render_window_controls(window, &p);
         let left_pad = if is_macos { px(80.) } else { px(14.) };
+        let right_pad = if window_controls.is_some() && cfg!(target_os = "windows") {
+            px(0.)
+        } else if window_controls.is_some() {
+            px(10.)
+        } else {
+            px(14.)
+        };
         let drag_state = window.use_state(cx, |_, _| HeaderDragState { should_move: false });
 
         h_flex()
@@ -2424,7 +2455,9 @@ impl Workspace {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .pl(left_pad)
-            .pr(px(if window_controls.is_some() { 10. } else { 14. }))
+            .pr(right_pad)
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
             .bg(header_bg)
             .border_b_1()
             .border_color(header_border)
@@ -3622,12 +3655,13 @@ impl Workspace {
         items
     }
 
-    fn render_palette(&mut self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.palette_open {
             return None;
         }
         let input = self.palette_input.as_ref()?.clone();
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let items = self.palette_items(cx);
         let selected = self.palette_selected.min(items.len().saturating_sub(1));
         self.palette_selected = selected;
@@ -3727,6 +3761,10 @@ impl Workspace {
                 .on_action(cx.listener(Self::on_palette_cancel))
                 .absolute()
                 .inset_0()
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
                 .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.50 } else { 0.22 }))
                 .flex()
                 .items_start()
@@ -3786,7 +3824,7 @@ impl Workspace {
         )
     }
 
-    fn render_drop_overlay(&self, p: &Palette) -> Option<AnyElement> {
+    fn render_drop_overlay(&self, corners: Corners<Pixels>, p: &Palette) -> Option<AnyElement> {
         if !self.external_drag_over {
             return None;
         }
@@ -3795,6 +3833,10 @@ impl Workspace {
                 .id("external-drop-overlay")
                 .absolute()
                 .inset_0()
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
                 .p(px(20.))
                 .bg(p.bg.opacity(0.82))
                 .flex()
@@ -4199,6 +4241,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::tick();
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let sidebar_layout = p.layout == Layout::Sidebar;
         let paddings = window_paddings(window);
         let content_width = (window.viewport_size().width - paddings.left - paddings.right).max(px(0.));
@@ -4310,8 +4353,10 @@ impl Render for Workspace {
             .as_ref()
             .map_or(0.0, |e| e.read(cx).scroll_offset_y());
         let header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
-        let drop_overlay = self.render_drop_overlay(&p);
+        let drop_overlay = self.render_drop_overlay(corners, &p);
         let palette = self.render_palette(window, cx);
+        let main_rounds_left =
+            docked_sidebar.is_none() || sidebar_frame.is_some_and(|frame| frame.reveal < 0.01);
 
         h_flex()
             .id("workspace")
@@ -4364,6 +4409,10 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .overflow_hidden()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .items_start()
             .bg(p.shell_bg)
             .text_color(p.text)
@@ -4376,6 +4425,12 @@ impl Render for Workspace {
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
+                    .rounded_tr(corners.top_right)
+                    .rounded_br(corners.bottom_right)
+                    .when(main_rounds_left, |el| {
+                        el.rounded_tl(corners.top_left)
+                            .rounded_bl(corners.bottom_left)
+                    })
                     .bg(p.bg)
                     .child(header)
                     .children(self.render_banner(cx))
@@ -4430,6 +4485,10 @@ impl Render for Workspace {
                         .id("dialog-scrim")
                         .absolute()
                         .inset_0()
+                        .rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right)
+                        .rounded_bl(corners.bottom_left)
+                        .rounded_br(corners.bottom_right)
                         .opacity(scrim.target().alpha())
                         .bg(hsla(
                             0.0,

@@ -376,6 +376,7 @@ impl NotionEditor {
         let editor = self.crop_editor.as_ref()?;
         let natural = crate::render::image::natural_size(&editor.source, window, cx);
         let area = content_bounds(window);
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let (ox, oy) = (f32::from(area.origin.x), f32::from(area.origin.y));
         let (cw, ch) = (f32::from(area.size.width), f32::from(area.size.height));
         let entity = cx.entity().downgrade();
@@ -625,6 +626,10 @@ impl NotionEditor {
             .relative()
             .w(area.size.width)
             .h(area.size.height)
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .overflow_hidden()
             .bg(gpui_kit::hsla(0.0, 0.0, 0.07, 1.0))
             .cursor(cursor)

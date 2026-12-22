@@ -90,6 +90,7 @@ impl NotionEditor {
         // this same area, and its scrim is clipped to it, for that reason.
         let viewport = window.viewport_size();
         let pad = gpui_kit::component::window_paddings(window);
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let area = Bounds::new(
             point(pad.left, pad.top),
             size(
@@ -137,6 +138,11 @@ impl NotionEditor {
                         .occlude()
                         .w(area.size.width)
                         .h(area.size.height)
+                        .rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right)
+                        .rounded_bl(corners.bottom_left)
+                        .rounded_br(corners.bottom_right)
+                        .overflow_hidden()
                         .bg(gpui_kit::black().opacity(0.82 * t))
                         .cursor_pointer()
                         .on_click(move |_, _, cx| {

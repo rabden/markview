@@ -87,6 +87,11 @@ impl TitleBar {
             // handles title bar double clicks on its own (in addition to `on_double_click`
             // below) and delays title bar clicks while disambiguating double clicks.
             app_owns_titlebar_drag: true,
+            window_decorations: if cfg!(target_os = "linux") {
+                Some(gpui::WindowDecorations::Client)
+            } else {
+                None
+            },
             ..Default::default()
         }
     }
@@ -210,38 +215,41 @@ impl RenderOnce for ControlIcon {
             .id(self.id())
             .test_support()
             .flex()
-            .w(TITLE_BAR_HEIGHT)
-            .h_full()
             .flex_shrink_0()
             .justify_center()
             .content_center()
             .items_center()
             .text_color(cx.theme().foreground)
-            .hover(|style| style.bg(hover_bg).text_color(hover_fg))
-            .active(|style| style.bg(active_bg).text_color(hover_fg))
+            .when(is_linux, |this| {
+                this.w(px(28.))
+                    .h(px(28.))
+                    .rounded_full()
+                    .bg(cx.theme().secondary.opacity(0.65))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match icon {
+                            Self::Minimize => window.minimize_window(),
+                            Self::Restore | Self::Maximize => window.zoom_window(),
+                            Self::Close { .. } => {
+                                if let Some(f) = on_close_window.clone() {
+                                    f(&ClickEvent::default(), window, cx);
+                                } else {
+                                    window.remove_window();
+                                }
+                            }
+                        }
+                    })
+            })
+            .when(!is_linux, |this| this.w(px(46.)).h_full())
             .when(is_windows, |this| {
                 this.window_control_area(self.window_control_area())
             })
-            .when(is_linux, |this| {
-                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    match icon {
-                        Self::Minimize => window.minimize_window(),
-                        Self::Restore | Self::Maximize => window.zoom_window(),
-                        Self::Close { .. } => {
-                            if let Some(f) = on_close_window.clone() {
-                                f(&ClickEvent::default(), window, cx);
-                            } else {
-                                window.remove_window();
-                            }
-                        }
-                    }
-                })
-            })
+            .hover(|style| style.bg(hover_bg).text_color(hover_fg))
+            .active(|style| style.bg(active_bg).text_color(hover_fg))
             .child(Icon::new(self.icon()).small())
     }
 }
@@ -256,6 +264,8 @@ impl RenderOnce for WindowControls {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
             return div().id("window-controls").test_support();
         }
+
+        let is_linux = cfg!(target_os = "linux");
 
         // Under server-side decorations the window manager already renders
         // its own title bar, complete with min/max/close; drawing ours as
@@ -282,6 +292,7 @@ impl RenderOnce for WindowControls {
             .items_center()
             .flex_shrink_0()
             .h_full()
+            .when(is_linux, |this| this.gap(px(6.)).pr(px(8.)))
             .when(supported.minimize, |this| {
                 this.child(ControlIcon::minimize())
             })
