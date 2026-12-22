@@ -2230,10 +2230,11 @@ impl Workspace {
             )
         };
 
+        let is_maximized = window.is_maximized();
         let make_btn = move |id: &'static str,
                              icon: gpui_kit::component::IconName,
                              icon_size: f32,
-                             tooltip: &'static str,
+                             _tooltip: &'static str,
                              area: WindowControlArea,
                              is_close: bool| {
             if traffic_light {
@@ -2270,11 +2271,8 @@ impl Workspace {
                     .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
+                    .cursor_default()
                     .active(move |style| style.bg(dot_active))
-                    .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                        Tooltip::new(tooltip).build(window, cx)
-                    })
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -2296,7 +2294,18 @@ impl Workspace {
                             .opacity(0.0)
                             .group_hover("topbar-traffic-lights", |s| s.opacity(1.0))
                             .text_color(glyph_fg)
-                            .child(Icon::new(icon).size(px(8.5))),
+                            .child(
+                                Icon::new(match area {
+                                    WindowControlArea::Close => Icons::X,
+                                    WindowControlArea::Min => Icons::Minus,
+                                    WindowControlArea::Max if is_maximized => Icons::Minimize2,
+                                    _ => Icons::Maximize2,
+                                })
+                                .size(px(match area {
+                                    WindowControlArea::Close | WindowControlArea::Min => 8.0,
+                                    _ => 7.0,
+                                })),
+                            ),
                     )
                     .into_any_element();
             }
@@ -2314,13 +2323,10 @@ impl Workspace {
                 })
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .cursor_default()
                 .text_color(rest_fg)
                 .hover(move |style| style.bg(h_bg).text_color(h_fg))
                 .active(move |style| style.bg(a_bg).text_color(h_fg))
-                .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                    Tooltip::new(tooltip).build(window, cx)
-                })
                 .when(is_windows, |el| el.window_control_area(area))
                 .when(is_linux, |el| {
                     el.on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -2979,33 +2985,6 @@ impl Workspace {
                                             .text_color(p.text_muted)
                                             .text_center()
                                             .child("Read Markdown cleanly. Edit it like a Notion page."),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .mt(px(4.))
-                                            .gap(px(6.))
-                                            .items_center()
-                                            .text_size(px(12.))
-                                            .text_color(p.text_faint)
-                                            .child(kbd_chip(
-                                                if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" },
-                                                &p,
-                                            ))
-                                            .child("New")
-                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
-                                            .child(kbd_chip(
-                                                if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" },
-                                                &p,
-                                            ))
-                                            .child("Open")
-                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
-                                            .child(kbd_chip(
-                                                if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" },
-                                                &p,
-                                            ))
-                                            .child("Search")
-                                            .child(div().text_color(p.text_faint.opacity(0.6)).child("·"))
-                                            .child("Drop .md"),
                                     ),
                             ),
                     )
@@ -3146,7 +3125,6 @@ impl Workspace {
                                     )
                                     .children(pinned_paths.into_iter().enumerate().map(|(i, path)| {
                                         let name = library_name(&path);
-                                        let full_tip = path.display().to_string();
                                         let rel = mtime(&path).map(relative_time);
                                         let group = SharedString::from(format!("welcome-pinned-{i}"));
                                         let single = pcount == 1;
@@ -3171,9 +3149,6 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                                                Tooltip::new(full_tip.clone()).build(window, cx)
-                                            })
                                             .child(Icon::new(Icons::Pin).size(px(14.)).text_color(p.accent))
                                             .child(
                                                 div()
@@ -3225,20 +3200,11 @@ impl Workspace {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.text_faint)
                                                     .child("Library"),
-                                            )
-                                            .children(shared_dir.map(|dir| {
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .text_color(p.text_faint.opacity(0.8))
-                                                    .child(dir)
-                                            })),
+                                            ),
                                     )
                                     .children(visible.into_iter().enumerate().map(|(i, path)| {
                                         let name = library_name(&path);
                                         let dir = path.parent().map(short_dir).unwrap_or_default();
-                                        let full_tip = path.display().to_string();
                                         let rel = mtime(&path).map(relative_time);
                                         let group = SharedString::from(format!("welcome-recent-{i}"));
                                         let single = count == 1;
@@ -3263,9 +3229,6 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                                                Tooltip::new(full_tip.clone()).build(window, cx)
-                                            })
                                             .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
                                             .child(
                                                 div()

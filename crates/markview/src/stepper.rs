@@ -71,6 +71,7 @@ pub struct Stepper {
     /// stops.
     hold: Rc<Cell<u64>>,
     pressed: Option<isize>,
+    hovered: Option<isize>,
     wheel: f32,
 }
 
@@ -96,6 +97,7 @@ impl Stepper {
             roll: Spring::with(1.0, 380.0, 0.8),
             hold: Rc::new(Cell::new(0)),
             pressed: None,
+            hovered: None,
             wheel: 0.0,
         }
     }
@@ -180,11 +182,10 @@ impl Stepper {
     fn button(&self, delta: isize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
-        let resting = p.surface_raised;
-        let hover = p.element_hover;
-        let sunk = p.element_active;
+        let is_hovered = self.hovered == Some(delta) && enabled;
         div()
             .id(SharedString::from(format!("{}-{}", self.id, if delta < 0 { "down" } else { "up" })))
+            .relative()
             .flex_none()
             .w(px(BUTTON_WIDTH))
             .h(px(HEIGHT - INSET * 2.0))
@@ -192,15 +193,32 @@ impl Stepper {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.6) })
+            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.55) })
             .when(!enabled, |el| el.cursor_default())
-            .when(held, |el| el.bg(sunk))
-            .when(enabled && !held, |el| {
-                el.bg(resting)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+            .when(enabled, |el| el.cursor_pointer())
+            // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
+            .when(is_hovered || held, |el| {
+                el.child(crate::liquid_glass::glass_button_backdrop_animated(
+                    p.dark,
+                    if held { 0.96 } else { 1.0 },
+                    if held { 1.0 } else { 0.0 },
+                ))
             })
-            .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0)))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let next = if *h { Some(delta) } else if this.hovered == Some(delta) { None } else { this.hovered };
+                if this.hovered != next {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0))),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {

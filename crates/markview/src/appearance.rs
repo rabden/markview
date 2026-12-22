@@ -1293,82 +1293,40 @@ impl SettingsDialog {
                 ];
                 #[cfg(target_os = "linux")]
                 {
-                    let mut pos_cards = Vec::new();
-                    for (ix, (pos, label, _, icon)) in WINDOW_CONTROL_POSITIONS.iter().enumerate() {
-                        let preview = window_controls_miniature(
-                            *pos,
-                            s.window_controls_style,
-                            p.dark,
-                            s.accent,
-                        )
-                        .into_any_element();
-                        pos_cards.push(self.option_card(
-                            Choice::WindowControlsPosition,
-                            ix,
-                            s.window_controls_position == *pos,
-                            label,
-                            *icon,
-                            preview,
-                            window,
-                            cx,
-                        ));
-                    }
-                    let pos_group = h_flex()
-                        .id("window-controls-position-choices")
-                        .w_full()
-                        .justify_end()
-                        .flex_wrap()
-                        .role(Role::RadioGroup)
-                        .aria_label("Window controls position")
-                        .gap(px(CARD_GAP))
-                        .children(pos_cards);
-                    let pos_help = WINDOW_CONTROL_POSITIONS
+                    let pos_ix = WINDOW_CONTROL_POSITIONS
                         .iter()
-                        .find(|(pos, ..)| *pos == s.window_controls_position)
-                        .map(|(_, _, help, _)| *help)
-                        .unwrap_or_default();
+                        .position(|(pos, ..)| *pos == s.window_controls_position)
+                        .unwrap_or(1);
+                    let pos_control = self.segmented(
+                        Choice::WindowControlsPosition,
+                        "Window controls position",
+                        &WINDOW_CONTROL_POSITIONS.map(|(_, label, _, _)| label),
+                        pos_ix,
+                        window,
+                        cx,
+                    );
+                    let pos_help = WINDOW_CONTROL_POSITIONS[pos_ix].2;
 
-                    let mut style_cards = Vec::new();
-                    for (ix, (style, label, _, icon)) in WINDOW_CONTROL_STYLES.iter().enumerate() {
-                        let preview = window_controls_miniature(
-                            s.window_controls_position,
-                            *style,
-                            p.dark,
-                            s.accent,
-                        )
-                        .into_any_element();
-                        style_cards.push(self.option_card(
-                            Choice::WindowControlsStyle,
-                            ix,
-                            s.window_controls_style == *style,
-                            label,
-                            *icon,
-                            preview,
-                            window,
-                            cx,
-                        ));
-                    }
-                    let style_group = h_flex()
-                        .id("window-controls-style-choices")
-                        .w_full()
-                        .justify_end()
-                        .flex_wrap()
-                        .role(Role::RadioGroup)
-                        .aria_label("Window controls style")
-                        .gap(px(CARD_GAP))
-                        .children(style_cards);
-                    let style_help = WINDOW_CONTROL_STYLES
+                    let style_ix = WINDOW_CONTROL_STYLES
                         .iter()
-                        .find(|(style, ..)| *style == s.window_controls_style)
-                        .map(|(_, _, help, _)| *help)
-                        .unwrap_or_default();
+                        .position(|(style, ..)| *style == s.window_controls_style)
+                        .unwrap_or(0);
+                    let style_control = self.segmented(
+                        Choice::WindowControlsStyle,
+                        "Window controls style",
+                        &WINDOW_CONTROL_STYLES.map(|(_, label, _, _)| label),
+                        style_ix,
+                        window,
+                        cx,
+                    );
+                    let style_help = WINDOW_CONTROL_STYLES[style_ix].2;
 
                     window_rows.push(
-                        stacked_row("Window controls position", pos_help, pos_group, &p)
+                        row("Window controls position", pos_help, pos_control, &p)
                             .into_any_element(),
                     );
                     window_rows.push(
-                        stacked_row("Window controls style", style_help, style_group, &p)
+                        row("Window controls style", style_help, style_control, &p)
                             .into_any_element(),
                     );
                 }
@@ -1716,14 +1674,11 @@ impl SettingsDialog {
                 p.dark,
                 has_query || search_focused,
             ))
-            .when(has_query || search_focused, |el| {
-                el.border_1().border_color(p.accent.opacity(0.65))
-            })
             .child(
                 Icon::new(Icons::Search)
                     .flex_none()
                     .size(px(16.0))
-                    .text_color(if has_query || search_focused { p.accent } else { p.text_muted }),
+                    .text_color(if has_query || search_focused { p.text } else { p.text_muted }),
             )
             .child(
                 div()
@@ -2245,48 +2200,18 @@ impl Render for SettingsDialog {
                     // ProgressiveBlur.tsx's exact 8-stop eased curve so scrolling under
                     // the top edge and Liquid Glass close button feels seamless.
                     .child(
-                        v_flex()
+                        div()
                             .absolute()
                             .top_0()
                             .left_0()
                             .right_0()
                             .h(px(56.0))
-                            .child(div().w_full().h(px(14.0)).bg(p.bg))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                            .rounded_tr(px(RADIUS_DIALOG - 1.0))
+                            .bg(gpui_kit::linear_gradient(
                                 180.0,
                                 gpui_kit::linear_color_stop(p.bg.opacity(1.0), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.95), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.95), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 0.0),
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 1.0),
-                            )))
-                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 0.0),
                                 gpui_kit::linear_color_stop(p.bg.opacity(0.0), 1.0),
-                            ))),
+                            )),
                     )
                     .when(content_focused, |el| {
                         el.child(
@@ -2302,7 +2227,7 @@ impl Render for SettingsDialog {
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
                         div()
                             .absolute()
-                            .top(px(SETTINGS_RAIL_INSET))
+                            .top(px(62.0))
                             .bottom(px(SETTINGS_RAIL_INSET))
                             .right(px(6.0))
                             .w(px(scrollbar::HIT_WIDTH))
@@ -2769,6 +2694,7 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
 /// A shrunken window previewing Linux window controls position (Left / Right)
 /// and style (Default circular glyphs / Mac-style Traffic lights).
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 fn window_controls_miniature(
     position: WindowControlsPosition,
     style: WindowControlsStyle,

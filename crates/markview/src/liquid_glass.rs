@@ -1557,9 +1557,9 @@ pub fn liquid_glass_switch(
         rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
         rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
-        rest_mat.shadow = if darkness > 0.5 { 0.15 } else { 0.08 };
-        rest_mat.shadow_radius = if darkness > 0.5 { 9.0 * k } else { 7.0 * k };
-        rest_mat.shadow_y = if darkness > 0.5 { 2.5 * k } else { 1.5 * k };
+        rest_mat.shadow = if darkness > 0.5 { 0.09 } else { 0.035 };
+        rest_mat.shadow_radius = if darkness > 0.5 { 7.0 * k } else { 5.5 * k };
+        rest_mat.shadow_y = if darkness > 0.5 { 2.0 * k } else { 1.0 * k };
         rest_mat.shadow_tint = 0.0;
         rest_mat.tint = Some(knob_linear);
         rest_mat.tint_follow = 0.0;
@@ -1918,9 +1918,9 @@ pub fn liquid_glass_segmented(
         rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
         rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
-        rest_mat.shadow = 0.15;
-        rest_mat.shadow_radius = 9.0 * k;
-        rest_mat.shadow_y = 2.5 * k;
+        rest_mat.shadow = if darkness > 0.5 { 0.09 } else { 0.035 };
+        rest_mat.shadow_radius = if darkness > 0.5 { 7.0 * k } else { 5.5 * k };
+        rest_mat.shadow_y = if darkness > 0.5 { 2.0 * k } else { 1.0 * k };
         rest_mat.shadow_tint = 0.0;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
@@ -1933,9 +1933,9 @@ pub fn liquid_glass_segmented(
         lifted_mat.refraction *= 0.70;
         lifted_mat.depth *= 0.56;
         lifted_mat.inner_glow *= 1.35;
-        lifted_mat.shadow = if darkness > 0.5 { 0.28 } else { 0.12 };
-        lifted_mat.shadow_radius = 12.0 * k;
-        lifted_mat.shadow_y = 5.0 * k;
+        lifted_mat.shadow = if darkness > 0.5 { 0.16 } else { 0.055 };
+        lifted_mat.shadow_radius = if darkness > 0.5 { 10.0 * k } else { 8.0 * k };
+        lifted_mat.shadow_y = if darkness > 0.5 { 3.5 * k } else { 2.5 * k };
         lifted_mat.shadow_tint = 0.18;
 
         let mut mat = rest_mat.lerp(&lifted_mat, lift);
@@ -2219,9 +2219,9 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
 
         // Compact control shadow: tight, clean lift without smudging the bottom rim
         let panel_t = ((shorter - 64.0) / 96.0).clamp(0.0, 1.0);
-        let shadow = if dark { lerp(0.10, 0.12, panel_t) } else { lerp(0.045, 0.06, panel_t) };
-        let shadow_radius = if dark { lerp(4.0, 10.0, panel_t) } else { lerp(6.0, 11.0, panel_t) };
-        let shadow_y = if dark { lerp(3.0, 6.0, panel_t) } else { lerp(1.5, 4.0, panel_t) };
+        let shadow = if dark { lerp(0.07, 0.09, panel_t) } else { lerp(0.022, 0.032, panel_t) };
+        let shadow_radius = if dark { lerp(4.0, 9.0, panel_t) } else { lerp(5.0, 9.0, panel_t) };
+        let shadow_y = if dark { lerp(2.0, 4.5, panel_t) } else { lerp(1.0, 2.5, panel_t) };
         let grow = (shadow_radius * 2.5 + shadow_y.abs() + 6.0).max(16.0);
 
         let (face_lo, face_hi) = if dark { (0.08, 0.52) } else { (0.62, 1.0) };
@@ -2263,7 +2263,7 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
             light_bend: 0.0,
             rim: if dark { 0.24 } else { 0.19 },
             rim_width: 0.85,
-            dark_edge: if dark { 0.42 } else { 0.18 },
+            dark_edge: if dark { 0.36 } else { 0.11 },
             light_spill: 0.0,
             inner_glow: if dark { 0.042 } else { 0.055 },
             inner_shadow: 0.0,
@@ -2325,13 +2325,13 @@ pub fn glass_input_backdrop(radius: f32, dark: bool, focused: bool) -> AnyElemen
             rim: if focused { 0.34 } else { 0.22 },
             rim_width: 0.85,
             rim_base: if focused { 0.08 } else { 0.0 },
-            dark_edge: if dark { 0.36 } else { 0.14 },
+            dark_edge: if dark { 0.32 } else { 0.10 },
             light_spill: 0.06,
             inner_glow: if focused { 0.065 } else { 0.045 },
             inner_shadow: 0.0,
-            shadow: if dark { 0.14 } else { 0.04 },
-            shadow_radius: if dark { 10.0 } else { 8.0 },
-            shadow_y: if dark { 3.0 } else { 2.0 },
+            shadow: if dark { 0.09 } else { 0.020 },
+            shadow_radius: if dark { 9.0 } else { 6.0 },
+            shadow_y: if dark { 2.5 } else { 1.5 },
             shadow_tint: 0.0,
             tint: Some(if dark {
                 [0.16, 0.16, 0.19, if focused { 0.42 } else { 0.34 }]
@@ -2409,24 +2409,24 @@ pub fn glass_option_card_backdrop(
             rim: if dark { lerp(0.19, 0.30, sel) } else { lerp(0.15, 0.22, sel) },
             rim_width: 0.85,
             rim_base: lerp(0.0, 0.06, sel),
-            dark_edge: if dark { 0.34 } else { 0.10 },
+            dark_edge: if dark { 0.30 } else { 0.07 },
             light_spill: 0.05,
             inner_glow: lerp(0.03, 0.055, sel),
             inner_shadow: 0.0,
             shadow: if dark {
-                lerp(0.12, 0.18, sel)
+                lerp(0.08, 0.13, sel)
             } else {
-                lerp(0.028, 0.05, sel)
+                lerp(0.015, 0.028, sel)
             },
             shadow_radius: if dark {
-                lerp(10.0, 14.0, sel)
+                lerp(9.0, 12.0, sel)
             } else {
-                lerp(8.0, 12.0, sel)
+                lerp(7.0, 10.0, sel)
             },
             shadow_y: if dark {
-                lerp(2.5, 4.0, sel)
+                lerp(2.0, 3.0, sel)
             } else {
-                lerp(1.5, 2.5, sel)
+                lerp(1.0, 2.0, sel)
             },
             shadow_tint: 0.0,
             tint: Some(tint),
@@ -2487,13 +2487,13 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
             rim: 0.22,
             rim_width: 0.85,
             rim_base: 0.0,
-            dark_edge: if dark { 0.38 } else { 0.20 },
+            dark_edge: if dark { 0.34 } else { 0.14 },
             light_spill: 0.10,
             inner_glow: 0.055,
             inner_shadow: 0.0,
-            shadow: if dark { 0.18 } else { 0.07 },
-            shadow_radius: 24.0,
-            shadow_y: if dark { 8.0 } else { 6.0 },
+            shadow: if dark { 0.13 } else { 0.042 },
+            shadow_radius: 20.0,
+            shadow_y: if dark { 6.0 } else { 4.5 },
             shadow_tint: 0.0,
             tint: Some(if dark {
                 [0.14, 0.14, 0.17, 0.72]
@@ -2685,9 +2685,9 @@ pub fn liquid_glass_mode_tabs(
         rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
         rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
-        rest_mat.shadow = 0.15;
-        rest_mat.shadow_radius = 9.0 * k;
-        rest_mat.shadow_y = 2.5 * k;
+        rest_mat.shadow = if darkness > 0.5 { 0.09 } else { 0.035 };
+        rest_mat.shadow_radius = if darkness > 0.5 { 7.0 * k } else { 5.5 * k };
+        rest_mat.shadow_y = if darkness > 0.5 { 2.0 * k } else { 1.0 * k };
         rest_mat.shadow_tint = 0.0;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
@@ -2700,9 +2700,9 @@ pub fn liquid_glass_mode_tabs(
         lifted_mat.refraction *= 0.70;
         lifted_mat.depth *= 0.56;
         lifted_mat.inner_glow *= 1.35;
-        lifted_mat.shadow = if darkness > 0.5 { 0.28 } else { 0.18 };
-        lifted_mat.shadow_radius = 12.0 * k;
-        lifted_mat.shadow_y = 5.0 * k;
+        lifted_mat.shadow = if darkness > 0.5 { 0.16 } else { 0.055 };
+        lifted_mat.shadow_radius = if darkness > 0.5 { 10.0 * k } else { 8.0 * k };
+        lifted_mat.shadow_y = if darkness > 0.5 { 3.5 * k } else { 2.5 * k };
         lifted_mat.shadow_tint = 0.18;
 
         let mut mat = rest_mat.lerp(&lifted_mat, lift);

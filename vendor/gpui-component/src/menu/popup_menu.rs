@@ -2022,6 +2022,12 @@ impl Render for PopupMenu {
                     .flatten()
                     .map(|(top, _)| top)
                     .unwrap_or(0.0);
+                let win_h = f32::from(window.window_bounds().get_bounds().size.height);
+                let parent_top = f32::from(self.bounds.origin.y);
+                let sub_items = menu.read(cx).menu_items.len() as f32;
+                let est_sub_h = (sub_items * 32.0 + 48.0).min(win_h - 24.0).max(80.0);
+                let max_local_top = (win_h - parent_top - est_sub_h - 12.0).max(0.0);
+                let clamped_top = row_top.clamp(0.0, max_local_top);
                 // Render stacked submenu directly as the last absolute child of popup-menu
                 // so it paints strictly ON TOP of the parent menu's glass backdrop and dimmed items
                 // without nested deferred() round/anchoring issues.
@@ -2031,7 +2037,8 @@ impl Render for PopupMenu {
                         .test_support()
                         .absolute()
                         .left_0()
-                        .top(px(row_top.max(0.0)))
+                        .top(px(clamped_top))
+                        .max_h(px((win_h - 24.0).max(120.0)))
                         .occlude()
                         .child(menu.clone()),
                 )

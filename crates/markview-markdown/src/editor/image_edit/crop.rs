@@ -504,7 +504,7 @@ impl NotionEditor {
                             .px(px(14.))
                             .flex()
                             .items_center()
-                            .rounded(px(8.))
+                            .rounded_full()
                             .cursor_pointer()
                             .bg(gpui_kit::white())
                             .hover(|s| s.bg(gpui_kit::white().opacity(0.88)))
@@ -520,12 +520,13 @@ impl NotionEditor {
 
         // The shapes, as one segmented control, and the turn button.
         let mut segments = div()
+            .relative()
             .flex()
             .items_center()
             .p(px(3.))
             .gap(px(2.))
-            .rounded(px(10.))
-            .bg(gpui_kit::white().opacity(0.08));
+            .rounded_full()
+            .child(crate::liquid_glass::glass_popover_backdrop(17.0, true));
         for (i, label) in labels.into_iter().enumerate() {
             let entity = entity.clone();
             let on = i == shape;
@@ -536,7 +537,7 @@ impl NotionEditor {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(7.))
+                    .rounded_full()
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .whitespace_nowrap()

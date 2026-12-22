@@ -97,6 +97,7 @@ impl WindowControlKind {
         }
     }
 
+    #[allow(dead_code)]
     fn tooltip_text(self) -> &'static str {
         match self {
             Self::Minimize => "Minimize",
@@ -119,7 +120,7 @@ fn window_control_button(
     let is_close = matches!(kind, WindowControlKind::Close);
     let traffic_light = is_linux
         && p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight;
-    let tooltip_text = kind.tooltip_text();
+    let _tooltip_text = kind.tooltip_text();
     let btn_id: SharedString = format!("{id_prefix}-{}", kind.id()).into();
 
     if traffic_light {
@@ -154,11 +155,8 @@ fn window_control_button(
             .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor_default()
             .active(move |style| style.bg(dot_active))
-            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                Tooltip::new(tooltip_text).build(window, cx)
-            })
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -179,7 +177,18 @@ fn window_control_button(
                     .opacity(0.0)
                     .group_hover(group_name, |s| s.opacity(1.0))
                     .text_color(glyph_fg)
-                    .child(Icon::new(kind.icon()).size(px(8.5))),
+                    .child(
+                        Icon::new(match kind {
+                            WindowControlKind::Close => Icons::X,
+                            WindowControlKind::Minimize => Icons::Minus,
+                            WindowControlKind::Maximize => Icons::Maximize2,
+                            WindowControlKind::Restore => Icons::Minimize2,
+                        })
+                        .size(px(match kind {
+                            WindowControlKind::Close | WindowControlKind::Minimize => 8.0,
+                            WindowControlKind::Maximize | WindowControlKind::Restore => 7.0,
+                        })),
+                    ),
             )
             .into_any_element();
     }
@@ -221,16 +230,13 @@ fn window_control_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .cursor_default()
         .bg(rest_bg)
         .text_color(fg)
         .when(is_windows, |el| el.w(px(46.)).h_full().rounded_none())
         .when(!is_windows, |el| el.w(px(28.)).h(px(28.)).rounded_full())
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
         .active(move |style| style.bg(active_bg).text_color(active_fg))
-        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-            Tooltip::new(tooltip_text).build(window, cx)
-        })
         .when(is_windows, |el| el.window_control_area(kind.area()))
         .when(is_linux, |el| {
             el.on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -774,7 +780,6 @@ impl Workspace {
             .flex_none()
             .w_full()
             .min_w_0()
-            .overflow_hidden()
             .h(px(HEADER_HEIGHT))
             .pl(px(pad_left))
             .pr(px(pad_right))

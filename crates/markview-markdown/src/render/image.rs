@@ -535,7 +535,11 @@ impl Element for DocImage {
                     // when the column is narrower than its width, rather
                     // than squeezing sideways only.
                     (Some(Length::Px(width)), Some(Length::Px(height))) => {
-                        frame.w(px(width)).aspect_ratio(width / height.max(1.0))
+                        frame
+                            .w(px(width))
+                            .h(px(height))
+                            .aspect_ratio(width / height.max(1.0))
+                            .overflow_hidden()
                     }
                     (Some(Length::Percent(percent)), Some(Length::Px(height))) => {
                         frame.w(relative(percent / 100.0)).h(px(height))

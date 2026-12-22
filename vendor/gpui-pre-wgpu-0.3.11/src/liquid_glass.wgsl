@@ -338,7 +338,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
     if (cov < 1.0 && g.shadow > 0.001) {
         let ds = field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, g.shadow_y));
         let soft = 1.0 / (1.0 + exp(ds / max(g.shadow_radius * 0.38, 0.5)));
-        let contact_scale = mix(0.11, 0.30, g.tint.z);
+        let contact_scale = mix(0.06, 0.20, g.tint.z);
         let contact = exp(-max(d, 0.0) / max(1.2 * G.ppp, 0.5)) * min(g.dark_edge, 0.3) * contact_scale;
         let a = clamp(g.shadow * soft + contact * g.opacity, 0.0, 1.0);
         var rgb = vec3f(0.0);
