@@ -22,7 +22,6 @@ use std::rc::Rc;
 use gpui_kit::accesskit::Role;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use gpui_kit::component::{
     Disableable as _, Icon, Placement, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -31,6 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::assets::Icons;
+use crate::liquid_glass::{self, GlassTab, LiquidGlassSwitchState, LiquidGlassTabBarState};
 use crate::motion::{self, Animator};
 use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
@@ -85,6 +85,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", ChoiceSelect, Some(CHOICE_CONTEXT)),
         KeyBinding::new("up", NavPrev, Some(NAV_CONTEXT)),
         KeyBinding::new("down", NavNext, Some(NAV_CONTEXT)),
+        KeyBinding::new("left", NavPrev, Some(NAV_CONTEXT)),
+        KeyBinding::new("right", NavNext, Some(NAV_CONTEXT)),
         KeyBinding::new("home", NavFirst, Some(NAV_CONTEXT)),
         KeyBinding::new("end", NavLast, Some(NAV_CONTEXT)),
         KeyBinding::new("left", ChoicePrev, Some(CHOICE_CONTEXT)),
@@ -113,13 +115,8 @@ const DIALOG_MIN_HEIGHT: f32 = 240.0;
 /// gpui-kit's own limit: its dialog surface never comes closer than this to
 /// the window's edges, and scrolls whatever it holds past that.
 const KIT_MARGIN: f32 = 16.0;
-const TOP_BAR_HEIGHT: f32 = 52.0;
-const NAV_WIDTH: f32 = 220.0;
-/// Section list rows and the space between them.
-const NAV_ROW: f32 = 36.0;
-const NAV_GAP: f32 = 3.0;
-/// The section list as icons only, on a dialog narrower than `COMPACT_BELOW`.
-const NAV_WIDTH_COMPACT: f32 = 60.0;
+const TOP_BAR_HEIGHT: f32 = 76.0;
+/// Width below which the Liquid Glass TabBar collapses to icons only.
 const COMPACT_BELOW: f32 = 720.0;
 /// Cards on a page, and rows in a card, that `follow_focus` keeps track of.
 const CARDS: usize = 8;
@@ -290,9 +287,10 @@ pub struct SettingsDialog {
     system_reduced_motion: bool,
     section: Section,
     nav_focus: Vec<FocusHandle>,
-    /// The section list's highlight, gliding between rows (made on the
-    /// first render, already under the open section).
-    nav_plate: RefCell<Option<Spring>>,
+    /// Persistent spring and drag state for the horizontal Liquid Glass TabBar.
+    tab_bar_state: Rc<RefCell<LiquidGlassTabBarState>>,
+    /// Persistent spring and drag states for each Liquid Glass Switch, keyed by id.
+    switch_states: RefCell<std::collections::HashMap<&'static str, Rc<RefCell<LiquidGlassSwitchState>>>>,
     /// Each option card's selection, 0 to 1, so the ring and tint grow in
     /// and fade out instead of popping.
     card_marks: RefCell<std::collections::HashMap<String, Spring>>,
@@ -388,7 +386,8 @@ impl SettingsDialog {
                 system_reduced_motion,
                 section: Section::Appearance,
                 nav_focus: handles(Section::ALL.len(), cx),
-                nav_plate: RefCell::new(None),
+                tab_bar_state: Rc::new(RefCell::new(LiquidGlassTabBarState::default())),
+                switch_states: RefCell::new(std::collections::HashMap::new()),
                 card_marks: RefCell::new(Default::default()),
                 restore_armed: Default::default(),
                 restore_epoch: Default::default(),
@@ -765,119 +764,111 @@ impl SettingsDialog {
         )
     }
 
+    fn switch_state(&self, id: &'static str) -> Rc<RefCell<LiquidGlassSwitchState>> {
+        self.switch_states
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| Rc::new(RefCell::new(LiquidGlassSwitchState::default())))
+            .clone()
+    }
+
     fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let compact = is_compact(window);
-        // One plate glides under the open section (on a spring, with a
-        // little give), instead of the rows swapping fills.
-        let target = self.section.index() as f32 * (NAV_ROW + NAV_GAP);
-        let plate_y = {
-            let mut plate = self.nav_plate.borrow_mut();
-            let spring = plate.get_or_insert_with(|| Spring::with(target, 520.0, 0.82));
-            let y = spring.step(target, p.reduce_motion);
-            if spring.moving() {
-                window.request_animation_frame();
-                cx.notify();
-            }
-            y
-        };
-        let plate = div().flex_none().relative().w_full().h(px(0.0)).child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(plate_y))
-                .h(px(NAV_ROW))
-                .rounded(px(RADIUS_PILL))
-                .bg(p.secondary_container),
+        let tabs: [GlassTab; 5] = Section::ALL.map(|s| GlassTab {
+            icon: s.icon(),
+            label: s.title(),
+        });
+        let this = cx.entity();
+        let tab_bar = liquid_glass::liquid_glass_tab_bar(
+            "settings-sections",
+            self.tab_bar_state.clone(),
+            &tabs,
+            self.section.index(),
+            compact,
+            &self.nav_focus,
+            self.keyboard_nav,
+            NAV_CONTEXT,
+            &p,
+            window,
+            cx,
+            move |ix, window, cx| {
+                let section = Section::ALL[ix];
+                this.update(cx, |this, cx| {
+                    this.show(section, true, window, cx);
+                });
+            },
         );
-        v_flex()
-            .id("settings-sections")
-            .role(Role::TabList)
-            .aria_label("Settings sections")
-            // A narrower list on a small window leaves the page its room.
-            .w(px(if compact {
-                NAV_WIDTH_COMPACT
-            } else if f32::from(window.viewport_size().width) < 900.0 {
-                184.0
-            } else {
-                NAV_WIDTH
-            }))
+        let close_button = div()
+            .id("settings-close")
+            .role(Role::Button)
+            .aria_label("Close settings")
             .flex_none()
-            .h_full()
-            .rounded_l(px(RADIUS_DIALOG))
-            .bg(p.shell_bg)
-            .px(px(12.0))
-            .when(compact, |el| el.pt(px(18.0)))
-            .when(!compact, |el| {
-                el.child(
-                    div()
-                        .id("settings-title")
-                        .role(Role::Heading)
-                        .flex_none()
-                        .h(px(TOP_BAR_HEIGHT))
-                        .px(px(14.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child("Settings"),
-                )
+            .w(px(36.0))
+            .h(px(36.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(p.text_muted)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
+            .active(move |style| style.bg(p.element_active).text_color(p.text))
+            .managed_tooltip_at(Placement::Bottom, |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
             })
-            .child(plate)
-            .children(Section::ALL.into_iter().enumerate().map(|(ix, section)| {
-                let active = section == self.section;
-                let focused = self.nav_focus[ix].is_focused(window);
-                let row_y = ix as f32 * (NAV_ROW + NAV_GAP);
-                let under = (1.0 - (plate_y - row_y).abs() / (NAV_ROW + NAV_GAP)).clamp(0.0, 1.0);
-                let fg = select::mix(p.text_muted, p.on_secondary_container, under);
-                h_flex()
-                    .id(SharedString::from(format!("section-{}", section.title())))
-                    .track_focus(&tab_stop(&self.nav_focus[ix], active))
-                    .key_context(NAV_CONTEXT)
-                    .role(Role::Tab)
-                    .aria_selected(active)
-                    .aria_label(section.title())
-                    .aria_position_in_set(ix + 1)
-                    .aria_size_of_set(Section::ALL.len())
-                    .relative()
-                    .h(px(NAV_ROW))
-                    .when(ix > 0, |el| el.mt(px(NAV_GAP)))
-                    .px(px(14.0))
-                    .gap(px(10.0))
-                    .when(compact, |el| el.justify_center().px_0())
-                    .rounded(px(RADIUS_PILL))
-                    .text_size(px(13.5))
-                    .cursor_pointer()
-                    .text_color(fg)
-                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
-                    .when(!active, |el| {
-                        el.hover(|style| style.bg(p.element_hover).text_color(p.text))
-                    })
-                    .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
-                    .child(
-                        Icon::new(section.icon())
-                            .size(px(16.0))
-                            .text_color(fg),
-                    )
-                    .when(!compact, |el| el.child(section.title()))
-                    .when(compact, |el| {
-                        el.managed_tooltip_at(Placement::Right, move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(section.title()).build(window, cx)
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.show(section, true, window, cx)))
-                    .on_action(cx.listener(|this, _: &NavPrev, window, cx| this.step_section(-1, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &NavNext, window, cx| this.step_section(1, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &NavFirst, window, cx| {
-                        this.show(Section::ALL[0], true, window, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &NavLast, window, cx| {
-                        this.show(Section::ALL[Section::ALL.len() - 1], true, window, cx)
-                    }))
-            }))
+            .child(Icon::new(Icons::X).size(px(17.0)))
+            .on_click(|_, window, cx| window.close_dialog(cx));
 
+        h_flex()
+            .id("settings-header")
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(TOP_BAR_HEIGHT))
+            .px(px(if compact { 12.0 } else { 20.0 }))
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .bg(p.shell_bg)
+            .border_b_1()
+            .border_color(p.border.opacity(0.45))
+            .on_action(cx.listener(|this, _: &NavPrev, window, cx| this.step_section(-1, false, window, cx)))
+            .on_action(cx.listener(|this, _: &NavNext, window, cx| this.step_section(1, false, window, cx)))
+            .on_action(cx.listener(|this, _: &NavFirst, window, cx| {
+                this.show(Section::ALL[0], true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavLast, window, cx| {
+                this.show(Section::ALL[Section::ALL.len() - 1], true, window, cx)
+            }))
+            .child(
+                div()
+                    .id("settings-title")
+                    .role(Role::Heading)
+                    .when(!compact, |el| el.w(px(100.0)))
+                    .flex_none()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .when(!compact, |el| el.child("Settings")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(tab_bar),
+            )
+            .child(
+                div()
+                    .when(!compact, |el| el.w(px(100.0)))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(close_button),
+            )
     }
 
     /// An M3 Expressive Connected Button Group: `gap(2px)` between options,
@@ -1285,7 +1276,7 @@ impl SettingsDialog {
 
     // -- Reading ------------------------------------------------------------
 
-    fn reading_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn reading_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
         let this = cx.entity();
         let s = self.settings.clone();
@@ -1297,29 +1288,41 @@ impl SettingsDialog {
         let width_ix = nearest_choice(&CONTENT_WIDTHS, s.content_width);
         let width = self.segmented(Choice::ReadingWidth, "Reading width", &CONTENT_WIDTHS.map(|(_, l)| l), width_ix, window, cx);
 
-        let math = Switch::new("render-math")
-            .checked(s.math_enabled)
-            .color(p.accent)
-            .accessibility_label("Render math")
-            .on_click({
+        let math = liquid_glass::liquid_glass_switch(
+            "render-math",
+            self.switch_state("render-math"),
+            s.math_enabled,
+            false,
+            p.accent,
+            "Render math",
+            1.0,
+            &p,
+            window,
+            {
                 let this = this.clone();
-                move |on: &bool, _, cx| {
-                    let on = *on;
-                    Self::edit(&this, cx, |settings| settings.math_enabled = on)
+                move |on, _, cx| {
+                    Self::edit(&this, cx, |settings| settings.math_enabled = on);
                 }
-            });
+            },
+        );
 
-        let remote_images = Switch::new("remote-images")
-            .checked(s.remote_images)
-            .color(p.accent)
-            .accessibility_label("Load pictures from the web")
-            .on_click({
+        let remote_images = liquid_glass::liquid_glass_switch(
+            "remote-images",
+            self.switch_state("remote-images"),
+            s.remote_images,
+            false,
+            p.accent,
+            "Load pictures from the web",
+            1.0,
+            &p,
+            window,
+            {
                 let this = this.clone();
-                move |on: &bool, _, cx| {
-                    let on = *on;
-                    Self::edit(&this, cx, |settings| settings.remote_images = on)
+                move |on, _, cx| {
+                    Self::edit(&this, cx, |settings| settings.remote_images = on);
                 }
-            });
+            },
+        );
 
         vec![
             self.card(0, "Preview", vec![sample(&p).into_any_element()], &p).into_any_element(),
@@ -1382,7 +1385,7 @@ impl SettingsDialog {
 
     // -- Writing ------------------------------------------------------------
 
-    fn writing_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn writing_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
         let this = cx.entity();
         let s = self.settings.clone();
@@ -1392,29 +1395,40 @@ impl SettingsDialog {
         let has_grammar = current.as_ref().is_some_and(|l| l.grammar);
 
         let grammar_disabled = !s.spellcheck || !has_grammar;
-        let enabled = Switch::new("spellcheck")
-            .checked(s.spellcheck)
-            .color(p.accent)
-            .accessibility_label("Check spelling while editing")
-            .on_click({
+        let enabled = liquid_glass::liquid_glass_switch(
+            "spellcheck",
+            self.switch_state("spellcheck"),
+            s.spellcheck,
+            false,
+            p.accent,
+            "Check spelling while editing",
+            1.0,
+            &p,
+            window,
+            {
                 let this = this.clone();
-                move |on: &bool, _, cx| {
-                    let on = *on;
-                    Self::edit(&this, cx, |settings| settings.spellcheck = on)
+                move |on, _, cx| {
+                    Self::edit(&this, cx, |settings| settings.spellcheck = on);
                 }
-            });
-        let grammar = Switch::new("grammar-check")
-            .checked(s.spellcheck && s.grammar_check && has_grammar)
-            .disabled(grammar_disabled)
-            .color(if grammar_disabled { p.text_faint } else { p.accent })
-            .accessibility_label("Check grammar and style")
-            .on_click({
+            },
+        );
+        let grammar = liquid_glass::liquid_glass_switch(
+            "grammar-check",
+            self.switch_state("grammar-check"),
+            s.spellcheck && s.grammar_check && has_grammar,
+            grammar_disabled,
+            if grammar_disabled { p.text_faint } else { p.accent },
+            "Check grammar and style",
+            1.0,
+            &p,
+            window,
+            {
                 let this = this.clone();
-                move |on: &bool, _, cx| {
-                    let on = *on;
-                    Self::edit(&this, cx, |settings| settings.grammar_check = on)
+                move |on, _, cx| {
+                    Self::edit(&this, cx, |settings| settings.grammar_check = on);
                 }
-            });
+            },
+        );
 
         let current_ix = match s.spell_language.as_deref() {
             None => 0,
@@ -1933,7 +1947,7 @@ impl Render for SettingsDialog {
         let mut body = match section {
             Section::Appearance => self.appearance_page(window, cx),
             Section::Reading => self.reading_page(window, cx),
-            Section::Writing => self.writing_page(cx),
+            Section::Writing => self.writing_page(window, cx),
             Section::Keyboard => self.keyboard_page(window, cx),
             Section::About => self.about_page(cx),
         };
@@ -1987,29 +2001,6 @@ impl Render for SettingsDialog {
         let content_focused = scroll_stop && self.keyboard_nav && self.content_focus.is_focused(window);
         let height = dialog_size(window).1;
 
-        let close_button = div()
-            .id("settings-close")
-            .role(Role::Button)
-            .aria_label("Close settings")
-            .absolute()
-            .top(px(14.0))
-            .right(px(16.0))
-            .w(px(36.0))
-            .h(px(36.0))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(p.text_muted)
-            .cursor_pointer()
-            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
-            .active(move |style| style.bg(p.element_active).text_color(p.text))
-            .managed_tooltip_at(Placement::Bottom, |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
-            })
-            .child(Icon::new(Icons::X).size(px(17.0)))
-            .on_click(|_, window, cx| window.close_dialog(cx));
-
         // Clicks inside the dialog hide focus rings; a press of Tab, an
         // arrow key and the like brings them back (see `_keystrokes`). A click that leaves focus
         // on a gpui-kit control (which draws its own ring) hands focus to
@@ -2035,7 +2026,7 @@ impl Render for SettingsDialog {
         // Focus goes back to the section's entry, so Tab carries on from there.
         let page = self.nav_focus[self.section.index()].clone();
 
-        h_flex()
+        v_flex()
             .id("settings-dialog")
             .track_focus(&self.root_focus)
             .key_context(CONTEXT)
@@ -2058,7 +2049,6 @@ impl Render for SettingsDialog {
             .relative()
             .h(px(height))
             .w_full()
-            .items_start()
             .rounded(px(RADIUS_DIALOG))
             .bg(p.bg)
             .border_1()
@@ -2071,9 +2061,9 @@ impl Render for SettingsDialog {
                     .id("settings-page-area")
                     .relative()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .rounded_r(px(RADIUS_DIALOG))
+                    .min_h_0()
+                    .w_full()
+                    .rounded_b(px(RADIUS_DIALOG))
                     .overflow_hidden()
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if this.rail.set_list_hovered(*hovered) {
@@ -2091,7 +2081,6 @@ impl Render for SettingsDialog {
                                 .border_color(p.accent),
                         )
                     })
-                    .child(close_button)
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
                         div()
                             .absolute()

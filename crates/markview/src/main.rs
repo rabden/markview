@@ -11,6 +11,7 @@ mod frame_stats;
 mod fsio;
 mod hover;
 mod instance;
+mod liquid_glass;
 #[allow(dead_code)] // vendored from zeron; not every helper is used yet
 mod motion;
 mod select;
