@@ -5407,6 +5407,24 @@ impl Window {
     pub fn paint_liquid_glass(&mut self, bounds: Bounds<Pixels>, mut glass: LiquidGlass) {
         self.invalidator.debug_assert_paint();
 
+        let elem_opacity = self.element_opacity();
+        if elem_opacity <= 0.001 {
+            return;
+        }
+        if elem_opacity < 1.0 {
+            glass.opacity *= elem_opacity;
+            glass.shadow *= elem_opacity;
+            glass.inner_amount *= elem_opacity;
+            glass.outer_amount *= elem_opacity;
+            glass.inner_glow *= elem_opacity;
+            glass.inner_shadow *= elem_opacity;
+            glass.light_spill *= elem_opacity;
+            glass.dark_edge *= elem_opacity;
+            glass.rim *= elem_opacity;
+            glass.glow *= elem_opacity;
+            glass.pinch *= elem_opacity;
+        }
+
         let scale = self.scale_factor();
         glass.scale = scale;
         glass.bounds = bounds.scale(scale);

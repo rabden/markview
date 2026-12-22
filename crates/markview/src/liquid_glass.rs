@@ -826,6 +826,7 @@ impl Element for LiquidGlassSurface {
 // ---------------------------------------------------------------------------
 
 /// One item in a `LiquidGlassTabBar`.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct GlassTab {
     pub icon: Icons,
@@ -833,6 +834,7 @@ pub struct GlassTab {
 }
 
 /// Persistent spring & pointer state for a `LiquidGlassTabBar`.
+#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub struct LiquidGlassTabBarState {
     thumb: Thumb,
@@ -848,6 +850,7 @@ pub struct LiquidGlassTabBarState {
     center_y: f32,
 }
 
+#[allow(dead_code)]
 impl LiquidGlassTabBarState {
     fn dt(&mut self) -> f32 {
         let now = Instant::now();
@@ -868,6 +871,7 @@ impl LiquidGlassTabBarState {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 struct TabBarMetrics {
     pitch: f32,
@@ -878,6 +882,7 @@ struct TabBarMetrics {
     size: [f32; 2],
 }
 
+#[allow(dead_code)]
 impl TabBarMetrics {
     fn for_count(n: usize, compact: bool) -> Self {
         let n = n.max(1);
@@ -910,6 +915,7 @@ impl TabBarMetrics {
 }
 
 /// Render a 1:1 `rust-glass` floating Liquid Glass Tab Bar.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub fn liquid_glass_tab_bar(
     id: impl Into<ElementId>,
@@ -1650,6 +1656,406 @@ pub fn liquid_glass_switch(
             )
         })
         // Refracting Liquid Glass lens thumb painted on top of the track
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(lens_layer),
+        )
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// 1:1 `LiquidGlassSegmented` (rust-glass/src/widgets/segmented.rs)
+// ---------------------------------------------------------------------------
+
+/// Persistent spring & drag state for a `LiquidGlassSegmented` control.
+#[derive(Debug, Default)]
+pub struct LiquidGlassSegmentedState {
+    thumb: Thumb,
+    cell_w: Spring,
+    grab: Grab,
+    dragged: Option<f32>,
+    held: bool,
+    last_selected: Option<usize>,
+    last_frame: Option<Instant>,
+    origin_x: f32,
+}
+
+impl LiquidGlassSegmentedState {
+    fn dt(&mut self) -> f32 {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map(|prev| now.duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0);
+        self.last_frame = Some(now);
+        dt.clamp(1.0 / 240.0, 1.0 / 20.0)
+    }
+
+    fn reset_clock(&mut self) {
+        self.last_frame = None;
+    }
+}
+
+/// Render a 1:1 `rust-glass` Liquid Glass Segmented control (`widgets/segmented.rs`).
+///
+/// The track is a subtle translucent capsule (`h = 34.0 * k`). At rest the
+/// selected segment sits on a crisp frosted/white platter (`knob`) inside the
+/// track; when tapped or dragged it lifts into a clear refracting Liquid Glass
+/// lens (`Material::LENS` with `segmented.rs` overrides: `tint = None`,
+/// `blur = 0.0`, `refraction * 0.72`, `depth * 0.55`, `dispersion * 0.06`,
+/// `dark_edge * 0.10`, `inner_glow * 1.9`, `shadow * 0.48`, `saturation = 1.0`),
+/// refracting the platter and labels right through the lens.
+#[allow(clippy::too_many_arguments)]
+pub fn liquid_glass_segmented(
+    id: impl Into<ElementId>,
+    state_rc: Rc<RefCell<LiquidGlassSegmentedState>>,
+    aria_label: &'static str,
+    labels: &[&'static str],
+    selected: usize,
+    scale: f32,
+    choice_focus: &[FocusHandle],
+    keyboard_nav: bool,
+    key_context: &'static str,
+    p: &Palette,
+    window: &mut Window,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let k = scale;
+    let h = 34.0 * k;
+    let font = 12.8 * k;
+    let n = labels.len().max(1);
+    let selected = selected.min(n - 1);
+    let darkness = if p.dark { 1.0 } else { 0.0 };
+
+    // Equal-width cells matching rust-glass Segmented default (`natural.max() * n`),
+    // sized comfortably so every label (e.g. "Extra wide") stays on a single line.
+    let natural_max = labels
+        .iter()
+        .map(|l| (l.chars().count() as f32 * 7.6 + 34.0) * k)
+        .fold(64.0 * k, f32::max);
+    let cell_w_target = natural_max;
+    let total_w = cell_w_target * n as f32;
+    let cell_center = move |i: usize| (i as f32 + 0.5) * cell_w_target;
+    let first = cell_center(0);
+    let last = cell_center(n - 1);
+    let nearest = move |x: f32| -> usize {
+        (0..n)
+            .min_by(|a, b| {
+                let da = (cell_center(*a) - x).abs();
+                let db = (cell_center(*b) - x).abs();
+                da.total_cmp(&db)
+            })
+            .unwrap_or(0)
+    };
+
+    let ppp = window.scale_factor().max(1.0);
+    let inset = (0.5 * k * ppp).round().max(1.0) / ppp;
+
+    let (pos_x, thumb_size, lift, bend, moving) = {
+        let mut st = state_rc.borrow_mut();
+        let dt = st.dt();
+
+        if st.last_selected != Some(selected) {
+            if st.last_selected.is_some() && st.thumb.lift.value < 0.3 {
+                // Tap: hop into the lens for the trip (`segmented.rs` line 157).
+                st.thumb.lift.value = 0.31;
+            }
+            st.last_selected = Some(selected);
+        }
+
+        let target = st.dragged.unwrap_or_else(|| cell_center(selected));
+        let hover_cell = nearest(target);
+        let cw_moving = if p.reduce_motion {
+            st.cell_w = Spring::new(cell_w_target);
+            false
+        } else {
+            let _ = hover_cell;
+            st.cell_w.step(cell_w_target, Tuning::SMOOTH, dt)
+        };
+        let cw = st.cell_w.value.max(1.0);
+
+        let rest = [cw, h - 2.0 * inset];
+        let lifted = [cw * 1.07 + 4.0 * k, h * 1.34];
+        let held = st.held;
+        let follow = if st.dragged.is_some() && !held {
+            Tuning::new(0.13, 0.9)
+        } else {
+            Tuning::new(0.36, 0.80)
+        };
+        let f = st.thumb.step(
+            target,
+            follow,
+            held,
+            rest,
+            lifted,
+            dt,
+            p.reduce_motion,
+            Material::LENS.liquidity,
+        );
+        let moving = f.moving || cw_moving || held;
+        if !moving {
+            st.reset_clock();
+        }
+        (
+            st.thumb.pos.value,
+            f.size,
+            f.lift.clamp(0.0, 1.0),
+            f.bend,
+            moving,
+        )
+    };
+
+    if moving {
+        window.request_animation_frame();
+    }
+
+    let knob_hsla: Hsla = if darkness > 0.5 {
+        Rgba {
+            r: 0.42,
+            g: 0.42,
+            b: 0.42,
+            a: 1.0,
+        }
+        .into()
+    } else {
+        gpui_kit::white()
+    };
+    let track_hsla: Hsla = if darkness > 0.5 {
+        gpui_kit::white().opacity(0.10)
+    } else {
+        gpui_kit::black().opacity(0.07)
+    };
+    let text_hsla: Hsla = if darkness > 0.5 {
+        gpui_kit::white()
+    } else {
+        gpui_kit::black()
+    };
+    let quiet_hsla: Hsla = p.text_muted.opacity(0.78);
+    // Exact segmented.rs platter opacity under the lifted lens (`lerp(1.0, 0.68, lift)`).
+    let platter_alpha = lerp(1.0, 0.68, lift);
+    let grow = 1.0 + 0.15 * lift;
+
+    // Exact rust-glass segmented.rs lens material overrides (lines 171-185).
+    let lens_layer = LiquidGlassSurface::new(move |bounds, _window| {
+        let bx = f32::from(bounds.origin.x);
+        let by = f32::from(bounds.origin.y);
+        let cy = by + f32::from(bounds.size.height) * 0.5;
+        let lens = Material::LENS.scaled(k);
+        let mut rest_mat = lens;
+        rest_mat.refraction = 0.0;
+        rest_mat.outer_refraction = 0.0;
+        rest_mat.dispersion = 0.0;
+        rest_mat.blur = 9.0;
+        rest_mat.inner_glow = 0.0;
+        rest_mat.inner_shadow = 0.0;
+        rest_mat.dark_edge = 0.0;
+        rest_mat.rim = 1.0;
+        rest_mat.rim_base = 0.3;
+        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.light_spill = 0.0;
+        rest_mat.shadow = 0.15;
+        rest_mat.shadow_radius = 9.0 * k;
+        rest_mat.shadow_y = 2.5 * k;
+        rest_mat.shadow_tint = 0.0;
+        rest_mat.tint = None;
+        rest_mat.tint_follow = 0.0;
+
+        let mut mat = rest_mat.lerp(&lens, lift);
+        mat.tint = None;
+        mat.blur = 0.0;
+        mat.refraction *= 0.72;
+        mat.depth *= 0.55;
+        mat.dispersion *= 0.06;
+        mat.dark_edge *= 0.10;
+        mat.inner_glow *= 1.9;
+        mat.shadow *= 0.48;
+        mat.shadow_radius *= 1.0 + 0.7 * lift;
+        mat.shadow_y *= 1.0 + 0.9 * lift;
+        mat.shadow_tint *= 0.3;
+        mat.saturation = 1.0;
+        mat.light_range.0 = 0.0;
+        mat.dark_range.0 = 0.0;
+        mat.tint_follow = 0.0;
+
+        let shape = GlassShapeSpec {
+            center: [bx + pos_x, cy],
+            size: thumb_size,
+            corner: Corner::Capsule,
+            tint: None,
+        };
+        material_to_liquid_glass(&[shape], mat, 12.0, 1.0, darkness, 0.0, bend, None)
+    });
+
+    let st_bounds = state_rc.clone();
+    let measure = canvas(
+        move |bounds, _, _| {
+            st_bounds.borrow_mut().origin_x = f32::from(bounds.origin.x);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+
+    let on_select = Rc::new(on_select);
+    let st_down = state_rc.clone();
+    let st_move = state_rc.clone();
+    let st_up = state_rc.clone();
+    let st_up_out = state_rc.clone();
+    let on_sel_up = on_select.clone();
+    let on_sel_out = on_select;
+    let accent = p.accent;
+
+    let label_items = labels.iter().enumerate().map(|(ix, label)| {
+        let is_selected = ix == selected;
+        let cx_local = cell_center(ix);
+        let dist = ((pos_x - cx_local) / cell_w_target.max(1.0)).abs();
+        let under = (1.0 - dist).clamp(0.0, 1.0);
+        let fg = mix_hsla(quiet_hsla, text_hsla, under);
+        let lbl_scale = lerp(1.0, grow, under);
+        let handle = choice_focus.get(ix);
+        let focused = handle.is_some_and(|h| h.is_focused(window));
+
+        div()
+            .id(SharedString::from(format!("{aria_label}-{ix}")))
+            .when_some(handle, |el, h| {
+                let stop = h.clone().tab_index(0).tab_stop(is_selected);
+                el.track_focus(&stop)
+            })
+            .key_context(key_context)
+            .role(Role::RadioButton)
+            .aria_label(*label)
+            .aria_toggled(if is_selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .aria_position_in_set(ix + 1)
+            .aria_size_of_set(n)
+            .relative()
+            .w(px(cell_w_target))
+            .h(px(h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_size(px(font * lbl_scale))
+            .font_weight(if under > 0.5 {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(fg)
+            .when(focused && keyboard_nav, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(px(-2.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(accent),
+                )
+            })
+            .child(*label)
+    });
+
+    h_flex()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label(aria_label)
+        .relative()
+        .flex_none()
+        .w(px(total_w))
+        .h(px(h))
+        .rounded_full()
+        .bg(track_hsla)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, _cx| {
+            let mut st = st_down.borrow_mut();
+            let px_x = f32::from(ev.position.x);
+            let origin_x = st.origin_x;
+            let pos_val = st.thumb.pos.value;
+            st.held = true;
+            st.grab.begin(px_x, origin_x, pos_val, 8.0 * k);
+            st.dragged = Some(st.grab.drag_to(px_x, origin_x, first, last, 8.0 * k));
+            window.refresh();
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, window, _cx| {
+            let mut st = st_move.borrow_mut();
+            if !st.held || !st.grab.on {
+                return;
+            }
+            let px_x = f32::from(ev.position.x);
+            let origin_x = st.origin_x;
+            st.dragged = Some(st.grab.drag_to(px_x, origin_x, first, last, 8.0 * k));
+            window.refresh();
+        })
+        .on_mouse_up(MouseButton::Left, move |ev: &MouseUpEvent, window, cx| {
+            let target_ix = {
+                let mut st = st_up.borrow_mut();
+                if !st.held {
+                    return;
+                }
+                st.held = false;
+                let moved = st.grab.end();
+                let pos_x = st.dragged.take().unwrap_or(st.thumb.pos.value);
+                let px_local = f32::from(ev.position.x) - st.origin_x;
+                let ix = if moved {
+                    nearest(pos_x)
+                } else {
+                    nearest(px_local)
+                };
+                if ix != selected && st.thumb.lift.value < 0.3 {
+                    st.thumb.lift.value = 0.31;
+                }
+                ix
+            };
+            window.refresh();
+            on_sel_up(target_ix, window, cx);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |ev: &MouseUpEvent, window, cx| {
+            let target_ix = {
+                let mut st = st_up_out.borrow_mut();
+                if !st.held {
+                    return;
+                }
+                st.held = false;
+                let moved = st.grab.end();
+                let pos_x = st.dragged.take().unwrap_or(st.thumb.pos.value);
+                let px_local = f32::from(ev.position.x) - st.origin_x;
+                let ix = if moved {
+                    nearest(pos_x)
+                } else {
+                    nearest(px_local)
+                };
+                if ix != selected && st.thumb.lift.value < 0.3 {
+                    st.thumb.lift.value = 0.31;
+                }
+                ix
+            };
+            window.refresh();
+            on_sel_out(target_ix, window, cx);
+        })
+        .child(measure)
+        // Layer 1: thumb platter painted below the labels (`segmented.rs` line 198).
+        .child(
+            div()
+                .absolute()
+                .left(px(pos_x - thumb_size[0] * 0.5))
+                .top(px((h - thumb_size[1]) * 0.5))
+                .w(px(thumb_size[0]))
+                .h(px(thumb_size[1]))
+                .rounded_full()
+                .bg(knob_hsla.opacity(platter_alpha)),
+        )
+        // Layer 2: sharp labels rendered on top of the platter and refracted by the lens.
+        .children(label_items)
+        // Layer 3: clear refracting Liquid Glass lens painted on top (`segmented.rs` line 205).
         .child(
             div()
                 .absolute()

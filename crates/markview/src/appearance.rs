@@ -30,7 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::assets::Icons;
-use crate::liquid_glass::{self, GlassTab, LiquidGlassSwitchState, LiquidGlassTabBarState};
+use crate::liquid_glass::{self, LiquidGlassSegmentedState, LiquidGlassSwitchState};
 use crate::motion::{self, Animator};
 use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
@@ -85,8 +85,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", ChoiceSelect, Some(CHOICE_CONTEXT)),
         KeyBinding::new("up", NavPrev, Some(NAV_CONTEXT)),
         KeyBinding::new("down", NavNext, Some(NAV_CONTEXT)),
-        KeyBinding::new("left", NavPrev, Some(NAV_CONTEXT)),
-        KeyBinding::new("right", NavNext, Some(NAV_CONTEXT)),
         KeyBinding::new("home", NavFirst, Some(NAV_CONTEXT)),
         KeyBinding::new("end", NavLast, Some(NAV_CONTEXT)),
         KeyBinding::new("left", ChoicePrev, Some(CHOICE_CONTEXT)),
@@ -115,8 +113,13 @@ const DIALOG_MIN_HEIGHT: f32 = 240.0;
 /// gpui-kit's own limit: its dialog surface never comes closer than this to
 /// the window's edges, and scrolls whatever it holds past that.
 const KIT_MARGIN: f32 = 16.0;
-const TOP_BAR_HEIGHT: f32 = 76.0;
-/// Width below which the Liquid Glass TabBar collapses to icons only.
+const TOP_BAR_HEIGHT: f32 = 52.0;
+const NAV_WIDTH: f32 = 220.0;
+/// Section list rows and the space between them.
+const NAV_ROW: f32 = 36.0;
+const NAV_GAP: f32 = 3.0;
+/// The section list as icons only, on a dialog narrower than `COMPACT_BELOW`.
+const NAV_WIDTH_COMPACT: f32 = 60.0;
 const COMPACT_BELOW: f32 = 720.0;
 /// Cards on a page, and rows in a card, that `follow_focus` keeps track of.
 const CARDS: usize = 8;
@@ -127,10 +130,6 @@ const PAGE_PAD_TOP: f32 = 18.0;
 const REVEAL_MARGIN: f32 = 12.0;
 /// One arrow-key step in the content pane.
 const SCROLL_STEP: f32 = 48.0;
-/// Connected button group (segmented controls): matches Select & Stepper height.
-const SEGMENT_HEIGHT: f32 = 32.0;
-const SEGMENT_GAP: f32 = 2.0;
-const SEGMENT_TEXT: f32 = 13.0;
 /// Android 16 / M3 Expressive segmented tonal stack geometry.
 const STACK_OUTER_RADIUS: f32 = 20.0;
 const STACK_GAP: f32 = 3.0;
@@ -287,10 +286,15 @@ pub struct SettingsDialog {
     system_reduced_motion: bool,
     section: Section,
     nav_focus: Vec<FocusHandle>,
-    /// Persistent spring and drag state for the horizontal Liquid Glass TabBar.
-    tab_bar_state: Rc<RefCell<LiquidGlassTabBarState>>,
+    /// The section list's highlight, gliding between rows (made on the
+    /// first render, already under the open section).
+    nav_plate: RefCell<Option<Spring>>,
     /// Persistent spring and drag states for each Liquid Glass Switch, keyed by id.
     switch_states: RefCell<std::collections::HashMap<&'static str, Rc<RefCell<LiquidGlassSwitchState>>>>,
+    /// Persistent spring and drag states for the 3 Liquid Glass segmented controls.
+    size_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
+    motion_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
+    width_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
     /// Each option card's selection, 0 to 1, so the ring and tint grow in
     /// and fade out instead of popping.
     card_marks: RefCell<std::collections::HashMap<String, Spring>>,
@@ -386,8 +390,11 @@ impl SettingsDialog {
                 system_reduced_motion,
                 section: Section::Appearance,
                 nav_focus: handles(Section::ALL.len(), cx),
-                tab_bar_state: Rc::new(RefCell::new(LiquidGlassTabBarState::default())),
+                nav_plate: RefCell::new(None),
                 switch_states: RefCell::new(std::collections::HashMap::new()),
+                size_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
+                motion_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
+                width_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 card_marks: RefCell::new(Default::default()),
                 restore_armed: Default::default(),
                 restore_epoch: Default::default(),
@@ -772,238 +779,176 @@ impl SettingsDialog {
             .clone()
     }
 
+    fn segmented_state(&self, choice: Choice) -> Rc<RefCell<LiquidGlassSegmentedState>> {
+        match choice {
+            Choice::InterfaceSize => self.size_seg_state.clone(),
+            Choice::Motion => self.motion_seg_state.clone(),
+            Choice::ReadingWidth => self.width_seg_state.clone(),
+            _ => self.size_seg_state.clone(),
+        }
+    }
+
     fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let compact = is_compact(window);
-        let tabs: [GlassTab; 5] = Section::ALL.map(|s| GlassTab {
-            icon: s.icon(),
-            label: s.title(),
-        });
-        let this = cx.entity();
-        let tab_bar = liquid_glass::liquid_glass_tab_bar(
-            "settings-sections",
-            self.tab_bar_state.clone(),
-            &tabs,
-            self.section.index(),
-            compact,
-            &self.nav_focus,
-            self.keyboard_nav,
-            NAV_CONTEXT,
-            &p,
-            window,
-            cx,
-            move |ix, window, cx| {
-                let section = Section::ALL[ix];
-                this.update(cx, |this, cx| {
-                    this.show(section, true, window, cx);
-                });
-            },
+        // One plate glides under the open section (on a spring, with a
+        // little give), instead of the rows swapping fills.
+        let target = self.section.index() as f32 * (NAV_ROW + NAV_GAP);
+        let plate_y = {
+            let mut plate = self.nav_plate.borrow_mut();
+            let spring = plate.get_or_insert_with(|| Spring::with(target, 520.0, 0.82));
+            let y = spring.step(target, p.reduce_motion);
+            if spring.moving() {
+                window.request_animation_frame();
+                cx.notify();
+            }
+            y
+        };
+        let plate = div().flex_none().relative().w_full().h(px(0.0)).child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(plate_y))
+                .h(px(NAV_ROW))
+                .rounded(px(RADIUS_PILL))
+                .bg(p.secondary_container),
         );
-        let close_button = div()
-            .id("settings-close")
-            .role(Role::Button)
-            .aria_label("Close settings")
+        v_flex()
+            .id("settings-sections")
+            .role(Role::TabList)
+            .aria_label("Settings sections")
+            // A narrower list on a small window leaves the page its room.
+            .w(px(if compact {
+                NAV_WIDTH_COMPACT
+            } else if f32::from(window.viewport_size().width) < 900.0 {
+                184.0
+            } else {
+                NAV_WIDTH
+            }))
             .flex_none()
-            .w(px(36.0))
-            .h(px(36.0))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(p.text_muted)
-            .cursor_pointer()
-            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
-            .active(move |style| style.bg(p.element_active).text_color(p.text))
-            .managed_tooltip_at(Placement::Bottom, |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
-            })
-            .child(Icon::new(Icons::X).size(px(17.0)))
-            .on_click(|_, window, cx| window.close_dialog(cx));
-
-        h_flex()
-            .id("settings-header")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(TOP_BAR_HEIGHT))
-            .px(px(if compact { 12.0 } else { 20.0 }))
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
+            .h_full()
+            .rounded_l(px(RADIUS_DIALOG))
             .bg(p.shell_bg)
-            .border_b_1()
-            .border_color(p.border.opacity(0.45))
-            .on_action(cx.listener(|this, _: &NavPrev, window, cx| this.step_section(-1, false, window, cx)))
-            .on_action(cx.listener(|this, _: &NavNext, window, cx| this.step_section(1, false, window, cx)))
-            .on_action(cx.listener(|this, _: &NavFirst, window, cx| {
-                this.show(Section::ALL[0], true, window, cx)
+            .px(px(12.0))
+            .when(compact, |el| el.pt(px(18.0)))
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .id("settings-title")
+                        .role(Role::Heading)
+                        .flex_none()
+                        .h(px(TOP_BAR_HEIGHT))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("Settings"),
+                )
+            })
+            .child(plate)
+            .children(Section::ALL.into_iter().enumerate().map(|(ix, section)| {
+                let active = section == self.section;
+                let focused = self.nav_focus[ix].is_focused(window);
+                let row_y = ix as f32 * (NAV_ROW + NAV_GAP);
+                let under = (1.0 - (plate_y - row_y).abs() / (NAV_ROW + NAV_GAP)).clamp(0.0, 1.0);
+                let fg = select::mix(p.text_muted, p.on_secondary_container, under);
+                h_flex()
+                    .id(SharedString::from(format!("section-{}", section.title())))
+                    .track_focus(&tab_stop(&self.nav_focus[ix], active))
+                    .key_context(NAV_CONTEXT)
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .aria_label(section.title())
+                    .aria_position_in_set(ix + 1)
+                    .aria_size_of_set(Section::ALL.len())
+                    .relative()
+                    .h(px(NAV_ROW))
+                    .when(ix > 0, |el| el.mt(px(NAV_GAP)))
+                    .px(px(14.0))
+                    .gap(px(10.0))
+                    .when(compact, |el| el.justify_center().px_0())
+                    .rounded(px(RADIUS_PILL))
+                    .text_size(px(13.5))
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .when(!active, |el| {
+                        el.hover(|style| style.bg(p.element_hover).text_color(p.text))
+                    })
+                    .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
+                    .child(
+                        Icon::new(section.icon())
+                            .size(px(16.0))
+                            .text_color(fg),
+                    )
+                    .when(!compact, |el| el.child(section.title()))
+                    .when(compact, |el| {
+                        el.managed_tooltip_at(Placement::Right, move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(section.title()).build(window, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(section, true, window, cx)))
+                    .on_action(cx.listener(|this, _: &NavPrev, window, cx| this.step_section(-1, false, window, cx)))
+                    .on_action(cx.listener(|this, _: &NavNext, window, cx| this.step_section(1, false, window, cx)))
+                    .on_action(cx.listener(|this, _: &NavFirst, window, cx| {
+                        this.show(Section::ALL[0], true, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &NavLast, window, cx| {
+                        this.show(Section::ALL[Section::ALL.len() - 1], true, window, cx)
+                    }))
             }))
-            .on_action(cx.listener(|this, _: &NavLast, window, cx| {
-                this.show(Section::ALL[Section::ALL.len() - 1], true, window, cx)
-            }))
-            .child(
-                div()
-                    .id("settings-title")
-                    .role(Role::Heading)
-                    .when(!compact, |el| el.w(px(100.0)))
-                    .flex_none()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .when(!compact, |el| el.child("Settings")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(tab_bar),
-            )
-            .child(
-                div()
-                    .when(!compact, |el| el.w(px(100.0)))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .child(close_button),
-            )
+
     }
 
-    /// An M3 Expressive Connected Button Group: `gap(2px)` between options,
-    /// unselected items use `surface_raised` with tight `RADIUS_SEGMENT_INNER`
-    /// inner corners (and `RADIUS_PILL` outer corners on first/last), while
-    /// the selected option morphs smoothly into a calm tonal pill filled with
-    /// `secondary_container` and `on_secondary_container`.
+    /// A 1:1 `rust-glass` Liquid Glass Segmented control (`Interface size`,
+    /// `Motion`, `Reading width`) with lifted refracting optical lens,
+    /// velocity-driven stretch, and drag-to-scrub UX.
     fn segmented(
         &self,
         choice: Choice,
         title: &'static str,
         labels: &[&'static str],
         selected: usize,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = Palette::of(cx).clone();
         let handles = self.choice_handles(choice).to_vec();
-        let count = labels.len();
-
-        let segments = labels.iter().enumerate().map(|(ix, label)| {
-            let chosen = ix == selected;
-            let handle = &handles[ix];
-            let seg_focused = handle.is_focused(window);
-            let target_inner = if chosen || count == 1 {
-                RADIUS_PILL
-            } else {
-                RADIUS_SEGMENT_INNER
-            };
-            let inner_r = {
-                let mut marks = self.card_marks.borrow_mut();
-                let spring = marks
-                    .entry(format!("seg-r-{choice:?}-{ix}"))
-                    .or_insert_with(|| Spring::with(target_inner, 380.0, 0.8));
-                let r = spring.step(target_inner, p.reduce_motion);
-                if spring.moving() {
-                    window.request_animation_frame();
-                }
-                r.clamp(RADIUS_SEGMENT_INNER, RADIUS_PILL)
-            };
-            if (inner_r - target_inner).abs() > 0.05 {
-                cx.notify();
-            }
-            div()
-                .id(SharedString::from(format!("{choice:?}-{ix}")))
-                .track_focus(&tab_stop(handle, chosen))
-                .key_context(CHOICE_CONTEXT)
-                .role(Role::RadioButton)
-                .aria_label(*label)
-                .aria_toggled(if chosen { accesskit::Toggled::True } else { accesskit::Toggled::False })
-                .aria_position_in_set(ix + 1)
-                .aria_size_of_set(count)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(px(16.0))
-                .h(px(SEGMENT_HEIGHT))
-                .flex_none()
-                .map(|el| {
-                    if count == 1 {
-                        el.rounded(px(RADIUS_PILL))
-                    } else if ix == 0 {
-                        el.rounded_l(px(RADIUS_PILL)).rounded_r(px(inner_r))
-                    } else if ix == count - 1 {
-                        el.rounded_l(px(inner_r)).rounded_r(px(RADIUS_PILL))
-                    } else {
-                        el.rounded(px(inner_r))
-                    }
-                })
-                .bg(if chosen {
-                    p.secondary_container
-                } else if p.dark {
-                    p.ink(0.07)
-                } else {
-                    p.surface_raised
-                })
-                .text_size(px(SEGMENT_TEXT))
-                .font_weight(if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(if chosen { p.on_secondary_container } else { p.text_muted })
-                .when(!chosen, |el| {
-                    let hover_bg = if p.dark { p.ink(0.14) } else { p.ink(0.08) };
-                    let active_bg = if p.dark { p.ink(0.20) } else { p.ink(0.13) };
-                    el.cursor_pointer()
-                        .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(move |style| style.bg(active_bg).text_color(p.text).rounded(px(RADIUS_CONTROL)))
-                })
-                .when(chosen, |el| {
-                    let hover_bg = p.secondary_container.opacity(0.9);
-                    el.cursor_pointer()
-                        .hover(move |style| style.bg(hover_bg))
-                        .active(|style| style.opacity(0.86).rounded(px(RADIUS_CONTROL)))
-                })
-                .when(seg_focused && self.keyboard_nav, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(-3.0))
-                            .left(px(-3.0))
-                            .right(px(-3.0))
-                            .bottom(px(-3.0))
-                            .map(|ring| {
-                                if count == 1 {
-                                    ring.rounded(px(RADIUS_PILL + 3.0))
-                                } else if ix == 0 {
-                                    ring.rounded_l(px(RADIUS_PILL + 3.0)).rounded_r(px(inner_r + 3.0))
-                                } else if ix == count - 1 {
-                                    ring.rounded_l(px(inner_r + 3.0)).rounded_r(px(RADIUS_PILL + 3.0))
-                                } else {
-                                    ring.rounded(px(inner_r + 3.0))
-                                }
-                            })
-                            .border_2()
-                            .border_color(p.accent),
-                    )
-                })
-                .child(*label)
-                .on_click(cx.listener(move |this, _, window, cx| {
+        let this = cx.entity();
+        let seg = liquid_glass::liquid_glass_segmented(
+            SharedString::from(format!("{choice:?}-track")),
+            self.segmented_state(choice),
+            title,
+            labels,
+            selected,
+            1.0,
+            &handles,
+            self.keyboard_nav,
+            CHOICE_CONTEXT,
+            &p,
+            window,
+            move |ix, window, cx| {
+                this.update(cx, |this, cx| {
                     this.choose(choice, ix, cx);
                     this.choice_handles(choice)[ix].clone().focus(window, cx);
-                }))
-                .on_action(cx.listener(move |this, _: &ChoicePrev, window, cx| this.step_choice(choice, -1, window, cx)))
-                .on_action(cx.listener(move |this, _: &ChoiceNext, window, cx| this.step_choice(choice, 1, window, cx)))
-                .on_action(cx.listener(move |this, _: &ChoiceSelect, window, cx| this.select_focused(choice, window, cx)))
-        });
-
-        h_flex()
-            .id(SharedString::from(format!("{choice:?}-track")))
-            .role(Role::RadioGroup)
-            .aria_label(title)
-            .relative()
+                });
+            },
+        );
+        div()
             .flex_none()
-            .h(px(SEGMENT_HEIGHT))
-            .gap(px(SEGMENT_GAP))
-            .children(segments)
+            .on_action(cx.listener(move |this, _: &ChoicePrev, window, cx| {
+                this.step_choice(choice, -1, window, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &ChoiceNext, window, cx| {
+                this.step_choice(choice, 1, window, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &ChoiceSelect, window, cx| {
+                this.select_focused(choice, window, cx)
+            }))
+            .child(seg)
             .into_any_element()
     }
 
@@ -1116,7 +1061,7 @@ impl SettingsDialog {
 
     // -- Appearance ---------------------------------------------------------
 
-    fn appearance_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn appearance_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::of(cx).clone();
         let this = cx.entity();
         let s = self.settings.clone();
@@ -2001,6 +1946,29 @@ impl Render for SettingsDialog {
         let content_focused = scroll_stop && self.keyboard_nav && self.content_focus.is_focused(window);
         let height = dialog_size(window).1;
 
+        let close_button = div()
+            .id("settings-close")
+            .role(Role::Button)
+            .aria_label("Close settings")
+            .absolute()
+            .top(px(14.0))
+            .right(px(16.0))
+            .w(px(36.0))
+            .h(px(36.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(p.text_muted)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
+            .active(move |style| style.bg(p.element_active).text_color(p.text))
+            .managed_tooltip_at(Placement::Bottom, |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
+            })
+            .child(Icon::new(Icons::X).size(px(17.0)))
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
         // Clicks inside the dialog hide focus rings; a press of Tab, an
         // arrow key and the like brings them back (see `_keystrokes`). A click that leaves focus
         // on a gpui-kit control (which draws its own ring) hands focus to
@@ -2026,7 +1994,7 @@ impl Render for SettingsDialog {
         // Focus goes back to the section's entry, so Tab carries on from there.
         let page = self.nav_focus[self.section.index()].clone();
 
-        v_flex()
+        h_flex()
             .id("settings-dialog")
             .track_focus(&self.root_focus)
             .key_context(CONTEXT)
@@ -2049,6 +2017,7 @@ impl Render for SettingsDialog {
             .relative()
             .h(px(height))
             .w_full()
+            .items_start()
             .rounded(px(RADIUS_DIALOG))
             .bg(p.bg)
             .border_1()
@@ -2061,9 +2030,9 @@ impl Render for SettingsDialog {
                     .id("settings-page-area")
                     .relative()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .rounded_b(px(RADIUS_DIALOG))
+                    .min_w_0()
+                    .h_full()
+                    .rounded_r(px(RADIUS_DIALOG))
                     .overflow_hidden()
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if this.rail.set_list_hovered(*hovered) {
@@ -2081,6 +2050,7 @@ impl Render for SettingsDialog {
                                 .border_color(p.accent),
                         )
                     })
+                    .child(close_button)
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
                         div()
                             .absolute()
