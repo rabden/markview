@@ -1551,9 +1551,11 @@ pub fn liquid_glass_switch(
         rest_mat.inner_glow = 0.0;
         rest_mat.inner_shadow = 0.0;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 1.0;
-        rest_mat.rim_base = 0.3;
-        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.rim = if darkness > 0.5 { 0.26 } else { 0.20 };
+        rest_mat.rim_base = 0.0;
+        rest_mat.rim_width = 0.85;
+        rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
+        rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
         rest_mat.shadow = 0.15;
         rest_mat.shadow_radius = 9.0 * k;
@@ -1910,9 +1912,11 @@ pub fn liquid_glass_segmented(
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 1.0;
-        rest_mat.rim_base = 0.3;
-        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.rim = if darkness > 0.5 { 0.26 } else { 0.20 };
+        rest_mat.rim_base = 0.0;
+        rest_mat.rim_width = 0.85;
+        rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
+        rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
         rest_mat.shadow = 0.15;
         rest_mat.shadow_radius = 9.0 * k;
@@ -2207,22 +2211,27 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
         let min_half = half[0].min(half[1]);
         let shorter = w.min(h);
 
-        let max_depth = min_half * 0.98;
-        let k = (max_depth / 13.0).min(1.0);
-        let inner_height = 13.0 * k;
-        let inner_amount = 17.0 * k.max(0.35);
-        let outer_amount = 3.0 * k;
-        let outer_height = 4.0 * k;
+        // Exact unzoid/liquid-glass bezel: min(20, shorter * 0.25) -> 8px on 32x32 circle (no bottom over-spread)
+        let inner_height = (shorter * 0.25).min(20.0).max(2.0);
+        let inner_amount = (inner_height * 1.15).min(18.0);
+        let outer_amount = 0.0;
+        let outer_height = 1.0;
 
-        // unzoid/liquid-glass resting control shadow (shorter <= 64px: y=7, sigma=2.2, alpha=0.012)
+        // Compact control shadow: tight, clean lift without smudging the bottom rim
         let panel_t = ((shorter - 64.0) / 96.0).clamp(0.0, 1.0);
-        let shadow = lerp(0.012, 0.06, panel_t);
-        let shadow_radius = lerp(2.2, 12.0, panel_t);
-        let shadow_y = lerp(7.0, 8.0, panel_t);
+        let shadow = lerp(0.10, 0.12, panel_t);
+        let shadow_radius = lerp(4.0, 10.0, panel_t);
+        let shadow_y = lerp(3.0, 6.0, panel_t);
         let grow = (shadow_radius * 2.5 + shadow_y.abs() + 6.0).max(16.0);
 
-        let (face_lo, face_hi) = if dark { (0.06, 0.52) } else { (0.62, 1.0) };
+        let (face_lo, face_hi) = if dark { (0.08, 0.52) } else { (0.62, 1.0) };
         let rr = min_half.max(0.01);
+        // Slightly brighter neutral glass tint for crisp separation on dark/light surfaces
+        let btn_tint = if dark {
+            [0.24, 0.24, 0.28, 0.46]
+        } else {
+            [0.97, 0.97, 0.99, 0.56]
+        };
 
         let padded_bounds = Bounds {
             origin: point(px(cx - half[0] - grow), px(cy - half[1] - grow)),
@@ -2235,28 +2244,28 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
                 half,
                 radius: [rr, rr],
                 power: 2.0,
-                tint_a: 0.0,
-                tint: [1.0, 1.0, 1.0, 0.0],
+                tint_a: btn_tint[3],
+                tint: btn_tint,
             }],
-            tint: [0.0, 0.0, darkness, 1.0],
+            tint: [0.0, 0.0, darkness, 0.0],
             fuse: 0.0,
             inner_amount,
             inner_height,
             outer_amount,
             outer_height,
             dispersion: 0.0,
-            blur: 5.5,
+            blur: 8.0,
             magnify: 1.0,
             opacity: 1.0,
             face_lo,
             face_hi,
-            saturation: if dark { 1.3 } else { 1.2 },
+            saturation: if dark { 1.25 } else { 1.2 },
             light_bend: 0.0,
-            rim: if dark { 0.275 } else { 0.198 },
+            rim: if dark { 0.24 } else { 0.19 },
             rim_width: 0.85,
-            dark_edge: if dark { 0.46 } else { 0.38 },
-            light_spill: 0.18,
-            inner_glow: if dark { 0.0825 } else { 0.099 },
+            dark_edge: if dark { 0.42 } else { 0.34 },
+            light_spill: 0.0,
+            inner_glow: if dark { 0.042 } else { 0.055 },
             inner_shadow: 0.0,
             brightness: press_light * if dark { 0.18 } else { 0.30 },
             rim_base: 0.0,
@@ -2308,24 +2317,28 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
             sideways: 0.0,
             dispersion: 0.0,
             corner_dispersion: 0.0,
-            blur: 10.0,
+            blur: 12.0,
             magnify: 1.0,
             light_range: (0.64, 1.0),
             dark_range: (0.08, 0.48),
-            saturation: if dark { 1.3 } else { 1.2 },
-            rim: 0.198,
+            saturation: if dark { 1.25 } else { 1.2 },
+            rim: 0.22,
             rim_width: 0.85,
             rim_base: 0.0,
             dark_edge: 0.38,
-            light_spill: 0.22,
-            inner_glow: 0.099,
+            light_spill: 0.10,
+            inner_glow: 0.055,
             inner_shadow: 0.0,
             shadow: if dark { 0.18 } else { 0.12 },
             shadow_radius: 24.0,
             shadow_y: 8.0,
             shadow_tint: 0.0,
-            tint: None,
-            tint_follow: 1.0,
+            tint: Some(if dark {
+                [0.14, 0.14, 0.17, 0.72]
+            } else {
+                [0.97, 0.97, 0.985, 0.76]
+            }),
+            tint_follow: 0.0,
             glass_tint_response: 1.0,
             liquidity: 0.5,
         };
@@ -2504,9 +2517,11 @@ pub fn liquid_glass_mode_tabs(
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 1.0;
-        rest_mat.rim_base = 0.3;
-        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.rim = if darkness > 0.5 { 0.26 } else { 0.20 };
+        rest_mat.rim_base = 0.0;
+        rest_mat.rim_width = 0.85;
+        rest_mat.inner_glow = if darkness > 0.5 { 0.04 } else { 0.05 };
+        rest_mat.light_spill = 0.0;
         rest_mat.light_spill = 0.0;
         rest_mat.shadow = 0.15;
         rest_mat.shadow_radius = 9.0 * k;

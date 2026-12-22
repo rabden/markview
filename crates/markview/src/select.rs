@@ -430,31 +430,51 @@ impl Select {
         }
 
         // Place the list so the chosen row lies over the trigger, its name
-        // on the trigger's text, and keep it inside the window.
+        // on the trigger's text, and strictly keep it inside the visible app
+        // window (respecting Linux CSD shadow insets + safety margin).
         let trigger = self.trigger.get();
         let viewport = window.viewport_size();
+        let csd_pad = match window.window_decorations() {
+            gpui_kit::Decorations::Client { tiling } => {
+                let inset = if window.is_maximized() { 0.0 } else { 18.0 };
+                gpui_kit::Edges {
+                    top: px(if tiling.top { 0.0 } else { inset }),
+                    bottom: px(if tiling.bottom { 0.0 } else { inset }),
+                    left: px(if tiling.left { 0.0 } else { inset }),
+                    right: px(if tiling.right { 0.0 } else { inset }),
+                }
+            }
+            gpui_kit::Decorations::Server => gpui_kit::Edges::all(px(0.0)),
+        };
+        let min_x = csd_pad.left.as_f32() + WINDOW_MARGIN;
+        let max_x = (viewport.width.as_f32() - csd_pad.right.as_f32() - WINDOW_MARGIN).max(min_x + 220.0);
+        let min_y = csd_pad.top.as_f32() + WINDOW_MARGIN;
+        let max_y = (viewport.height.as_f32() - csd_pad.bottom.as_f32() - WINDOW_MARGIN).max(min_y + ROW_HEIGHT * 3.0);
+        let avail_w = (max_x - min_x).max(220.0);
+        let avail_h = (max_y - min_y).max(ROW_HEIGHT * 3.0);
+
         let content_h = self.content_height();
-        let max_h = (viewport.height.as_f32() - WINDOW_MARGIN * 2.0).max(ROW_HEIGHT * 3.0);
+        let max_h = avail_h.min(420.0).max(ROW_HEIGHT * 3.0);
         let panel_h = content_h.min(max_h);
-        let scrolls = content_h > panel_h;
-        let max_panel_w = (viewport.width.as_f32() - WINDOW_MARGIN * 2.0).max(220.0);
+        let scrolls = content_h > panel_h + 0.5;
         let measured_panel_w = NAME_X + widest_row + ROW_PAD_X + PAD + 8.0;
         let trigger_panel_w = trigger.size.width.as_f32() + (NAME_X - TRIGGER_PAD_X) + 14.0;
-        let width = measured_panel_w.max(trigger_panel_w).max(220.0).min(max_panel_w);
+        let width = measured_panel_w.max(trigger_panel_w).max(200.0).min(avail_w);
         let current_top = self.row_top(self.opened_with);
         let mut left = trigger.origin.x.as_f32() + TRIGGER_PAD_X - NAME_X;
-        left = left.clamp(WINDOW_MARGIN, (viewport.width.as_f32() - width - WINDOW_MARGIN).max(WINDOW_MARGIN));
+        left = left.clamp(min_x, (max_x - width).max(min_x));
         let wanted_top = trigger.origin.y.as_f32() + (TRIGGER_HEIGHT - ROW_HEIGHT) / 2.0 - current_top;
-        let top = wanted_top.clamp(WINDOW_MARGIN, (viewport.height.as_f32() - panel_h - WINDOW_MARGIN).max(WINDOW_MARGIN));
+        let top = wanted_top.clamp(min_y, (max_y - panel_h).max(min_y));
 
         // The unfold: a band around the chosen row opening up and down to the
-        // whole list. A list that scrolls just fades in.
-        let row_at = current_top;
+        // whole list. Clamp spring overshoot so height never spills past panel_h.
+        let reveal_clamped = reveal.clamp(0.0, 1.0);
+        let row_at = current_top.clamp(0.0, (panel_h - ROW_HEIGHT).max(0.0));
         let (clip_top, clip_bottom) = if scrolls {
             (0.0, panel_h)
         } else {
-            let lerp = |a: f32, b: f32| a + (b - a) * reveal;
-            (lerp(row_at, 0.0).max(0.0), lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h + 2.0))
+            let lerp = |a: f32, b: f32| a + (b - a) * reveal_clamped;
+            (lerp(row_at, 0.0).max(0.0), lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h))
         };
         let alpha = (reveal * 2.5).clamp(0.0, 1.0);
 
@@ -617,10 +637,20 @@ impl Select {
             );
 
         Some(
-            deferred(anchored().position(point(px(left), px(top))).child(panel))
-                // Above dialogs (10 and up), like gpui-kit's own pop-ups.
-                .with_priority(gpui_kit::base::POPUP_PRIORITY)
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(point(px(left), px(top)))
+                    .snap_to_window_with_margin(gpui_kit::Edges {
+                        top: px(min_y),
+                        bottom: csd_pad.bottom + px(WINDOW_MARGIN),
+                        left: px(min_x),
+                        right: csd_pad.right + px(WINDOW_MARGIN),
+                    })
+                    .child(panel),
+            )
+            // Above dialogs (10 and up), like gpui-kit's own pop-ups.
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element(),
         )
     }
 }

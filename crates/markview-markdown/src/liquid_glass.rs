@@ -13,11 +13,24 @@ use gpui_kit::*;
 pub struct LiquidGlassPopoverSurface {
     radius: f32,
     dark: bool,
+    tint_alpha: f32,
 }
 
 impl LiquidGlassPopoverSurface {
     pub fn new(radius: f32, dark: bool) -> Self {
-        Self { radius, dark }
+        Self {
+            radius,
+            dark,
+            tint_alpha: if dark { 0.72 } else { 0.76 },
+        }
+    }
+
+    pub fn with_tint_alpha(radius: f32, dark: bool, tint_alpha: f32) -> Self {
+        Self {
+            radius,
+            dark,
+            tint_alpha: tint_alpha.clamp(0.0, 0.98),
+        }
     }
 }
 
@@ -121,34 +134,39 @@ impl Element for LiquidGlassPopoverSurface {
             size: size(px(w + grow * 2.0), px(h + grow * 2.0)),
         };
 
+        let surface_tint = if self.dark {
+            [0.13, 0.13, 0.155, self.tint_alpha]
+        } else {
+            [0.975, 0.975, 0.988, self.tint_alpha]
+        };
         let glass = LiquidGlass {
             shapes: vec![LiquidGlassShape {
                 center: [cx, cy],
                 half,
                 radius: [rr, rr],
                 power,
-                tint_a: 0.0,
-                tint: [1.0, 1.0, 1.0, 0.0],
+                tint_a: surface_tint[3],
+                tint: surface_tint,
             }],
-            tint: [0.0, 0.0, darkness, 1.0],
+            tint: [0.0, 0.0, darkness, 0.0],
             fuse: 0.0,
-            inner_amount,
-            inner_height,
-            outer_amount,
-            outer_height,
-            dispersion: 0.10,
-            blur: 11.0,
+            inner_amount: (inner_height * 1.15).min(24.0),
+            inner_height: (w.min(h) * 0.22).min(18.0).max(2.0),
+            outer_amount: 0.0,
+            outer_height: 1.0,
+            dispersion: 0.04,
+            blur: 12.0,
             magnify: 1.0,
             opacity: 1.0,
             face_lo,
             face_hi,
-            saturation: 1.6,
+            saturation: if self.dark { 1.25 } else { 1.2 },
             light_bend: 0.0,
-            rim: if self.dark { 0.275 } else { 0.198 },
-            rim_width: 0.8,
-            dark_edge: if self.dark { 0.46 } else { 0.38 },
-            light_spill: 0.26,
-            inner_glow: if self.dark { 0.0825 } else { 0.099 },
+            rim: if self.dark { 0.24 } else { 0.19 },
+            rim_width: 0.85,
+            dark_edge: if self.dark { 0.42 } else { 0.36 },
+            light_spill: 0.08,
+            inner_glow: if self.dark { 0.05 } else { 0.06 },
             inner_shadow: 0.05,
             brightness: 0.0,
             rim_base: 0.34,
@@ -182,6 +200,17 @@ pub fn glass_popover_backdrop(radius: f32, dark: bool) -> AnyElement {
         .absolute()
         .inset_0()
         .child(LiquidGlassPopoverSurface::new(radius, dark))
+        .into_any_element()
+}
+
+/// High-opacity (~88% dark / ~90% light) Liquid Glass backdrop for raw Markdown
+/// source editor popovers so monospace code stays crisp over bright images.
+pub fn glass_markdown_block_backdrop(radius: f32, dark: bool) -> AnyElement {
+    let alpha = if dark { 0.88 } else { 0.90 };
+    div()
+        .absolute()
+        .inset_0()
+        .child(LiquidGlassPopoverSurface::with_tint_alpha(radius, dark, alpha))
         .into_any_element()
 }
 

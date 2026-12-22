@@ -3574,8 +3574,9 @@ impl Workspace {
                 );
             }
             let is_selected = ix == selected;
-            let hover_bg = p.ink(if p.dark { 0.04 } else { 0.03 });
-            let base_color = if is_selected { p.on_secondary_container } else { p.text };
+            let hover_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.07) } else { hsla(0.0, 0.0, 0.0, 0.055) };
+            let selected_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.11) } else { hsla(0.0, 0.0, 0.0, 0.09) };
+            let base_color = p.text;
             let base_weight = if is_selected { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             let label_el = highlighted_label(&item.label, &item.highlights, base_color, base_weight, &p);
             let is_action = item.group == "Actions";
@@ -3588,13 +3589,13 @@ impl Workspace {
                     .items_center()
                     .rounded(px(RADIUS_CONTROL))
                     .cursor_pointer()
-                    .when(is_selected, |el| el.bg(p.secondary_container))
+                    .when(is_selected, |el| el.bg(selected_bg))
                     .when(!is_selected, |el| el.hover(move |style| style.bg(hover_bg)))
                     .child(
                         Icon::new(item.icon)
                             .flex_none()
                             .size(px(15.))
-                            .text_color(if is_selected { p.accent } else { p.text_muted }),
+                            .text_color(if is_selected { p.text } else { p.text_muted }),
                     )
                     .child(
                         div()
@@ -3665,49 +3666,52 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
                 )
                 .child(
-                    v_flex()
+                    div()
                         .id("command-palette")
                         .relative()
                         .w(px(560.))
                         .max_h(px(460.))
                         .max_w_full()
-                        .overflow_hidden()
                         .rounded(px(RADIUS_DIALOG))
-                        .bg(p.surface_overlay)
-                        .border_1()
-                        .border_color(p.floating_border())
-                        .shadow(p.elevation_modal())
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .h(px(56.))
-                                .px(px(16.))
-                                .gap(px(10.))
-                                .items_center()
-                                .border_b_1()
-                                .border_color(p.ink(if p.dark { 0.06 } else { 0.08 }))
-                                .child(Icon::new(Icons::Search).flex_none().size(px(17.)).text_color(p.text_muted))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Input::new(&input).appearance(false).text_size(px(15.))),
-                                )
-                                .child(kbd_chip("Esc", &p)),
-                        )
+                        .child(crate::liquid_glass::glass_menu_backdrop(RADIUS_DIALOG, p.dark, 1.0))
                         .child(
                             v_flex()
-                                .id("command-palette-list")
-                                .flex_1()
-                                .min_h_0()
-                                .max_h(px(404.))
-                                .overflow_y_scroll()
-                                .p(px(8.))
-                                .pb(px(12.))
-                                .gap(px(1.))
-                                .children(rows),
+                                .size_full()
+                                .max_h(px(460.))
+                                .overflow_hidden()
+                                .rounded(px(RADIUS_DIALOG))
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .h(px(56.))
+                                        .px(px(16.))
+                                        .gap(px(10.))
+                                        .items_center()
+                                        .border_b_1()
+                                        .border_color(p.ink(if p.dark { 0.10 } else { 0.10 }))
+                                        .child(Icon::new(Icons::Search).flex_none().size(px(17.)).text_color(p.text_muted))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&input).appearance(false).text_size(px(15.))),
+                                        )
+                                        .child(kbd_chip("Esc", &p)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .id("command-palette-list")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .max_h(px(404.))
+                                        .overflow_y_scroll()
+                                        .p(px(8.))
+                                        .pb(px(12.))
+                                        .gap(px(1.))
+                                        .children(rows),
+                                ),
                         ),
                 )
                 .into_any_element(),
@@ -4245,8 +4249,9 @@ impl Render for Workspace {
         let _header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
         let drop_overlay = self.render_drop_overlay(corners, &p);
         let palette = self.render_palette(window, cx);
-        let main_rounds_left =
-            docked_sidebar.is_none() || sidebar_frame.is_some_and(|frame| frame.reveal < 0.01);
+        let left_corner_r = f32::from(corners.top_left).max(f32::from(corners.bottom_left));
+        let main_rounds_left = docked_sidebar.is_none()
+            || sidebar_frame.is_some_and(|frame| frame.docked_width < left_corner_r);
 
         h_flex()
             .id("workspace")
@@ -4304,7 +4309,7 @@ impl Render for Workspace {
             .rounded_bl(corners.bottom_left)
             .rounded_br(corners.bottom_right)
             .items_start()
-            .bg(p.shell_bg)
+            .bg(if main_rounds_left { p.bg } else { p.shell_bg })
             .text_color(p.text)
             .font_family(p.font_sans.clone())
             .children(docked_sidebar)
@@ -4333,6 +4338,12 @@ impl Render for Workspace {
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
+                            .rounded_tr(corners.top_right)
+                            .rounded_br(corners.bottom_right)
+                            .when(main_rounds_left, |el| {
+                                el.rounded_tl(corners.top_left)
+                                    .rounded_bl(corners.bottom_left)
+                            })
                             .relative()
                             .pr(px(reserve))
                             .pb(px(16.))
@@ -4350,7 +4361,14 @@ impl Render for Workspace {
                             .left_0()
                             .right_0()
                             .h(px(108.0))
-                            .child(div().w_full().h(px(24.0)).bg(p.bg))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(24.0))
+                                    .rounded_tr(corners.top_right)
+                                    .when(main_rounds_left, |el| el.rounded_tl(corners.top_left))
+                                    .bg(p.bg),
+                            )
                             .child(div().w_full().h(px(12.0)).bg(linear_gradient(
                                 180.0,
                                 linear_color_stop(p.bg.opacity(1.0), 0.0),

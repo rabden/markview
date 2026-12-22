@@ -160,22 +160,24 @@ impl Workspace {
                 this.outline_rows(cx)
             });
             let shift = (1.0 - reveal_spatial) * 6.0;
-            v_flex()
+            div()
                 .id("outline-panel")
                 .relative()
                 .opacity(reveal_alpha)
                 .map(|this| if on_right { this.mr(px(-shift)) } else { this.ml(px(-shift)) })
                 .w(px(PANEL_WIDTH))
                 .h(rows_h)
-                // Tonal floating surface with concentric RADIUS_SHEET corners.
                 .rounded(px(RADIUS_SHEET))
-                .bg(p.surface_overlay)
-                .border_1()
-                .border_color(p.floating_border())
-                .shadow(p.elevation_popover())
-                .overflow_hidden()
-                .child(self.outline_list.layer_element(cx))
-                .child(rows)
+                .occlude()
+                .child(crate::liquid_glass::glass_menu_backdrop(RADIUS_SHEET, p.dark, reveal_alpha))
+                .child(
+                    v_flex()
+                        .size_full()
+                        .rounded(px(RADIUS_SHEET))
+                        .overflow_hidden()
+                        .child(self.outline_list.layer_element(cx))
+                        .child(rows),
+                )
                 .into_any_element()
         } else {
             // The dashes close up to fit a long outline into the same height
@@ -270,7 +272,8 @@ impl Workspace {
         let active = self.active_outline_entry(cx);
         let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
         let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
-        let hover = p.element_hover;
+        let hover = if p.dark { hsla(0.0, 0.0, 1.0, 0.08) } else { hsla(0.0, 0.0, 0.0, 0.07) };
+        let active_glass = if p.dark { hsla(0.0, 0.0, 1.0, 0.12) } else { hsla(0.0, 0.0, 0.0, 0.09) };
         let rows: Vec<_> = self
             .outline
             .iter()
@@ -298,8 +301,8 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(font_size))
                     .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
-                    .text_color(if current { p.on_secondary_container } else { p.text })
-                    .when(current, |this| this.bg(p.secondary_container))
+                    .text_color(p.text)
+                    .when(current, |this| this.bg(active_glass))
                     .when(!current, |this| this.hover(move |s| s.bg(hover)))
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))

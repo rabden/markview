@@ -145,7 +145,7 @@ fn source_block(
                                 .flex()
                                 .flex_col()
                                 .rounded(px(crate::theme::RADIUS_CARD))
-                                .child(crate::liquid_glass::glass_popover_backdrop(
+                                .child(crate::liquid_glass::glass_markdown_block_backdrop(
                                     crate::theme::RADIUS_CARD,
                                     p.dark,
                                 ))

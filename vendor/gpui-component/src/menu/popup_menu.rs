@@ -341,6 +341,8 @@ pub struct PopupMenu {
     /// content mask, so the items container's `overflow_y_scroll` clip never
     /// reaches it, while the scroll offset is still baked into its anchor.
     priority: usize,
+    /// Index of the currently open submenu (opened on click / Right / Enter, never on hover).
+    open_submenu_index: Option<usize>,
     /// Stacked submenu back header label (when rendered in unzoid/liquid-glass stack presentation).
     stack_back_label: Option<SharedString>,
     /// Stacked submenu back header icon.
@@ -380,6 +382,7 @@ impl PopupMenu {
             size: Size::default(),
             submenu_anchor: (Anchor::TopLeft, Pixels::ZERO),
             priority: gpui_base::POPUP_PRIORITY,
+            open_submenu_index: None,
             stack_back_label: None,
             stack_back_icon: None,
             stack_parent_width: None,
@@ -864,7 +867,7 @@ impl PopupMenu {
     }
 
     pub(crate) fn active_submenu(&self) -> Option<Entity<PopupMenu>> {
-        if let Some(ix) = self.selected_index {
+        if let Some(ix) = self.open_submenu_index {
             if let Some(item) = self.menu_items.get(ix) {
                 return match item {
                     PopupMenuItem::Submenu { menu, .. } => Some(menu.clone()),
@@ -936,6 +939,7 @@ impl PopupMenu {
                     Some(PopupMenuItem::Submenu {
                         disabled: false, ..
                     }) => {
+                        self.open_submenu_index = Some(index);
                         self._select_submenu(window, cx);
                     }
                     _ => {}
@@ -1063,6 +1067,13 @@ impl PopupMenu {
     }
 
     fn _select_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open_submenu_index.is_none() {
+            if let Some(ix) = self.selected_index {
+                if matches!(self.menu_items.get(ix), Some(PopupMenuItem::Submenu { disabled: false, .. })) {
+                    self.open_submenu_index = Some(ix);
+                }
+            }
+        }
         if let Some(active_submenu) = self.active_submenu() {
             // Focus the submenu, so that can be handle the action.
             active_submenu.update(cx, |view, cx| {
@@ -1084,10 +1095,14 @@ impl PopupMenu {
 
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(active_submenu) = self.active_submenu() {
+            self.open_submenu_index = None;
             active_submenu.update(cx, |view, cx| {
                 view.selected_index = None;
+                view.open_submenu_index = None;
+                view.opened_at = None;
                 cx.notify();
             });
+            cx.notify();
             return true;
         }
 
@@ -1103,7 +1118,10 @@ impl PopupMenu {
         };
 
         self.selected_index = None;
+        self.open_submenu_index = None;
+        self.opened_at = None;
         parent.update(cx, |view, cx| {
+            view.open_submenu_index = None;
             view.focus_handle.focus(window, cx);
             cx.notify();
         });
@@ -1131,6 +1149,7 @@ impl PopupMenu {
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_index = None;
+        self.open_submenu_index = None;
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1164,10 +1183,11 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Do not dismiss, if click inside the parent menu
+        // If clicking inside the parent menu while a stacked submenu is open, close just the submenu and return to parent.
         if let Some(parent) = self.parent_menu.as_ref() {
             if let Some(parent) = parent.upgrade() {
                 if parent.read(cx).bounds.contains(position) {
+                    self._focus_parent_menu(window, cx);
                     return;
                 }
             }
@@ -1486,10 +1506,11 @@ impl PopupMenu {
             PopupMenuItem::Submenu {
                 icon,
                 label,
-                menu,
                 disabled,
-            } => this
-                .when(!disabled, |this| {
+                ..
+            } => {
+                let is_open_sub = self.open_submenu_index == Some(ix);
+                this.when(!disabled, |this| {
                     this.on_click(cx.listener(move |this, event, window, cx| {
                         this.on_click(ix, event, window, cx)
                     }))
@@ -1504,7 +1525,7 @@ impl PopupMenu {
                         .items_center()
                         .gap_x_1()
                         // unzoid/liquid-glass presentation="stack": source row hides while stacked submenu covers it.
-                        .when(selected, |this| this.opacity(0.0))
+                        .when(is_open_sub, |this| this.opacity(0.0))
                         .children(Self::render_icon(
                             has_left_icon,
                             false,
@@ -1526,27 +1547,7 @@ impl PopupMenu {
                                 ),
                         ),
                 )
-                .when(selected, |this| {
-                    this.child({
-                        // unzoid/liquid-glass presentation="stack":
-                        // anchor directly over the parent at left: -MENU_PAD, top: -10px.
-                        deferred(
-                            anchored()
-                                .anchor(Anchor::TopLeft)
-                                .child(
-                                    div()
-                                        .id("submenu")
-                                        .test_support()
-                                        .occlude()
-                                        .top(px(-10.0))
-                                        .left(px(-MENU_PAD))
-                                        .child(menu.clone()),
-                                )
-                                .snap_to_window_with_margin(Edges::all(EDGE_PADDING)),
-                        )
-                        .with_priority(self.priority + 1)
-                    })
-                }),
+            }
         }
     }
 }
@@ -1677,34 +1678,39 @@ impl gpui::Element for PopupMenuGlassBackdrop {
             size: gpui::size(px(w + grow * 2.0), px(h + grow * 2.0)),
         };
 
+        let surface_tint = if self.dark {
+            [0.14, 0.14, 0.17, 0.74]
+        } else {
+            [0.97, 0.97, 0.985, 0.78]
+        };
         let glass = gpui::LiquidGlass {
             shapes: vec![gpui::LiquidGlassShape {
                 center: [cx, cy],
                 half,
                 radius: [rr, rr],
                 power,
-                tint_a: 0.0,
-                tint: [1.0, 1.0, 1.0, 0.0],
+                tint_a: surface_tint[3],
+                tint: surface_tint,
             }],
-            tint: [0.0, 0.0, darkness, 1.0],
+            tint: [0.0, 0.0, darkness, 0.0],
             fuse: 0.0,
-            inner_amount,
-            inner_height,
-            outer_amount,
-            outer_height,
-            dispersion: 0.08,
-            blur: 10.0 * self.blur_factor.clamp(0.0, 1.0),
+            inner_amount: (inner_height * 1.15).min(24.0),
+            inner_height: (w.min(h) * 0.22).min(18.0).max(2.0),
+            outer_amount: 0.0,
+            outer_height: 1.0,
+            dispersion: 0.04,
+            blur: 12.0 * self.blur_factor.clamp(0.0, 1.0),
             magnify: 1.0,
             opacity: self.opacity.clamp(0.0, 1.0),
             face_lo,
             face_hi,
-            saturation: if self.dark { 1.3 } else { 1.2 },
+            saturation: if self.dark { 1.25 } else { 1.2 },
             light_bend: 0.0,
-            rim: if self.dark { 0.275 } else { 0.198 },
+            rim: if self.dark { 0.24 } else { 0.19 },
             rim_width: 0.85,
-            dark_edge: if self.dark { 0.46 } else { 0.38 },
-            light_spill: 0.22,
-            inner_glow: if self.dark { 0.0825 } else { 0.099 },
+            dark_edge: if self.dark { 0.42 } else { 0.36 },
+            light_spill: 0.08,
+            inner_glow: if self.dark { 0.05 } else { 0.06 },
             inner_shadow: 0.019,
             brightness: 0.0,
             rim_base: 0.34,
@@ -1740,7 +1746,7 @@ impl Render for PopupMenu {
         let parent_width = (self.bounds.size.width > px(0.)).then_some(self.bounds.size.width);
         for (ix, item) in self.menu_items.iter().enumerate() {
             if let PopupMenuItem::Submenu { icon, label, menu, .. } = item {
-                let is_open = self.selected_index == Some(ix);
+                let is_open = self.open_submenu_index == Some(ix);
                 let needs_parent = menu.read(cx).parent_menu.is_none();
                 let needs_stack = menu.read(cx).stack_back_label.as_ref() != Some(label)
                     || menu.read(cx).stack_parent_width != parent_width
@@ -1749,7 +1755,7 @@ impl Render for PopupMenu {
                     menu.update(cx, |menu, _| {
                         if menu.parent_menu.is_none() {
                             menu.parent_menu = Some(parent.clone());
-                            menu.priority = parent_priority + 1;
+                            menu.priority = parent_priority + 50;
                         }
                         menu.stack_back_label = Some(label.clone());
                         menu.stack_back_icon = icon.clone();
@@ -1909,7 +1915,7 @@ impl Render for PopupMenu {
                         this.child(
                             h_flex()
                                 .id("submenu-stack-back")
-                                .min_h(px(36.))
+                                .min_h(px(44.))
                                 .px(px(10.))
                                 .rounded(px(MENU_RADIUS - MENU_PAD))
                                 .items_center()
@@ -1998,6 +2004,42 @@ impl Render for PopupMenu {
             )
             .when(self.scrollable, |this| {
                 this.vertical_scrollbar(&self.scroll_handle)
+            })
+            .when_some(self.open_submenu_index, |this, open_ix| {
+                let Some(PopupMenuItem::Submenu { menu, .. }) = self.menu_items.get(open_ix) else {
+                    return this;
+                };
+                let row_top = self
+                    .item_spans
+                    .borrow()
+                    .get(open_ix)
+                    .copied()
+                    .flatten()
+                    .map(|(top, _)| top)
+                    .unwrap_or(0.0);
+                // Render stacked submenu strictly ON TOP of the parent menu with high deferred priority,
+                // aligned 1:1 with the parent menu's left edge and row_top - 10px.
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px((MENU_PAD + row_top - 10.0).max(-10.0)))
+                        .child(
+                            deferred(
+                                anchored()
+                                    .anchor(Anchor::TopLeft)
+                                    .snap_to_window_with_margin(Edges::all(px(8.)))
+                                    .child(
+                                        div()
+                                            .id("submenu")
+                                            .test_support()
+                                            .occlude()
+                                            .child(menu.clone()),
+                                    ),
+                            )
+                            .with_priority(self.priority + 50),
+                        ),
+                )
             })
     }
 }
