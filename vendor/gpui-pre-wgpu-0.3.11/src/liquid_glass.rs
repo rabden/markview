@@ -12,7 +12,7 @@ use gpui::LiquidGlass;
 
 const MAX_MIPS: u32 = 6;
 /// Default virtual light direction (unit vector pointing toward top-left).
-const DEFAULT_LIGHT_DIR: [f32; 2] = [-0.6, -0.8];
+const DEFAULT_LIGHT_DIR: [f32; 2] = [0.0, -1.0];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

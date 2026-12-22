@@ -22,6 +22,7 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+#[allow(dead_code)]
 #[inline]
 pub fn srgb_to_linear(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
@@ -36,12 +37,8 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 #[inline]
 pub fn hsla_to_linear(color: Hsla) -> [f32; 4] {
     let rgba = color.to_rgb();
-    [
-        srgb_to_linear(rgba.r),
-        srgb_to_linear(rgba.g),
-        srgb_to_linear(rgba.b),
-        rgba.a,
-    ]
+    // rust-glass shades in perceptual sRGB space directly.
+    [rgba.r, rgba.g, rgba.b, rgba.a]
 }
 
 #[inline]
@@ -1862,14 +1859,14 @@ pub fn liquid_glass_segmented(
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 0.68;
-        rest_mat.rim_base = 0.22;
-        rest_mat.rim_width = 0.65 * k.max(1.0).sqrt();
-        rest_mat.light_spill = 0.04;
-        rest_mat.shadow = if darkness > 0.5 { 0.22 } else { 0.14 };
-        rest_mat.shadow_radius = 8.0 * k;
+        rest_mat.rim = 1.0;
+        rest_mat.rim_base = 0.3;
+        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.light_spill = 0.0;
+        rest_mat.shadow = 0.15;
+        rest_mat.shadow_radius = 9.0 * k;
         rest_mat.shadow_y = 2.5 * k;
-        rest_mat.shadow_tint = 0.10;
+        rest_mat.shadow_tint = 0.0;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
 
@@ -2090,34 +2087,35 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
         let by = f32::from(bounds.origin.y);
         let w = f32::from(bounds.size.width).max(1.0);
         let h = f32::from(bounds.size.height).max(1.0);
+        // Exact 1:1 MasterKPG/rust-glass Material::THICK (widgets/popup.rs & menu.rs)
         let mat = Material {
-            refraction: 17.0,
-            depth: 13.0,
-            outer_refraction: 2.5,
-            outer_depth: 3.5,
+            refraction: 34.0,
+            depth: 26.0,
+            outer_refraction: 4.0,
+            outer_depth: 5.0,
             pinch: 0.0,
             pinch_width: 20.0,
             sideways: 0.0,
-            dispersion: 0.04,
+            dispersion: 0.10,
             corner_dispersion: 0.0,
-            blur: 4.5,
+            blur: 11.0,
             magnify: 1.0,
-            light_range: (0.62, 0.98),
-            dark_range: (0.022, 0.40),
-            saturation: 1.40,
-            rim: 0.80,
-            rim_width: 0.85,
-            rim_base: 0.30,
-            dark_edge: 0.14,
-            light_spill: 0.16,
-            inner_glow: 0.14,
+            light_range: (0.68, 1.0),
+            dark_range: (0.09, 0.44),
+            saturation: 1.6,
+            rim: 0.75,
+            rim_width: 0.8,
+            rim_base: 0.34,
+            dark_edge: 0.22,
+            light_spill: 0.26,
+            inner_glow: 0.10,
             inner_shadow: 0.05,
-            shadow: if dark { 0.28 } else { 0.16 },
-            shadow_radius: 18.0,
-            shadow_y: 7.0,
-            shadow_tint: 0.30,
+            shadow: 0.26,
+            shadow_radius: 34.0,
+            shadow_y: 14.0,
+            shadow_tint: 0.35,
             tint: None,
-            tint_follow: 0.0,
+            tint_follow: 1.0,
             glass_tint_response: 1.0,
             liquidity: 0.5,
         };
@@ -2296,14 +2294,14 @@ pub fn liquid_glass_mode_tabs(
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 0.68;
-        rest_mat.rim_base = 0.22;
-        rest_mat.rim_width = 0.65 * k.max(1.0).sqrt();
-        rest_mat.light_spill = 0.04;
-        rest_mat.shadow = if darkness > 0.5 { 0.22 } else { 0.14 };
-        rest_mat.shadow_radius = 8.0 * k;
+        rest_mat.rim = 1.0;
+        rest_mat.rim_base = 0.3;
+        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
+        rest_mat.light_spill = 0.0;
+        rest_mat.shadow = 0.15;
+        rest_mat.shadow_radius = 9.0 * k;
         rest_mat.shadow_y = 2.5 * k;
-        rest_mat.shadow_tint = 0.10;
+        rest_mat.shadow_tint = 0.0;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
 

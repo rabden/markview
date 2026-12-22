@@ -87,20 +87,34 @@ impl Element for LiquidGlassPopoverSurface {
         let cx = x + w * 0.5;
         let cy = y + h * 0.5;
         let half = [w * 0.5, h * 0.5];
-        let min_dim = w.min(h);
         let r = self.radius.clamp(0.0, half[0].min(half[1]));
 
-        let inner_height = 13.0_f32.min(0.45 * min_dim);
-        let shadow_radius = 18.0_f32;
-        let shadow_y = 7.0_f32;
+        // Exact 1:1 MasterKPG/rust-glass Material::THICK (used by rust-glass
+        // widgets/popup.rs & widgets/menu.rs for menus, pickers, and popovers).
+        let min_half = half[0].min(half[1]);
+        let max_depth = min_half * 0.98;
+        let k = (max_depth / 26.0).min(1.0);
+        let inner_height = 26.0 * k;
+        let inner_amount = 34.0 * k.max(0.35);
+        let outer_amount = 4.0 * k;
+        let outer_height = 5.0 * k;
+        let shadow_radius = 34.0_f32;
+        let shadow_y = 14.0_f32;
         let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
 
         let (face_lo, face_hi) = if self.dark {
-            (0.022, 0.40)
+            (0.09, 0.44)
         } else {
-            (0.62, 0.98)
+            (0.68, 1.0)
         };
         let darkness = if self.dark { 1.0 } else { 0.0 };
+
+        // Continuous superellipse corner matching rust-glass Corner::Radius(r)
+        let want = r * 1.35;
+        let room = (min_half - r).max(0.0) / (want - r).max(0.01);
+        let rk = room.clamp(0.0, 1.0);
+        let rr = (r.min(min_half) + (want - r.min(min_half)) * rk).max(0.01);
+        let power = 2.0 + (2.83 - 2.0) * rk;
 
         let padded_bounds = Bounds {
             origin: point(px(x - grow), px(y - grow)),
@@ -111,40 +125,40 @@ impl Element for LiquidGlassPopoverSurface {
             shapes: vec![LiquidGlassShape {
                 center: [cx, cy],
                 half,
-                radius: [r, r],
-                power: 2.83,
+                radius: [rr, rr],
+                power,
                 tint_a: 0.0,
                 tint: [1.0, 1.0, 1.0, 0.0],
             }],
-            tint: [0.0, 0.0, darkness, 0.0],
+            tint: [0.0, 0.0, darkness, 1.0],
             fuse: 0.0,
-            inner_amount: 17.0,
+            inner_amount,
             inner_height,
-            outer_amount: 2.5,
-            outer_height: 3.5,
-            dispersion: 0.04,
-            blur: 4.5,
+            outer_amount,
+            outer_height,
+            dispersion: 0.10,
+            blur: 11.0,
             magnify: 1.0,
             opacity: 1.0,
             face_lo,
             face_hi,
-            saturation: 1.40,
+            saturation: 1.6,
             light_bend: 0.0,
-            rim: if self.dark { 0.72 } else { 0.80 },
-            rim_width: 0.85,
-            dark_edge: 0.14,
-            light_spill: 0.16,
-            inner_glow: if self.dark { 0.10 } else { 0.16 },
+            rim: if self.dark { 0.75 * 0.72 } else { 0.75 },
+            rim_width: 0.8,
+            dark_edge: 0.22,
+            light_spill: 0.26,
+            inner_glow: if self.dark { 0.10 * 0.6 } else { 0.10 },
             inner_shadow: 0.05,
             brightness: 0.0,
-            rim_base: 0.30,
+            rim_base: 0.34,
             pinch: 0.0,
             pinch_width: 0.0,
             origin: [cx, cy],
-            shadow: if self.dark { 0.28 } else { 0.16 },
+            shadow: 0.26,
             shadow_radius,
             shadow_y,
-            shadow_tint: 0.30,
+            shadow_tint: 0.35,
             glow_pos: [cx, cy],
             glow: 0.0,
             glow_radius: (w.max(h) * 0.5).clamp(22.0, 70.0),

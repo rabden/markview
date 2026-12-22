@@ -4345,46 +4345,52 @@ impl Render for Workspace {
                             .children(rail)
                             .children(recents),
                     )
-                    // Apple ScrollEdgeEffectStyle.soft multi-stop progressive top
-                    // gradient fade (96px tall across 4 cubic-eased bands) painted
-                    // directly beneath the floating header controls: solid behind
-                    // the header text zone (0..32px) so scrolled lines never
-                    // collide with title/stats, then smoothly feathered (32..96px).
+                    // Apple ScrollEdgeEffectStyle.soft top fade using unzoid/liquid-glass
+                    // ProgressiveBlur.tsx's exact 20% hold + 8-stop eased curve
+                    // [1.0, 0.95, 0.82, 0.62, 0.38, 0.16, 0.04, 0.0] beneath the 44px header.
                     .child(
                         v_flex()
                             .absolute()
                             .top_0()
                             .left_0()
                             .right_0()
-                            .h(px(96.0))
-                            .child(
-                                div().w_full().h(px(32.0)).bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(p.bg.opacity(1.0), 0.0),
-                                    linear_color_stop(p.bg.opacity(0.96), 1.0),
-                                )),
-                            )
-                            .child(
-                                div().w_full().h(px(20.0)).bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(p.bg.opacity(0.96), 0.0),
-                                    linear_color_stop(p.bg.opacity(0.62), 1.0),
-                                )),
-                            )
-                            .child(
-                                div().w_full().h(px(22.0)).bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(p.bg.opacity(0.62), 0.0),
-                                    linear_color_stop(p.bg.opacity(0.20), 1.0),
-                                )),
-                            )
-                            .child(
-                                div().w_full().h(px(22.0)).bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(p.bg.opacity(0.20), 0.0),
-                                    linear_color_stop(p.bg.opacity(0.0), 1.0),
-                                )),
-                            ),
+                            .h(px(108.0))
+                            .child(div().w_full().h(px(24.0)).bg(p.bg))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                linear_color_stop(p.bg.opacity(0.95), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.95), 0.0),
+                                linear_color_stop(p.bg.opacity(0.82), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.82), 0.0),
+                                linear_color_stop(p.bg.opacity(0.62), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.62), 0.0),
+                                linear_color_stop(p.bg.opacity(0.38), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.38), 0.0),
+                                linear_color_stop(p.bg.opacity(0.16), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.16), 0.0),
+                                linear_color_stop(p.bg.opacity(0.04), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.04), 0.0),
+                                linear_color_stop(p.bg.opacity(0.0), 1.0),
+                            ))),
                     )
                     // Floating transparent header + optional banner right below it
                     .child(

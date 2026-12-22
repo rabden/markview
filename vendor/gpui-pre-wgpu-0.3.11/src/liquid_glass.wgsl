@@ -111,17 +111,22 @@ fn linear_to_srgb(c: vec3f) -> vec3f {
     return vec3f(linear_to_srgb_ch(c.r), linear_to_srgb_ch(c.g), linear_to_srgb_ch(c.b));
 }
 
+// rust-glass shades directly in perceptual sRGB (matching desktop compositors
+// and Core Animation). Non-sRGB targets (is_srgb == 0) already store sRGB;
+// hardware sRGB targets (is_srgb == 1) auto-linearize on sample and auto-encode
+// on write, so convert only when is_srgb != 0.
 fn from_target_space(c: vec3f) -> vec3f {
-    if (G.is_srgb == 0u) {
-        return srgb_to_linear(max(c, vec3f(0.0)));
+    let pos = max(c, vec3f(0.0));
+    if (G.is_srgb != 0u) {
+        return linear_to_srgb(pos);
     }
-    return c;
+    return pos;
 }
 
 fn to_target_space(c: vec3f) -> vec3f {
     let clamped = clamp(c, vec3f(0.0), vec3f(1.0));
-    if (G.is_srgb == 0u) {
-        return linear_to_srgb(clamped);
+    if (G.is_srgb != 0u) {
+        return srgb_to_linear(clamped);
     }
     return clamped;
 }
@@ -425,7 +430,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let ta = f.tint.a * op;
         if (ta > 0.0) {
             // Colored glass keeps its hue but follows the brightness behind it.
-            let tint_rgb = from_target_space(f.tint.rgb);
+            let tint_rgb = f.tint.rgb;
             let toned = tint_rgb * (0.86 + 0.26 * lum) + vec3f(0.05 * lum);
             c = mix(c, mix(tint_rgb, toned, g.tint.w), ta);
         }
