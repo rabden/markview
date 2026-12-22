@@ -1149,6 +1149,8 @@ impl SettingsDialog {
         }
         let schemes = h_flex()
             .id("scheme-choices")
+            .w_full()
+            .justify_end()
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Color scheme")
@@ -1237,6 +1239,8 @@ impl SettingsDialog {
         }
         let layouts = h_flex()
             .id("layout-choices")
+            .w_full()
+            .justify_end()
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Layout")
@@ -1300,6 +1304,8 @@ impl SettingsDialog {
                     }
                     let pos_group = h_flex()
                         .id("window-controls-position-choices")
+                        .w_full()
+                        .justify_end()
                         .flex_wrap()
                         .role(Role::RadioGroup)
                         .aria_label("Window controls position")
@@ -1333,6 +1339,8 @@ impl SettingsDialog {
                     }
                     let style_group = h_flex()
                         .id("window-controls-style-choices")
+                        .w_full()
+                        .justify_end()
                         .flex_wrap()
                         .role(Role::RadioGroup)
                         .aria_label("Window controls style")
