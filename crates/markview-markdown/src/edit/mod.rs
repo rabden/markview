@@ -216,6 +216,10 @@ impl scrollbar::ScrollRailHost for MarkdownEditor {
         &mut self.rail
     }
 
+    fn rail_top_inset(&self) -> f32 {
+        48.0
+    }
+
     fn rail_scroll(&self) -> Option<ScrollHandle> {
         Some(self.scroll.clone())
     }

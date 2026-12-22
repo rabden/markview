@@ -138,29 +138,17 @@ fn source_block(
                             // naming the source with a luminous Done pill and
                             // its Escape keycap.
                             div()
+                                .relative()
                                 .occlude()
                                 .mt(ctx.theme.rems(0.25))
                                 .w(width)
                                 .flex()
                                 .flex_col()
                                 .rounded(px(crate::theme::RADIUS_CARD))
-                                .border_1()
-                                .border_color(p.accent_glow)
-                                .bg(p.surface_overlay)
-                                .shadow(vec![
-                                    BoxShadow::new(
-                                        px(0.),
-                                        px(12.),
-                                        hsla(0., 0., 0., if p.dark { 0.40 } else { 0.14 }),
-                                    )
-                                    .blur_radius(px(32.)),
-                                    BoxShadow::new(
-                                        px(0.),
-                                        px(3.),
-                                        hsla(0., 0., 0., if p.dark { 0.24 } else { 0.08 }),
-                                    )
-                                    .blur_radius(px(8.)),
-                                ])
+                                .child(crate::liquid_glass::glass_popover_backdrop(
+                                    crate::theme::RADIUS_CARD,
+                                    p.dark,
+                                ))
                                 .child(
                                     div()
                                         .flex()

@@ -61,3 +61,109 @@ pub fn apply_settings(
         cx,
     );
 }
+
+
+/// Detect whether the OS currently prefers dark appearance.
+///
+/// Checks GPUI's `window_appearance()` first. On Linux, GPUI's async XDG
+/// Desktop Portal read can still be uninitialized on the first frame (returning
+/// `WindowAppearance::Light` even on dark desktops), so when `window_appearance`
+/// reports light on Linux we synchronously probe XDG Desktop Portal, GNOME
+/// `gsettings`, `GTK_THEME`, and KDE `kdeglobals`.
+pub fn detect_system_dark(cx: &App) -> bool {
+    if matches!(
+        cx.window_appearance(),
+        gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
+    ) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if linux_desktop_prefers_dark() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn linux_desktop_prefers_dark() -> bool {
+    use std::process::Command;
+
+    // 1. XDG Desktop Portal org.freedesktop.appearance color-scheme (1 = prefer-dark)
+    if let Ok(out) = Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply=literal",
+            "--dest=org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings.Read",
+            "string:org.freedesktop.appearance",
+            "string:color-scheme",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if s.contains("uint32 1") {
+                return true;
+            }
+            if s.contains("uint32 2") {
+                return false;
+            }
+        }
+    }
+
+    // 2. GNOME / GTK4 gsettings color-scheme
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if s.contains("prefer-dark") {
+                return true;
+            }
+            if s.contains("prefer-light") {
+                return false;
+            }
+        }
+    }
+
+    // 3. GTK_THEME environment variable
+    if let Ok(theme) = std::env::var("GTK_THEME") {
+        let lower = theme.to_lowercase();
+        if lower.ends_with(":dark") || lower.contains("-dark") {
+            return true;
+        }
+    }
+
+    // 4. GTK3 gsettings gtk-theme
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if s.contains("dark") {
+                return true;
+            }
+        }
+    }
+
+    // 5. KDE Plasma ~/.config/kdeglobals ColorScheme
+    if let Some(cfg) = dirs::config_dir() {
+        if let Ok(kde) = std::fs::read_to_string(cfg.join("kdeglobals")) {
+            for line in kde.lines() {
+                let trimmed = line.trim();
+                if let Some(val) = trimmed.strip_prefix("ColorScheme=") {
+                    if val.to_lowercase().contains("dark") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}

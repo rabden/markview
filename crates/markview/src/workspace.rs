@@ -94,10 +94,7 @@ fn zoom(step: Option<isize>, cx: &mut App) {
         None => DEFAULT_MD_FONT_SIZE,
     };
     settings.save();
-    let system_dark = matches!(
-        cx.window_appearance(),
-        WindowAppearance::Dark | WindowAppearance::VibrantDark
-    );
+    let system_dark = crate::theme::detect_system_dark(cx);
     crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
     cx.refresh_windows();
 }
@@ -696,6 +693,16 @@ impl Workspace {
                 }
             }
         });
+        window
+            .observe_window_appearance(|window, cx| {
+                let settings = Settings::load();
+                if settings.dark.is_none() {
+                    let system_dark = crate::theme::detect_system_dark(cx);
+                    crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
+                    window.refresh();
+                }
+            })
+            .detach();
         let settings = Settings::load();
         Self {
             doc: None,
@@ -1520,16 +1527,7 @@ impl Workspace {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(self.recent_menu_at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .relative()
-                            .occlude()
-                            .rounded(px(14.0))
-                            .child(crate::liquid_glass::glass_menu_backdrop(14.0, dark, 1.0))
-                            .child(markview_markdown::liquid_glass::transparent_popup_menu(
-                                menu.clone().into_any_element(),
-                            )),
-                    ),
+                    .child(menu.clone()),
             )
             .with_priority(20)
             .into_any_element(),
@@ -2075,10 +2073,7 @@ impl Workspace {
         let mut settings = Settings::load();
         settings.dark = Some(dark);
         settings.save();
-        let system_dark = matches!(
-            cx.window_appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
+        let system_dark = crate::theme::detect_system_dark(cx);
         crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
         window.refresh();
     }

@@ -125,7 +125,7 @@ const COMPACT_BELOW: f32 = 720.0;
 const CARDS: usize = 8;
 const ROWS_PER_CARD: usize = 16;
 /// Space above the page header, inside the scrolled content.
-const PAGE_PAD_TOP: f32 = 18.0;
+const PAGE_PAD_TOP: f32 = 34.0;
 /// Room kept above and below a control scrolled into view.
 const REVEAL_MARGIN: f32 = 12.0;
 /// One arrow-key step in the content pane.
@@ -500,6 +500,7 @@ impl SettingsDialog {
         let mut settings = Settings::load();
         edit(&mut settings);
         self.settings = settings;
+        self.system_dark = theme::detect_system_dark(cx);
         theme::apply_settings(&self.settings, self.system_dark, self.system_reduced_motion, cx);
         self.settings.save();
         cx.refresh_windows();
@@ -791,29 +792,7 @@ impl SettingsDialog {
     fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
         let compact = is_compact(window);
-        // One plate glides under the open section (on a spring, with a
-        // little give), instead of the rows swapping fills.
-        let target = self.section.index() as f32 * (NAV_ROW + NAV_GAP);
-        let plate_y = {
-            let mut plate = self.nav_plate.borrow_mut();
-            let spring = plate.get_or_insert_with(|| Spring::with(target, 520.0, 0.82));
-            let y = spring.step(target, p.reduce_motion);
-            if spring.moving() {
-                window.request_animation_frame();
-                cx.notify();
-            }
-            y
-        };
-        let plate = div().flex_none().relative().w_full().h(px(0.0)).child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(plate_y))
-                .h(px(NAV_ROW))
-                .rounded(px(RADIUS_PILL))
-                .bg(p.secondary_container),
-        );
+        let _ = &self.nav_plate;
         v_flex()
             .id("settings-sections")
             .role(Role::TabList)
@@ -848,13 +827,10 @@ impl SettingsDialog {
                         .child("Settings"),
                 )
             })
-            .child(plate)
             .children(Section::ALL.into_iter().enumerate().map(|(ix, section)| {
                 let active = section == self.section;
                 let focused = self.nav_focus[ix].is_focused(window);
-                let row_y = ix as f32 * (NAV_ROW + NAV_GAP);
-                let under = (1.0 - (plate_y - row_y).abs() / (NAV_ROW + NAV_GAP)).clamp(0.0, 1.0);
-                let fg = select::mix(p.text_muted, p.on_secondary_container, under);
+                let fg = if active { p.on_secondary_container } else { p.text_muted };
                 h_flex()
                     .id(SharedString::from(format!("section-{}", section.title())))
                     .track_focus(&tab_stop(&self.nav_focus[ix], active))
@@ -871,6 +847,7 @@ impl SettingsDialog {
                     .gap(px(10.0))
                     .when(compact, |el| el.justify_center().px_0())
                     .rounded(px(RADIUS_PILL))
+                    .when(active, |el| el.bg(p.secondary_container))
                     .text_size(px(13.5))
                     .cursor_pointer()
                     .text_color(fg)
@@ -1959,13 +1936,14 @@ impl Render for SettingsDialog {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(p.text_muted)
+            .text_color(p.text.opacity(0.85))
             .cursor_pointer()
-            .hover(move |style| style.bg(p.element_hover).text_color(p.text))
-            .active(move |style| style.bg(p.element_active).text_color(p.text))
+            .hover(move |style| style.text_color(p.text))
+            .active(move |style| style.opacity(0.86).text_color(p.text))
             .managed_tooltip_at(Placement::Bottom, |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
             })
+            .child(crate::liquid_glass::glass_icon_button_backdrop(p.dark))
             .child(Icon::new(Icons::X).size(px(17.0)))
             .on_click(|_, window, cx| window.close_dialog(cx));
 
@@ -2040,6 +2018,53 @@ impl Render for SettingsDialog {
                         }
                     }))
                     .child(motion::apply_settle(div().size_full(), frame).child(content))
+                    // Apple ScrollEdgeEffectStyle.soft top fade using unzoid/liquid-glass
+                    // ProgressiveBlur.tsx's exact 8-stop eased curve so scrolling under
+                    // the top edge and Liquid Glass close button feels seamless.
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(56.0))
+                            .child(div().w_full().h(px(14.0)).bg(p.bg))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.95), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.95), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 1.0),
+                            )))
+                            .child(div().w_full().h(px(6.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.0), 1.0),
+                            ))),
+                    )
                     .when(content_focused, |el| {
                         el.child(
                             div()
@@ -2355,7 +2380,7 @@ fn settings_file() -> Option<PathBuf> {
 
 /// The desktop's dark preference.
 fn system_dark(cx: &App) -> bool {
-    matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+    theme::detect_system_dark(cx)
 }
 
 // -- Little window previews ------------------------------------------------

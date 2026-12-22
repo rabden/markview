@@ -308,6 +308,10 @@ impl ScrollbarState {
     /// with the thumb inside. `None` while hidden or the content fits.
     /// `.id(...)` and the pointer listeners are the host's to add.
     pub fn render_strip(&self, theme: &Palette, metrics: Metrics) -> Option<Div> {
+        self.render_strip_with_inset(theme, metrics, 0.0)
+    }
+
+    pub fn render_strip_with_inset(&self, theme: &Palette, metrics: Metrics, top_inset: f32) -> Option<Div> {
         if !self.visible() {
             return None;
         }
@@ -320,7 +324,7 @@ impl ScrollbarState {
         Some(
             div()
                 .absolute()
-                .top(px(0.0))
+                .top(px(top_inset))
                 .bottom(px(0.0))
                 .right(px(0.0))
                 .w(px(HIT_WIDTH))
@@ -368,6 +372,11 @@ pub trait ScrollRailHost: 'static {
     /// The rail's hover/drag interaction state.
     fn rail_bar(&mut self) -> &mut ScrollbarState;
 
+    /// Top inset (in px) so the scrollbar rail starts below an overlaid header bar.
+    fn rail_top_inset(&self) -> f32 {
+        0.0
+    }
+
     /// The scroll handle feeding the rail; `None` for handle-less owners,
     /// which override [`Self::rail_metrics`] and the press/drag hooks.
     fn rail_scroll(&self) -> Option<ScrollHandle> {
@@ -379,7 +388,11 @@ pub trait ScrollRailHost: 'static {
     fn rail_metrics(&mut self) -> Option<Metrics> {
         let scroll = self.rail_scroll()?;
         self.rail_bar().note_scroll(&scroll);
-        Metrics::from_handle(&scroll)
+        let top_inset = self.rail_top_inset();
+        let viewport = (f32::from(scroll.bounds().size.height) - top_inset).max(0.0);
+        let max_scroll = f32::from(scroll.max_offset().y);
+        let scroll_top = -f32::from(scroll.offset().y);
+        Metrics::from_viewport(viewport, max_scroll, scroll_top)
     }
 
     /// A press landed on the rail at window-y `pointer_y`; `true` when it
@@ -388,10 +401,14 @@ pub trait ScrollRailHost: 'static {
         let Some(scroll) = self.rail_scroll() else {
             return false;
         };
-        let Some(metrics) = Metrics::from_handle(&scroll) else {
+        let top_inset = self.rail_top_inset();
+        let viewport = (f32::from(scroll.bounds().size.height) - top_inset).max(0.0);
+        let max_scroll = f32::from(scroll.max_offset().y);
+        let scroll_top = -f32::from(scroll.offset().y);
+        let Some(metrics) = Metrics::from_viewport(viewport, max_scroll, scroll_top) else {
             return false;
         };
-        let track_top = scroll.bounds().top();
+        let track_top = scroll.bounds().top() + px(top_inset);
         self.rail_bar().begin_press(&metrics, track_top, pointer_y);
         self.rail_drag_to(pointer_y)
     }
@@ -408,12 +425,16 @@ pub trait ScrollRailHost: 'static {
         let Some(scroll) = self.rail_scroll() else {
             return false;
         };
-        let Some(metrics) = Metrics::from_handle(&scroll) else {
+        let top_inset = self.rail_top_inset();
+        let viewport = (f32::from(scroll.bounds().size.height) - top_inset).max(0.0);
+        let max_scroll = f32::from(scroll.max_offset().y);
+        let scroll_top = -f32::from(scroll.offset().y);
+        let Some(metrics) = Metrics::from_viewport(viewport, max_scroll, scroll_top) else {
             return false;
         };
         let Some(fraction) = self
             .rail_bar()
-            .drag_target(&metrics, scroll.bounds().top(), pointer_y)
+            .drag_target(&metrics, scroll.bounds().top() + px(top_inset), pointer_y)
         else {
             return false;
         };
@@ -438,7 +459,8 @@ pub fn rail<V: ScrollRailHost>(
 ) -> Option<AnyElement> {
     let metrics = host.rail_metrics()?;
     schedule_hide(host.rail_bar(), cx);
-    let strip = host.rail_bar().render_strip(theme, metrics)?;
+    let top_inset = host.rail_top_inset();
+    let strip = host.rail_bar().render_strip_with_inset(theme, metrics, top_inset)?;
     Some(
         strip
             .id(id)

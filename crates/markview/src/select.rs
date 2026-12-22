@@ -467,22 +467,14 @@ impl Select {
                 s
             })
             .collect::<Vec<_>>();
-        let active_text = p.on_secondary_container;
+        let _ = plate_y;
+        let glass_hover = if p.dark {
+            hsla(0.0, 0.0, 1.0, 0.13)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.085)
+        };
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        // The highlight plate, under the rows (in flow, giving its room back,
-        // so the rows after it paint over it).
-        rows.push(
-            div()
-                .flex_none()
-                .mx(px(PAD))
-                .mt(px(plate_y))
-                .h(px(ROW_HEIGHT))
-                .mb(px(-(plate_y + ROW_HEIGHT)))
-                .rounded(px(ROW_RADIUS))
-                .when(plate_on, |el| el.bg(p.secondary_container))
-                .into_any_element(),
-        );
         rows.push(div().flex_none().h(px(PAD)).into_any_element());
         for entry in &self.entries {
             match entry {
@@ -512,16 +504,10 @@ impl Select {
                 Entry::Option(ix) => {
                     let ix = *ix;
                     let choice = &self.choices[ix];
-                    // Tinted where the pill plate lies under the row, so text
-                    // turns smoothly as the plate glides in and out.
-                    let under = if plate_on {
-                        (1.0 - (plate_y - self.row_top(ix)).abs() / ROW_HEIGHT).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let fg = mix(p.text, active_text, under);
-                    let quiet = mix(p.text_faint, active_text.opacity(0.75), under);
-                    let check = mix(p.accent, active_text, under);
+                    let highlighted = plate_on && ix == self.highlight;
+                    let fg = p.text;
+                    let quiet = p.text_faint;
+                    let check = p.text;
                     let size = self.text_size_of(ix);
                     rows.push(
                         h_flex()
@@ -534,6 +520,8 @@ impl Select {
                             .mx(px(PAD))
                             .px(px(ROW_PAD_X))
                             .gap(px(CHECK_GAP))
+                            .rounded(px(ROW_RADIUS))
+                            .when(highlighted, |el| el.bg(glass_hover))
                             .items_center()
                             .child(
                                 div()

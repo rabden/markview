@@ -2078,6 +2078,98 @@ fn finish_segmented_press(
 /// `.relative().rounded(px(radius)).overflow_hidden()` container, with a
 /// subtle translucent veil and crisp 1px hairline border modulated by
 /// `presence` (`0.0..=1.0`).
+
+/// Exact 1:1 MasterKPG/rust-glass `Button` (`Material::REGULAR`, `Corner::Capsule`)
+/// Liquid Glass backdrop for floating icon buttons (e.g. Settings close `X`).
+pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
+    let darkness = if dark { 1.0 } else { 0.0 };
+
+    let surface = LiquidGlassSurface::new(move |bounds, _window| {
+        let bx = f32::from(bounds.origin.x);
+        let by = f32::from(bounds.origin.y);
+        let w = f32::from(bounds.size.width).max(1.0);
+        let h = f32::from(bounds.size.height).max(1.0);
+        let cx = bx + w * 0.5;
+        let cy = by + h * 0.5;
+        let half = [w * 0.5, h * 0.5];
+        let min_half = half[0].min(half[1]);
+
+        // Exact rust-glass Material::REGULAR parameters
+        let max_depth = min_half * 0.98;
+        let k = (max_depth / 13.0).min(1.0);
+        let inner_height = 13.0 * k;
+        let inner_amount = 17.0 * k.max(0.35);
+        let outer_amount = 3.0 * k;
+        let outer_height = 4.0 * k;
+        let shadow_radius = 16.0_f32;
+        let shadow_y = 6.0_f32;
+        let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
+
+        let (face_lo, face_hi) = if dark { (0.06, 0.52) } else { (0.62, 1.0) };
+
+        // Circular capsule (rust-glass Corner::Capsule on square icon button -> power 2.0)
+        let rr = min_half.max(0.01);
+
+        let padded_bounds = Bounds {
+            origin: point(px(bx - grow), px(by - grow)),
+            size: size(px(w + grow * 2.0), px(h + grow * 2.0)),
+        };
+
+        let glass = LiquidGlass {
+            shapes: vec![LiquidGlassShape {
+                center: [cx, cy],
+                half,
+                radius: [rr, rr],
+                power: 2.0,
+                tint_a: 0.0,
+                tint: [1.0, 1.0, 1.0, 0.0],
+            }],
+            tint: [0.0, 0.0, darkness, 1.0],
+            fuse: 0.0,
+            inner_amount,
+            inner_height,
+            outer_amount,
+            outer_height,
+            dispersion: 0.10,
+            blur: 4.2,
+            magnify: 1.0,
+            opacity: 1.0,
+            face_lo,
+            face_hi,
+            saturation: 1.45,
+            light_bend: 0.0,
+            rim: if dark { 0.75 * 0.72 } else { 0.75 },
+            rim_width: 0.8,
+            dark_edge: 0.22,
+            light_spill: 0.18,
+            inner_glow: if dark { 0.16 * 0.6 } else { 0.16 },
+            inner_shadow: 0.05,
+            brightness: 0.0,
+            rim_base: 0.34,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [cx, cy],
+            shadow: 0.16,
+            shadow_radius,
+            shadow_y,
+            shadow_tint: 0.35,
+            glow_pos: [cx, cy],
+            glow: 0.0,
+            glow_radius: (w.max(h) * 0.5).clamp(16.0, 48.0),
+            dark,
+            ..LiquidGlass::default()
+        };
+
+        (padded_bounds, glass)
+    });
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(surface)
+        .into_any_element()
+}
+
 pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement {
     let presence = presence.clamp(0.0, 1.0);
     let darkness = if dark { 1.0 } else { 0.0 };

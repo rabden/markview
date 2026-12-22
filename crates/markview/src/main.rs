@@ -86,10 +86,7 @@ fn main() {
         select::init(cx);
         stepper::init(cx);
         let settings = settings::Settings::load();
-        let system_dark = matches!(
-            cx.window_appearance(),
-            gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
-        );
+        let system_dark = theme::detect_system_dark(cx);
         // The editor first, so applying the appearance can dress it too.
         markview_markdown::editor::init(cx);
         // Markdown has nowhere to keep comments, mentions or text colors.

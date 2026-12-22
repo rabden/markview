@@ -332,13 +332,85 @@ impl Workspace {
         let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
         let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
 
+        let search_trigger = h_flex()
+            .id("sidebar-search-trigger")
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(RADIUS_PILL))
+            .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
+            .text_size(px(13.))
+            .text_color(p.text_faint)
+            .cursor_pointer()
+            .hover({
+                let hover = p.element_hover;
+                move |style| style.bg(hover)
+            })
+            .active(|style| style.opacity(0.86))
+            .child(Icon::new(Icons::Search).flex_none().size(px(14.)).text_color(p.text_faint))
+            .child(div().flex_1().min_w_0().truncate().child("Search…"))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(p.text_faint)
+                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)));
+
+        let is_macos = cfg!(target_os = "macos");
+        let top_search = if !is_macos { Some(search_trigger.into_any_element()) } else { None };
+        let bottom_search = if is_macos {
+            Some(
+                div()
+                    .px(px(12.))
+                    .pt(px(4.))
+                    .pb(px(8.))
+                    .child(
+                        h_flex()
+                            .id("sidebar-search-trigger")
+                            .w_full()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .gap(px(9.))
+                            .items_center()
+                            .rounded(px(RADIUS_PILL))
+                            .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
+                            .text_size(px(13.))
+                            .text_color(p.text_faint)
+                            .cursor_pointer()
+                            .hover({
+                                let hover = p.element_hover;
+                                move |style| style.bg(hover)
+                            })
+                            .active(|style| style.opacity(0.86))
+                            .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
+                            .child(div().flex_1().min_w_0().truncate().child("Search library…"))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_faint)
+                                    .child("⌘K"),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         let top = h_flex()
             .id("sidebar-top")
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(12.))
+            .gap(px(8.))
             .items_center()
-            .justify_between()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
@@ -367,7 +439,8 @@ impl Workspace {
                 Some(Box::new(ToggleSidebar)),
                 cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
                 &p,
-            ));
+            ))
+            .children(top_search);
 
         let new_hover = crate::select::mix(p.primary_container, p.on_primary_container, 0.08);
         let new_active = crate::select::mix(p.primary_container, p.on_primary_container, 0.14);
@@ -444,41 +517,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                     ),
             )
-            .child(
-                div()
-                    .px(px(12.))
-                    .pt(px(4.))
-                    .pb(px(8.))
-                    .child(
-                        h_flex()
-                            .id("sidebar-search-trigger")
-                            .w_full()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .gap(px(9.))
-                            .items_center()
-                            .rounded(px(RADIUS_PILL))
-                            .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
-                            .text_size(px(13.))
-                            .text_color(p.text_faint)
-                            .cursor_pointer()
-                            .hover({
-                                let hover = p.element_hover;
-                                move |style| style.bg(hover)
-                            })
-                            .active(|style| style.opacity(0.86))
-                            .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
-                            .child(div().flex_1().min_w_0().truncate().child("Search library…"))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.0))
-                                    .text_color(p.text_faint)
-                                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
-                    ),
-            )
+            .children(bottom_search)
             .child(
                 div()
                     .relative()

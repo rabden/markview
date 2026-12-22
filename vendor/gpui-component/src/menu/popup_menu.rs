@@ -1305,13 +1305,14 @@ impl PopupMenu {
         };
 
         let selected = self.selected_index == Some(ix);
-        // markview: how much of this row the plate covers now; text turns
-        // white as the plate arrives and back as it leaves, so a label is
-        // never white on the bare surface while the plate glides.
-        let lit = self.lit(ix);
-        let active_ink = cx.theme().accent_foreground;
-        let ink = mix(cx.theme().popover_foreground, active_ink, lit);
-        let hint = mix(cx.theme().muted_foreground, active_ink.opacity(0.82), lit);
+        let dark = cx.theme().mode.is_dark();
+        let ink = cx.theme().popover_foreground;
+        let hint = cx.theme().muted_foreground;
+        let glass_hover = if dark {
+            gpui::hsla(0., 0., 1., 0.13)
+        } else {
+            gpui::hsla(0., 0., 0., 0.085)
+        };
         const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Pixels = px(8.);
 
@@ -1332,6 +1333,7 @@ impl PopupMenu {
             .rounded(radius)
             .items_center()
             .selected(selected)
+            .when(selected && item.is_clickable(), |this| this.bg(glass_hover))
             .text_color(ink)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
                 if *hovered {
@@ -1549,6 +1551,153 @@ struct RenderOptions {
     radius: Pixels,
 }
 
+
+/// Exact 1:1 MasterKPG/rust-glass Material::THICK backdrop for PopupMenu and all submenus.
+struct PopupMenuGlassBackdrop {
+    radius: f32,
+    dark: bool,
+    opacity: f32,
+}
+
+impl IntoElement for PopupMenuGlassBackdrop {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl gpui::Element for PopupMenuGlassBackdrop {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let mut style = gpui::Style::default();
+        style.position = gpui::Position::Absolute;
+        style.inset = gpui::Edges::all(px(0.0).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let w = bounds.size.width.as_f32().max(0.0);
+        let h = bounds.size.height.as_f32().max(0.0);
+        if w < 1.0 || h < 1.0 || self.opacity <= 0.005 {
+            return;
+        }
+        let x = bounds.origin.x.as_f32();
+        let y = bounds.origin.y.as_f32();
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let half = [w * 0.5, h * 0.5];
+        let min_half = half[0].min(half[1]);
+        let r = self.radius.clamp(0.0, min_half);
+
+        let max_depth = min_half * 0.98;
+        let k = (max_depth / 26.0).min(1.0);
+        let inner_height = 26.0 * k;
+        let inner_amount = 34.0 * k.max(0.35);
+        let outer_amount = 4.0 * k;
+        let outer_height = 5.0 * k;
+        let shadow_radius = 34.0_f32;
+        let shadow_y = 14.0_f32;
+        let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
+
+        let (face_lo, face_hi) = if self.dark { (0.09, 0.44) } else { (0.68, 1.0) };
+        let darkness = if self.dark { 1.0 } else { 0.0 };
+
+        let want = r * 1.35;
+        let room = (min_half - r).max(0.0) / (want - r).max(0.01);
+        let rk = room.clamp(0.0, 1.0);
+        let rr = (r.min(min_half) + (want - r.min(min_half)) * rk).max(0.01);
+        let power = 2.0 + (2.83 - 2.0) * rk;
+
+        let padded_bounds = Bounds {
+            origin: gpui::point(px(x - grow), px(y - grow)),
+            size: gpui::size(px(w + grow * 2.0), px(h + grow * 2.0)),
+        };
+
+        let glass = gpui::LiquidGlass {
+            shapes: vec![gpui::LiquidGlassShape {
+                center: [cx, cy],
+                half,
+                radius: [rr, rr],
+                power,
+                tint_a: 0.0,
+                tint: [1.0, 1.0, 1.0, 0.0],
+            }],
+            tint: [0.0, 0.0, darkness, 1.0],
+            fuse: 0.0,
+            inner_amount,
+            inner_height,
+            outer_amount,
+            outer_height,
+            dispersion: 0.10,
+            blur: 11.0,
+            magnify: 1.0,
+            opacity: self.opacity.clamp(0.0, 1.0),
+            face_lo,
+            face_hi,
+            saturation: 1.6,
+            light_bend: 0.0,
+            rim: if self.dark { 0.75 * 0.72 } else { 0.75 },
+            rim_width: 0.8,
+            dark_edge: 0.22,
+            light_spill: 0.26,
+            inner_glow: if self.dark { 0.10 * 0.6 } else { 0.10 },
+            inner_shadow: 0.05,
+            brightness: 0.0,
+            rim_base: 0.34,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [cx, cy],
+            shadow: 0.26,
+            shadow_radius,
+            shadow_y,
+            shadow_tint: 0.35,
+            glow_pos: [cx, cy],
+            glow: 0.0,
+            glow_radius: (w.max(h) * 0.5).clamp(22.0, 70.0),
+            dark: self.dark,
+            ..gpui::LiquidGlass::default()
+        };
+
+        window.paint_liquid_glass(padded_bounds, glass);
+    }
+}
+
 impl Render for PopupMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_submenu_menu_anchor(window, cx);
@@ -1618,6 +1767,7 @@ impl Render for PopupMenu {
         self.plate_now = (plate_y, plate_h, plate_alpha);
         // The plate hangs from a zero-height first row, so it paints before
         // (under) every item; item spans are measured from that row.
+        let _ = (plate_y, plate_h, plate_alpha);
         let plate = div()
             .flex_none()
             .relative()
@@ -1626,17 +1776,7 @@ impl Render for PopupMenu {
             .on_prepaint({
                 let list_top = self.list_top.clone();
                 move |bounds, _, _| list_top.set(bounds.origin.y.as_f32())
-            })
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(plate_y))
-                    .h(px(plate_h))
-                    .rounded(px(MENU_RADIUS - MENU_PAD))
-                    .bg(cx.theme().accent.opacity(plate_alpha.clamp(0., 1.))),
-            );
+            });
 
         let options = RenderOptions {
             has_left_icon,
@@ -1657,14 +1797,18 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
-            .popover_style(cx)
-            .rounded(px(MENU_RADIUS))
+            .rounded(px(16.0))
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
             // markview: a short fade and settle as the menu appears.
             .opacity(appear)
             .mt(px(-4. * (1. - appear)))
+            .child(PopupMenuGlassBackdrop {
+                radius: 16.0,
+                dark: cx.theme().mode.is_dark(),
+                opacity: appear,
+            })
             .child(
                 v_flex()
                     .id("items")
