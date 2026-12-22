@@ -105,7 +105,6 @@ impl Workspace {
                             .relative()
                             .occlude()
                             .rounded(px(14.0))
-                            .overflow_hidden()
                             .child(crate::liquid_glass::glass_menu_backdrop(14.0, dark, 1.0))
                             .child(markview_markdown::liquid_glass::transparent_popup_menu(
                                 menu.clone().into_any_element(),

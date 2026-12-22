@@ -1525,7 +1525,6 @@ impl Workspace {
                             .relative()
                             .occlude()
                             .rounded(px(14.0))
-                            .overflow_hidden()
                             .child(crate::liquid_glass::glass_menu_backdrop(14.0, dark, 1.0))
                             .child(markview_markdown::liquid_glass::transparent_popup_menu(
                                 menu.clone().into_any_element(),
@@ -2357,7 +2356,6 @@ impl Workspace {
             .pr(right_pad)
             .rounded_tl(corners.top_left)
             .rounded_tr(corners.top_right)
-            .bg(p.bg)
             .items_center()
             .justify_between()
             .when(is_linux, |this| {
@@ -4249,7 +4247,7 @@ impl Render for Workspace {
             .editor
             .as_ref()
             .map_or(0.0, |e| e.read(cx).scroll_offset_y());
-        let header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
+        let _header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
         let drop_overlay = self.render_drop_overlay(corners, &p);
         let palette = self.render_palette(window, cx);
         let main_rounds_left =
@@ -4316,7 +4314,8 @@ impl Render for Workspace {
             .font_family(p.font_sans.clone())
             .children(docked_sidebar)
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .h_full()
                     .min_w_0()
@@ -4329,17 +4328,13 @@ impl Render for Workspace {
                             .rounded_bl(corners.bottom_left)
                     })
                     .bg(p.bg)
-                    .child(header)
-                    .children(self.render_banner(cx))
-                    // The body host carries the docked card's reserve as
-                    // right padding — the reading column shifts left by it,
-                    // while the absolutely placed card anchors to the
-                    // padding box and keeps the window's right edge.
+                    // Full-height body host extends behind the floating topbar so
+                    // scrolling content glides underneath and dissolves cleanly
+                    // through the Apple-style soft top gradient fade.
                     .child(
                         div()
                             .id("body-host")
-                            .w_full()
-                            .flex_1()
+                            .size_full()
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
@@ -4347,23 +4342,59 @@ impl Render for Workspace {
                             .pr(px(reserve))
                             .pb(px(16.))
                             .child(body)
-                            .when(header_elev_t > 0.01, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .right_0()
-                                        .h(px(24.0))
-                                        .bg(linear_gradient(
-                                            180.0,
-                                            linear_color_stop(p.bg.opacity(0.96 * header_elev_t), 0.0),
-                                            linear_color_stop(p.bg.opacity(0.0), 1.0),
-                                        )),
-                                )
-                            })
                             .children(rail)
                             .children(recents),
+                    )
+                    // Apple ScrollEdgeEffectStyle.soft multi-stop progressive top
+                    // gradient fade (96px tall across 4 cubic-eased bands) painted
+                    // directly beneath the floating header controls: solid behind
+                    // the header text zone (0..32px) so scrolled lines never
+                    // collide with title/stats, then smoothly feathered (32..96px).
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(96.0))
+                            .child(
+                                div().w_full().h(px(32.0)).bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                    linear_color_stop(p.bg.opacity(0.96), 1.0),
+                                )),
+                            )
+                            .child(
+                                div().w_full().h(px(20.0)).bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(p.bg.opacity(0.96), 0.0),
+                                    linear_color_stop(p.bg.opacity(0.62), 1.0),
+                                )),
+                            )
+                            .child(
+                                div().w_full().h(px(22.0)).bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(p.bg.opacity(0.62), 0.0),
+                                    linear_color_stop(p.bg.opacity(0.20), 1.0),
+                                )),
+                            )
+                            .child(
+                                div().w_full().h(px(22.0)).bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(p.bg.opacity(0.20), 0.0),
+                                    linear_color_stop(p.bg.opacity(0.0), 1.0),
+                                )),
+                            ),
+                    )
+                    // Floating transparent header + optional banner right below it
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .child(header)
+                            .children(self.render_banner(cx)),
                     ),
             )
             .children(overlay_sidebar)

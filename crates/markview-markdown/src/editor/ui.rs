@@ -44,11 +44,9 @@ pub fn popover_surface(cx: &App) -> Div {
     let radius = crate::theme::RADIUS_CARD;
     div()
         .relative()
-        .overflow_hidden()
         .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
         .text_color(p.text)
         .rounded(px(radius))
-        .shadow(p.elevation_popover())
         .p(cx.editor_theme().rems(0.375))
 }
 

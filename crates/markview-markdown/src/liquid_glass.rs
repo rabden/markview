@@ -90,15 +90,15 @@ impl Element for LiquidGlassPopoverSurface {
         let min_dim = w.min(h);
         let r = self.radius.clamp(0.0, half[0].min(half[1]));
 
-        let inner_height = 18.0_f32.min(0.25 * min_dim);
-        let shadow_radius = 28.0_f32;
-        let shadow_y = 10.0_f32;
+        let inner_height = 13.0_f32.min(0.45 * min_dim);
+        let shadow_radius = 18.0_f32;
+        let shadow_y = 7.0_f32;
         let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
 
         let (face_lo, face_hi) = if self.dark {
-            (0.04, 0.34)
+            (0.022, 0.40)
         } else {
-            (0.58, 0.96)
+            (0.62, 0.98)
         };
         let darkness = if self.dark { 1.0 } else { 0.0 };
 
@@ -118,33 +118,33 @@ impl Element for LiquidGlassPopoverSurface {
             }],
             tint: [0.0, 0.0, darkness, 0.0],
             fuse: 0.0,
-            inner_amount: 16.0,
+            inner_amount: 17.0,
             inner_height,
-            outer_amount: 0.0,
-            outer_height: 0.0,
-            dispersion: 0.0,
-            blur: 10.5,
+            outer_amount: 2.5,
+            outer_height: 3.5,
+            dispersion: 0.04,
+            blur: 4.5,
             magnify: 1.0,
             opacity: 1.0,
             face_lo,
             face_hi,
-            saturation: 1.35,
+            saturation: 1.40,
             light_bend: 0.0,
-            rim: 0.62,
-            rim_width: 0.9,
-            dark_edge: 0.06,
-            light_spill: 0.12,
-            inner_glow: 0.08,
-            inner_shadow: 0.04,
-            brightness: 1.0,
-            rim_base: 0.28,
+            rim: if self.dark { 0.72 } else { 0.80 },
+            rim_width: 0.85,
+            dark_edge: 0.14,
+            light_spill: 0.16,
+            inner_glow: if self.dark { 0.10 } else { 0.16 },
+            inner_shadow: 0.05,
+            brightness: 0.0,
+            rim_base: 0.30,
             pinch: 0.0,
             pinch_width: 0.0,
             origin: [cx, cy],
-            shadow: 0.20,
+            shadow: if self.dark { 0.28 } else { 0.16 },
             shadow_radius,
             shadow_y,
-            shadow_tint: 0.10,
+            shadow_tint: 0.30,
             glow_pos: [cx, cy],
             glow: 0.0,
             glow_radius: (w.max(h) * 0.5).clamp(22.0, 70.0),
@@ -164,32 +164,10 @@ impl Element for LiquidGlassPopoverSurface {
 /// (`white @ 0.45` light / `white @ 0.14` dark) so text remains ultra-readable
 /// over dense Markdown.
 pub fn glass_popover_backdrop(radius: f32, dark: bool) -> AnyElement {
-    let veil = if dark {
-        rgba(0x1c1c2078)
-    } else {
-        rgba(0xfafafc8c)
-    };
-    let border = if dark {
-        rgba(0xffffff24)
-    } else {
-        rgba(0xffffff73)
-    };
-
     div()
         .absolute()
         .inset_0()
-        .rounded(px(radius))
-        .overflow_hidden()
         .child(LiquidGlassPopoverSurface::new(radius, dark))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(veil)
-                .border_1()
-                .border_color(border),
-        )
         .into_any_element()
 }
 
@@ -263,7 +241,7 @@ impl Element for TransparentPopoverMenu {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
@@ -271,7 +249,9 @@ impl Element for TransparentPopoverMenu {
     ) {
         let prev = component::Theme::global_mut(cx).popover;
         component::Theme::global_mut(cx).popover = transparent_black();
-        self.inner.paint(window, cx);
+        window.paint_layer(bounds, |window| {
+            self.inner.paint(window, cx);
+        });
         component::Theme::global_mut(cx).popover = prev;
     }
 }

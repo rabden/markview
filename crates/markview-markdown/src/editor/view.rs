@@ -2513,7 +2513,7 @@ impl Render for NotionEditor {
                             .w_full()
                             .max_w(cx.editor_theme().page_width)
                             .px(cx.editor_theme().page_padding)
-                            .pt(cx.editor_theme().page_padding)
+                            .pt(cx.editor_theme().page_padding + px(44.))
                             .relative()
                             .child(self.column_probe(cx))
                             .children(blocks)

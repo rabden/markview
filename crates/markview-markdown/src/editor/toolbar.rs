@@ -98,12 +98,10 @@ impl super::view::NotionEditor {
         let p = crate::theme::Palette::current(cx);
         let toolbar = div()
             .relative()
-            .overflow_hidden()
             .h(px(38.))
             .rounded(px(12.0))
             .child(crate::liquid_glass::glass_popover_backdrop(12.0, p.dark))
             .text_color(p.text)
-            .shadow(p.elevation_popover())
             .flex()
             .flex_row()
             .items_center()

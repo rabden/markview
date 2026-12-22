@@ -1829,20 +1829,14 @@ pub fn liquid_glass_segmented(
     }
 
     let knob_hsla: Hsla = if darkness > 0.5 {
-        Rgba {
-            r: 0.42,
-            g: 0.42,
-            b: 0.42,
-            a: 1.0,
-        }
-        .into()
+        gpui_kit::white().opacity(0.11)
     } else {
-        gpui_kit::white()
+        gpui_kit::white().opacity(0.86)
     };
     let track_hsla: Hsla = if darkness > 0.5 {
-        gpui_kit::white().opacity(0.10)
+        gpui_kit::white().opacity(0.06)
     } else {
-        gpui_kit::black().opacity(0.07)
+        gpui_kit::black().opacity(0.055)
     };
     let text_hsla: Hsla = if darkness > 0.5 {
         gpui_kit::white()
@@ -1850,11 +1844,10 @@ pub fn liquid_glass_segmented(
         gpui_kit::black()
     };
     let quiet_hsla: Hsla = p.text_muted.opacity(0.78);
-    // Exact segmented.rs platter opacity under the lifted lens (`lerp(1.0, 0.68, lift)`).
-    let platter_alpha = lerp(1.0, 0.68, lift);
+    // Resting glass tint fades out smoothly as the clear refracting lens lifts.
+    let platter_alpha = (1.0 - lift * 1.4).max(0.0);
     let grow = 1.0 + 0.15 * lift;
 
-    // Exact rust-glass segmented.rs lens material overrides (lines 171-185).
     let lens_layer = LiquidGlassSurface::new(move |bounds, _window| {
         let bx = f32::from(bounds.origin.x);
         let by = f32::from(bounds.origin.y);
@@ -1862,37 +1855,40 @@ pub fn liquid_glass_segmented(
         let lens = Material::LENS.scaled(k);
         let mut rest_mat = lens;
         rest_mat.refraction = 0.0;
+        rest_mat.depth = 0.0;
         rest_mat.outer_refraction = 0.0;
         rest_mat.dispersion = 0.0;
-        rest_mat.blur = 9.0;
-        rest_mat.inner_glow = 0.0;
-        rest_mat.inner_shadow = 0.0;
+        rest_mat.blur = 0.0;
+        rest_mat.inner_glow = 0.06;
+        rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 1.0;
-        rest_mat.rim_base = 0.3;
-        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
-        rest_mat.light_spill = 0.0;
-        rest_mat.shadow = 0.15;
-        rest_mat.shadow_radius = 9.0 * k;
+        rest_mat.rim = 0.68;
+        rest_mat.rim_base = 0.22;
+        rest_mat.rim_width = 0.65 * k.max(1.0).sqrt();
+        rest_mat.light_spill = 0.04;
+        rest_mat.shadow = if darkness > 0.5 { 0.22 } else { 0.14 };
+        rest_mat.shadow_radius = 8.0 * k;
         rest_mat.shadow_y = 2.5 * k;
-        rest_mat.shadow_tint = 0.0;
+        rest_mat.shadow_tint = 0.10;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
 
-        let mut mat = rest_mat.lerp(&lens, lift);
+        let mut lifted_mat = lens;
+        lifted_mat.outer_refraction = 0.0;
+        lifted_mat.dark_edge = 0.0;
+        lifted_mat.dispersion = 0.02;
+        lifted_mat.blur = 0.0;
+        lifted_mat.refraction *= 0.70;
+        lifted_mat.depth *= 0.56;
+        lifted_mat.inner_glow *= 1.35;
+        lifted_mat.shadow = if darkness > 0.5 { 0.28 } else { 0.18 };
+        lifted_mat.shadow_radius = 12.0 * k;
+        lifted_mat.shadow_y = 5.0 * k;
+        lifted_mat.shadow_tint = 0.18;
+
+        let mut mat = rest_mat.lerp(&lifted_mat, lift);
         mat.tint = None;
-        mat.outer_refraction = 0.0;
-        mat.dark_edge = 0.0;
-        mat.dispersion = 0.015;
-        mat.blur = 0.5 * k;
-        mat.refraction *= 0.52;
-        mat.depth *= 0.50;
-        mat.inner_glow *= 1.9;
-        mat.shadow *= 0.48;
-        mat.shadow_radius *= 1.0 + 0.7 * lift;
-        mat.shadow_y *= 1.0 + 0.9 * lift;
-        mat.shadow_tint = 0.04;
-        mat.saturation = 1.0;
+        mat.saturation = 1.08;
         mat.light_range.0 = 0.0;
         mat.dark_range.0 = 0.0;
         mat.tint_follow = 0.0;
@@ -2089,61 +2085,37 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
     let presence = presence.clamp(0.0, 1.0);
     let darkness = if dark { 1.0 } else { 0.0 };
 
-    let veil: Hsla = if dark {
-        Rgba {
-            r: 0x1c as f32 / 255.0,
-            g: 0x1c as f32 / 255.0,
-            b: 0x20 as f32 / 255.0,
-            a: (0x78 as f32 / 255.0) * presence,
-        }
-        .into()
-    } else {
-        Rgba {
-            r: 0xfa as f32 / 255.0,
-            g: 0xfa as f32 / 255.0,
-            b: 0xfc as f32 / 255.0,
-            a: (0x8c as f32 / 255.0) * presence,
-        }
-        .into()
-    };
-
-    let hairline: Hsla = if dark {
-        gpui_kit::white().opacity(0.14 * presence)
-    } else {
-        gpui_kit::black().opacity(0.08 * presence)
-    };
-
     let surface = LiquidGlassSurface::new(move |bounds, _window| {
         let bx = f32::from(bounds.origin.x);
         let by = f32::from(bounds.origin.y);
         let w = f32::from(bounds.size.width).max(1.0);
         let h = f32::from(bounds.size.height).max(1.0);
         let mat = Material {
-            refraction: 16.0,
-            depth: 18.0,
-            outer_refraction: 0.0,
-            outer_depth: 0.0,
+            refraction: 17.0,
+            depth: 13.0,
+            outer_refraction: 2.5,
+            outer_depth: 3.5,
             pinch: 0.0,
             pinch_width: 20.0,
             sideways: 0.0,
-            dispersion: 0.0,
+            dispersion: 0.04,
             corner_dispersion: 0.0,
-            blur: 10.5,
+            blur: 4.5,
             magnify: 1.0,
-            light_range: (0.58, 0.96),
-            dark_range: (0.04, 0.34),
-            saturation: 1.35,
-            rim: 0.62,
-            rim_width: 0.9,
-            rim_base: 0.28,
-            dark_edge: 0.06,
-            light_spill: 0.12,
-            inner_glow: 0.08,
-            inner_shadow: 0.04,
-            shadow: 0.20,
-            shadow_radius: 28.0,
-            shadow_y: 10.0,
-            shadow_tint: 0.10,
+            light_range: (0.62, 0.98),
+            dark_range: (0.022, 0.40),
+            saturation: 1.40,
+            rim: 0.80,
+            rim_width: 0.85,
+            rim_base: 0.30,
+            dark_edge: 0.14,
+            light_spill: 0.16,
+            inner_glow: 0.14,
+            inner_shadow: 0.05,
+            shadow: if dark { 0.28 } else { 0.16 },
+            shadow_radius: 18.0,
+            shadow_y: 7.0,
+            shadow_tint: 0.30,
             tint: None,
             tint_follow: 0.0,
             glass_tint_response: 1.0,
@@ -2161,18 +2133,7 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
     div()
         .absolute()
         .inset_0()
-        .rounded(px(radius))
-        .overflow_hidden()
         .child(surface)
-        .child(div().absolute().inset_0().rounded(px(radius)).bg(veil))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .border_1()
-                .border_color(hairline),
-        )
         .into_any_element()
 }
 
@@ -2303,20 +2264,14 @@ pub fn liquid_glass_mode_tabs(
     }
 
     let knob_hsla: Hsla = if darkness > 0.5 {
-        Rgba {
-            r: 0.42,
-            g: 0.42,
-            b: 0.42,
-            a: 1.0,
-        }
-        .into()
+        gpui_kit::white().opacity(0.11)
     } else {
-        gpui_kit::white()
+        gpui_kit::white().opacity(0.86)
     };
     let track_hsla: Hsla = if darkness > 0.5 {
-        gpui_kit::white().opacity(0.10)
+        gpui_kit::white().opacity(0.06)
     } else {
-        gpui_kit::black().opacity(0.07)
+        gpui_kit::black().opacity(0.055)
     };
     let text_hsla: Hsla = if darkness > 0.5 {
         gpui_kit::white()
@@ -2324,7 +2279,7 @@ pub fn liquid_glass_mode_tabs(
         gpui_kit::black()
     };
     let quiet_hsla: Hsla = p.text_muted.opacity(0.78);
-    let platter_alpha = lerp(1.0, 0.68, lift);
+    let platter_alpha = (1.0 - lift * 1.4).max(0.0);
     let grow = 1.0 + 0.12 * lift;
 
     let lens_layer = LiquidGlassSurface::new(move |bounds, _window| {
@@ -2334,37 +2289,40 @@ pub fn liquid_glass_mode_tabs(
         let lens = Material::LENS.scaled(k);
         let mut rest_mat = lens;
         rest_mat.refraction = 0.0;
+        rest_mat.depth = 0.0;
         rest_mat.outer_refraction = 0.0;
         rest_mat.dispersion = 0.0;
-        rest_mat.blur = 9.0;
-        rest_mat.inner_glow = 0.0;
-        rest_mat.inner_shadow = 0.0;
+        rest_mat.blur = 0.0;
+        rest_mat.inner_glow = 0.06;
+        rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
-        rest_mat.rim = 1.0;
-        rest_mat.rim_base = 0.3;
-        rest_mat.rim_width = 0.6 * k.max(1.0).sqrt();
-        rest_mat.light_spill = 0.0;
-        rest_mat.shadow = 0.15;
-        rest_mat.shadow_radius = 9.0 * k;
+        rest_mat.rim = 0.68;
+        rest_mat.rim_base = 0.22;
+        rest_mat.rim_width = 0.65 * k.max(1.0).sqrt();
+        rest_mat.light_spill = 0.04;
+        rest_mat.shadow = if darkness > 0.5 { 0.22 } else { 0.14 };
+        rest_mat.shadow_radius = 8.0 * k;
         rest_mat.shadow_y = 2.5 * k;
-        rest_mat.shadow_tint = 0.0;
+        rest_mat.shadow_tint = 0.10;
         rest_mat.tint = None;
         rest_mat.tint_follow = 0.0;
 
-        let mut mat = rest_mat.lerp(&lens, lift);
+        let mut lifted_mat = lens;
+        lifted_mat.outer_refraction = 0.0;
+        lifted_mat.dark_edge = 0.0;
+        lifted_mat.dispersion = 0.02;
+        lifted_mat.blur = 0.0;
+        lifted_mat.refraction *= 0.70;
+        lifted_mat.depth *= 0.56;
+        lifted_mat.inner_glow *= 1.35;
+        lifted_mat.shadow = if darkness > 0.5 { 0.28 } else { 0.18 };
+        lifted_mat.shadow_radius = 12.0 * k;
+        lifted_mat.shadow_y = 5.0 * k;
+        lifted_mat.shadow_tint = 0.18;
+
+        let mut mat = rest_mat.lerp(&lifted_mat, lift);
         mat.tint = None;
-        mat.outer_refraction = 0.0;
-        mat.dark_edge = 0.0;
-        mat.dispersion = 0.015;
-        mat.blur = 0.5 * k;
-        mat.refraction *= 0.52;
-        mat.depth *= 0.50;
-        mat.inner_glow *= 1.9;
-        mat.shadow *= 0.48;
-        mat.shadow_radius *= 1.0 + 0.7 * lift;
-        mat.shadow_y *= 1.0 + 0.9 * lift;
-        mat.shadow_tint = 0.04;
-        mat.saturation = 1.0;
+        mat.saturation = 1.08;
         mat.light_range.0 = 0.0;
         mat.dark_range.0 = 0.0;
         mat.tint_follow = 0.0;

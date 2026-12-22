@@ -603,6 +603,7 @@ impl Select {
             .when(scrolls, |el| el.h(px(panel_h)).overflow_y_scroll().track_scroll(&self.scroll))
             .children(rows);
 
+        let _ = shadow;
         let panel = div()
             .id(SharedString::from(format!("{}-panel", self.id)))
             .relative()
@@ -610,9 +611,7 @@ impl Select {
             .w(px(width))
             .h(px((clip_bottom - clip_top).max(0.0)))
             .mt(px(clip_top))
-            .overflow_hidden()
             .rounded(px(PANEL_RADIUS))
-            .shadow(shadow)
             .opacity(alpha)
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 // A press on the trigger toggles it itself.
@@ -621,7 +620,13 @@ impl Select {
                 }
             }))
             .child(crate::liquid_glass::glass_menu_backdrop(PANEL_RADIUS, p.dark, alpha))
-            .child(list);
+            .child(
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .rounded(px(PANEL_RADIUS))
+                    .child(list),
+            );
 
         Some(
             deferred(anchored().position(point(px(left), px(top))).child(panel))

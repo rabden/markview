@@ -670,7 +670,6 @@ impl Workspace {
             .justify_between()
             .rounded_tr(corners.top_right)
             .when(sidebar.reveal < 0.01, |el| el.rounded_tl(corners.top_left))
-            .bg(p.bg)
             .when(!is_web, |el| el.window_control_area(WindowControlArea::Drag))
             .when(is_linux && is_client_decorated, |el| {
                 el.on_mouse_down(MouseButton::Right, |ev, window, _| {

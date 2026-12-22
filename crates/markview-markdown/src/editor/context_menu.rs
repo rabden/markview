@@ -8,9 +8,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, DismissEvent, Entity, Focusable as _,
+    AnyElement, App, Context, DismissEvent, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point,
-    Styled as _, Subscription, Window, anchored, deferred, div, hsla, px,
+    Styled as _, Subscription, Window, anchored, deferred, div, px,
 };
 
 use super::actions;
@@ -113,22 +113,7 @@ impl NotionEditor {
                             .relative()
                             .occlude()
                             .rounded(px(radius))
-                            .overflow_hidden()
                             .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
-                            .shadow(vec![
-                                BoxShadow::new(
-                                    px(0.),
-                                    px(12.),
-                                    hsla(0., 0., 0., if p.dark { 0.40 } else { 0.14 }),
-                                )
-                                .blur_radius(px(32.)),
-                                BoxShadow::new(
-                                    px(0.),
-                                    px(3.),
-                                    hsla(0., 0., 0., if p.dark { 0.24 } else { 0.08 }),
-                                )
-                                .blur_radius(px(8.)),
-                            ])
                             .child(crate::liquid_glass::transparent_popup_menu(
                                 open.menu.clone().into_any_element(),
                             )),
