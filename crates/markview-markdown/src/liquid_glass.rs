@@ -98,9 +98,9 @@ impl Element for LiquidGlassPopoverSurface {
         let inner_amount = 34.0 * k.max(0.35);
         let outer_amount = 4.0 * k;
         let outer_height = 5.0 * k;
-        let shadow_radius = 34.0_f32;
-        let shadow_y = 14.0_f32;
-        let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
+        let shadow_radius = 24.0_f32;
+        let shadow_y = 8.0_f32;
+        let grow = shadow_radius * 2.5 + shadow_y.abs() + 3.0;
 
         let (face_lo, face_hi) = if self.dark {
             (0.09, 0.44)
@@ -144,21 +144,21 @@ impl Element for LiquidGlassPopoverSurface {
             face_hi,
             saturation: 1.6,
             light_bend: 0.0,
-            rim: if self.dark { 0.75 * 0.72 } else { 0.75 },
+            rim: if self.dark { 0.275 } else { 0.198 },
             rim_width: 0.8,
-            dark_edge: 0.22,
+            dark_edge: if self.dark { 0.46 } else { 0.38 },
             light_spill: 0.26,
-            inner_glow: if self.dark { 0.10 * 0.6 } else { 0.10 },
+            inner_glow: if self.dark { 0.0825 } else { 0.099 },
             inner_shadow: 0.05,
             brightness: 0.0,
             rim_base: 0.34,
             pinch: 0.0,
             pinch_width: 0.0,
             origin: [cx, cy],
-            shadow: 0.26,
+            shadow: if self.dark { 0.18 } else { 0.12 },
             shadow_radius,
             shadow_y,
-            shadow_tint: 0.35,
+            shadow_tint: 0.0,
             glow_pos: [cx, cy],
             glow: 0.0,
             glow_radius: (w.max(h) * 0.5).clamp(22.0, 70.0),

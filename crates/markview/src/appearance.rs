@@ -30,7 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::assets::Icons;
-use crate::liquid_glass::{self, LiquidGlassSegmentedState, LiquidGlassSwitchState};
+use crate::liquid_glass::{self, LiquidGlassButtonState, LiquidGlassSegmentedState, LiquidGlassSwitchState};
 use crate::motion::{self, Animator};
 use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
@@ -291,6 +291,7 @@ pub struct SettingsDialog {
     nav_plate: RefCell<Option<Spring>>,
     /// Persistent spring and drag states for each Liquid Glass Switch, keyed by id.
     switch_states: RefCell<std::collections::HashMap<&'static str, Rc<RefCell<LiquidGlassSwitchState>>>>,
+    close_btn_state: Rc<RefCell<LiquidGlassButtonState>>,
     /// Persistent spring and drag states for the 3 Liquid Glass segmented controls.
     size_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
     motion_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
@@ -392,6 +393,7 @@ impl SettingsDialog {
                 nav_focus: handles(Section::ALL.len(), cx),
                 nav_plate: RefCell::new(None),
                 switch_states: RefCell::new(std::collections::HashMap::new()),
+            close_btn_state: Rc::new(RefCell::new(LiquidGlassButtonState::default())),
                 size_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 motion_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 width_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
@@ -1923,6 +1925,15 @@ impl Render for SettingsDialog {
         let content_focused = scroll_stop && self.keyboard_nav && self.content_focus.is_focused(window);
         let height = dialog_size(window).1;
 
+        let (close_scale, close_light, close_moving) =
+            self.close_btn_state.borrow_mut().step(p.reduce_motion);
+        if close_moving {
+            window.request_animation_frame();
+        }
+        let close_st_down = self.close_btn_state.clone();
+        let close_st_up = self.close_btn_state.clone();
+        let close_st_out = self.close_btn_state.clone();
+
         let close_button = div()
             .id("settings-close")
             .role(Role::Button)
@@ -1936,15 +1947,30 @@ impl Render for SettingsDialog {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(p.text.opacity(0.85))
+            .text_color(p.text.opacity(0.88))
             .cursor_pointer()
             .hover(move |style| style.text_color(p.text))
-            .active(move |style| style.opacity(0.86).text_color(p.text))
             .managed_tooltip_at(Placement::Bottom, |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
             })
-            .child(crate::liquid_glass::glass_icon_button_backdrop(p.dark))
+            .child(crate::liquid_glass::glass_button_backdrop_animated(
+                p.dark,
+                close_scale,
+                close_light,
+            ))
             .child(Icon::new(Icons::X).size(px(17.0)))
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                close_st_down.borrow_mut().set_held(true);
+                window.refresh();
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, _| {
+                close_st_up.borrow_mut().set_held(false);
+                window.refresh();
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, _| {
+                close_st_out.borrow_mut().set_held(false);
+                window.refresh();
+            })
             .on_click(|_, window, cx| window.close_dialog(cx));
 
         // Clicks inside the dialog hide focus rings; a press of Tab, an

@@ -44,23 +44,23 @@ pub fn init(cx: &mut App) {
 }
 
 /// The trigger.
-const TRIGGER_HEIGHT: f32 = 32.0;
+const TRIGGER_HEIGHT: f32 = 36.0;
 const TRIGGER_RADIUS: f32 = RADIUS_PILL;
 const TRIGGER_PAD_X: f32 = 14.0;
-const TEXT_SIZE: f32 = 13.5;
-/// The list: its inner padding, rows, group headers and separators.
+const TEXT_SIZE: f32 = 14.5;
+/// The list: its inner padding, rows, group headers and separators (unzoid/liquid-glass GlassSelect).
 const PAD: f32 = 6.0;
-const ROW_HEIGHT: f32 = 34.0;
-const HEADER_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = 36.0;
+const HEADER_HEIGHT: f32 = 28.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
-const PANEL_RADIUS: f32 = RADIUS_CARD;
-const ROW_RADIUS: f32 = RADIUS_PILL;
-/// In a row: room before the check column, the column, and the gap after.
-const ROW_PAD_X: f32 = 8.0;
-const CHECK_COLUMN: f32 = 14.0;
-const CHECK_GAP: f32 = 7.0;
-/// Where a row's name starts, from the list's left edge.
-const NAME_X: f32 = PAD + ROW_PAD_X + CHECK_COLUMN + CHECK_GAP;
+const PANEL_RADIUS: f32 = 28.0;
+const ROW_RADIUS: f32 = 14.0;
+/// In a row: left text padding, trailing checkmark column, and gap.
+const ROW_PAD_X: f32 = 14.0;
+const CHECK_COLUMN: f32 = 16.0;
+const CHECK_GAP: f32 = 10.0;
+/// Where a row's name starts, from the list's left edge (aligns with trigger text).
+const NAME_X: f32 = PAD + ROW_PAD_X;
 /// The list never comes closer than this to the window's edges.
 const WINDOW_MARGIN: f32 = 8.0;
 /// A release this soon after the press that opened the list, without a
@@ -525,25 +525,10 @@ impl Select {
                             .items_center()
                             .child(
                                 div()
-                                    .w(px(CHECK_COLUMN))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(ix == self.current, |el| {
-                                        el.child(
-                                            Icon::new(Icons::Check)
-                                                .size(px(13.0))
-                                                .text_color(check),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(size + 0.5))
+                                    .text_size(px(size))
                                     .text_color(fg)
                                     .when_some(choice.family.clone(), |el, family| el.font_family(family))
                                     .child(choice.name.clone()),
@@ -558,6 +543,21 @@ impl Select {
                                         .child(tag),
                                 )
                             })
+                            .child(
+                                div()
+                                    .w(px(CHECK_COLUMN))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(ix == self.current, |el| {
+                                        el.child(
+                                            Icon::new(Icons::Check)
+                                                .size(px(15.0))
+                                                .text_color(check),
+                                        )
+                                    }),
+                            )
                             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                                 if this.opened_at.elapsed() > Duration::from_millis(40) {
                                     this.moved = true;
@@ -633,16 +633,13 @@ impl Render for Select {
         let ring = focused && window.last_input_was_keyboard();
         let open = self.open && self.closing.is_none();
         let trigger_bounds = self.trigger.clone();
-        let rest = p.surface_raised;
-        let hover = p.element_hover;
-        let pressed = p.element_active;
         self.measure_optical(&p.font_sans, window);
         let widest_row = self.max_choice_width(&p.font_sans, window);
         let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0);
-        let trigger_width = (widest_row + TRIGGER_PAD_X + 6.0 + 13.0 + 10.0 + 4.0)
+        let trigger_width = (widest_row + TRIGGER_PAD_X + 10.0 + 14.0 + 10.0 + 4.0)
             .ceil()
-            .clamp(200.0, max_trigger_w);
-        let trigger_radius = if open { RADIUS_CONTROL } else { TRIGGER_RADIUS };
+            .clamp(180.0, max_trigger_w);
+        let trigger_radius = TRIGGER_RADIUS;
         let panel = self.render_panel(widest_row, window, cx);
 
         div()
@@ -672,18 +669,10 @@ impl Render for Select {
                     .h(px(TRIGGER_HEIGHT))
                     .pl(px(TRIGGER_PAD_X))
                     .pr(px(10.0))
-                    .gap(px(6.0))
+                    .gap(px(10.0))
                     .rounded(px(trigger_radius))
-                    .bg(if open { pressed } else { rest })
-                    .border_1()
-                    .border_color(if open { p.accent.opacity(0.5) } else { transparent_black() })
-                    .when(!open, |el| el.hover(move |s| s.bg(hover)))
-                    .active(move |s| {
-                        s.bg(pressed)
-                            .rounded(px(RADIUS_CONTROL))
-                            .opacity(0.92)
-                    })
                     .cursor_pointer()
+                    .child(crate::liquid_glass::glass_icon_button_backdrop(p.dark))
                     .child(
                         div()
                             .flex_1()
@@ -696,8 +685,8 @@ impl Render for Select {
                     )
                     .child(
                         Icon::new(Icons::ChevronsUpDown)
-                            .size(px(13.0))
-                            .text_color(if open { p.accent } else { p.text_muted }),
+                            .size(px(14.0))
+                            .text_color(p.text.opacity(0.72)),
                     )
                     .on_mouse_down(
                         MouseButton::Left,

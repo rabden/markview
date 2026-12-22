@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::accesskit::{Role, Toggled};
 use gpui_kit::component::{Icon, h_flex};
@@ -112,6 +112,16 @@ impl Spring {
             velocity: 0.0,
             started: true,
         }
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.velocity = 0.0;
+        self.started = true;
+    }
+
+    pub fn at_rest(&self, target: f32) -> bool {
+        (self.value - target).abs() < Self::PRECISION && self.velocity.abs() < Self::PRECISION
     }
 
     pub fn step(&mut self, target: f32, tuning: Tuning, dt: f32) -> bool {
@@ -452,17 +462,17 @@ impl Material {
         light_range: (0.62, 1.0),
         dark_range: (0.06, 0.52),
         saturation: 1.45,
-        rim: 0.75,
-        rim_width: 0.8,
-        rim_base: 0.34,
-        dark_edge: 0.22,
+        rim: 0.198,
+        rim_width: 0.85,
+        rim_base: 0.0,
+        dark_edge: 0.38,
         light_spill: 0.18,
-        inner_glow: 0.16,
-        inner_shadow: 0.05,
-        shadow: 0.16,
-        shadow_radius: 16.0,
-        shadow_y: 6.0,
-        shadow_tint: 0.35,
+        inner_glow: 0.099,
+        inner_shadow: 0.0,
+        shadow: 0.012,
+        shadow_radius: 2.2,
+        shadow_y: 7.0,
+        shadow_tint: 0.0,
         tint: None,
         tint_follow: 1.0,
         glass_tint_response: 1.0,
@@ -684,7 +694,7 @@ pub fn material_to_liquid_glass(
 
     let lo = lerp(m.light_range.0, m.dark_range.0, d);
     let hi = lerp(m.light_range.1, m.dark_range.1, d);
-    let grow = m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0 + fuse * 0.3;
+    let grow = m.shadow_radius * 2.5 + m.shadow_y.abs() + 3.0 + fuse * 0.3;
 
     let w = (max_x - min_x).max(0.0);
     let h = (max_y - min_y).max(0.0);
@@ -715,11 +725,11 @@ pub fn material_to_liquid_glass(
         face_hi: hi,
         saturation: m.saturation,
         light_bend,
-        rim: (m.rim * lerp(1.0, 0.72, d)).min(1.0),
+        rim: (m.rim * lerp(1.0, 0.275 / 0.198, d)).min(1.0),
         rim_width: m.rim_width,
-        dark_edge: m.dark_edge.min(0.9),
+        dark_edge: (m.dark_edge * lerp(1.0, 0.46 / 0.38, d)).min(0.9),
         light_spill: m.light_spill * presence,
-        inner_glow: m.inner_glow * lerp(1.0, 0.6, d),
+        inner_glow: m.inner_glow * lerp(1.0, 0.0825 / 0.099, d),
         inner_shadow: m.inner_shadow,
         brightness,
         rim_base: m.rim_base,
@@ -1376,6 +1386,8 @@ pub struct LiquidGlassSwitchState {
     dragged: Option<f32>,
     held: bool,
     last_on: Option<bool>,
+    well: Spring,
+    hang_until: Option<Instant>,
     last_frame: Option<Instant>,
     origin_x: f32,
 }
@@ -1415,23 +1427,31 @@ pub fn liquid_glass_switch(
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let k = scale;
-    // Exact rust-glass toggle.rs dimensions: 60x27 track, 36x23 rest thumb, 52x35 lifted lens.
-    let track_size = [60.0 * k, 27.0 * k];
-    let rest = [36.0 * k, 23.0 * k];
-    let lifted = [52.0 * k, 35.0 * k];
+    // Exact unzoid/liquid-glass Switch dimensions: 63x28 track, 37x24 rest thumb, 58x38.33 lifted lens.
+    let track_size = [63.0 * k, 28.0 * k];
+    let rest = [37.0 * k, 24.0 * k];
+    let lifted = [58.0 * k, (115.0 / 3.0) * k];
     let pad = 2.0 * k;
     let x0 = pad + rest[0] * 0.5;
     let x1 = track_size[0] - pad - rest[0] * 0.5;
     let mid = (x0 + x1) * 0.5;
     let darkness = if p.dark { 1.0 } else { 0.0 };
+    let _ = accent;
 
-    let (pos_x, thumb_size, lift, bend, moving) = {
+    let (pos_x, thumb_size, lift, bend, well_t, moving) = {
         let mut st = state_rc.borrow_mut();
         let dt = st.dt();
+        let now = Instant::now();
 
         if st.last_on != Some(on) {
-            if st.last_on.is_some() && st.thumb.lift.value < 0.3 {
-                st.thumb.lift.value = 0.31;
+            if st.last_on.is_none() {
+                st.well.snap(if on { 1.0 } else { 0.0 });
+            } else {
+                // 220ms minimum lift hang timer so quick clicks glide under a full glass lens.
+                st.hang_until = Some(now + Duration::from_millis(220));
+                if st.thumb.lift.value < 0.3 {
+                    st.thumb.lift.value = 0.32;
+                }
             }
             st.last_on = Some(on);
         }
@@ -1439,23 +1459,48 @@ pub fn liquid_glass_switch(
         let home = if on { x1 } else { x0 };
         let moved = st.grab.moved;
         let target = st.dragged.filter(|_| moved).unwrap_or(home);
+        // unzoid/liquid-glass travel spring: critically damped response 0.30 / zeta 1.0 (no overshoot).
         let follow = if st.dragged.is_some() && moved {
-            Tuning::new(0.14, 0.90)
+            Tuning::new(0.14, 0.92)
         } else {
-            Tuning::new(0.32, 0.80)
+            Tuning::new(0.30, 1.0)
         };
-        let held = st.held;
+        let hanging = st.hang_until.is_some_and(|until| now < until);
+        if !hanging {
+            st.hang_until = None;
+        }
+        let lifted_now = (st.held || hanging) && !disabled;
+
+        // Decoupled well-fade spring: ON response 0.68 / zeta 1.0, OFF response 0.40 / zeta 1.0.
+        let preview_on = if st.held && moved {
+            target > mid
+        } else {
+            on
+        };
+        let well_target = if preview_on { 1.0 } else { 0.0 };
+        let well_tuning = if preview_on {
+            Tuning::new(0.68, 1.0)
+        } else {
+            Tuning::new(0.40, 1.0)
+        };
+        if p.reduce_motion {
+            st.well.snap(well_target);
+        } else {
+            st.well.step(well_target, well_tuning, dt);
+        }
+        let well_moving = !st.well.at_rest(well_target);
+
         let f = st.thumb.step(
             target,
             follow,
-            held && !disabled,
+            lifted_now,
             rest,
             lifted,
             dt,
             p.reduce_motion,
             Material::LENS.liquidity,
         );
-        let moving = f.moving || (held && !disabled);
+        let moving = f.moving || well_moving || lifted_now;
         if !moving {
             st.reset_clock();
         }
@@ -1464,6 +1509,7 @@ pub fn liquid_glass_switch(
             f.size,
             f.lift.clamp(0.0, 1.0),
             f.bend,
+            st.well.value.clamp(0.0, 1.0),
             moving,
         )
     };
@@ -1472,13 +1518,18 @@ pub fn liquid_glass_switch(
         window.request_animation_frame();
     }
 
-    let t = ((pos_x - x0) / (x1 - x0)).clamp(0.0, 1.0);
-    let off_color = if p.dark {
-        gpui_kit::white().opacity(0.20)
+    // Exact unzoid/liquid-glass Switch colors: off #e9e9ea / #59595e, on #34c759 / #30d158.
+    let off_color: Hsla = if p.dark {
+        Rgba { r: 0x59 as f32 / 255.0, g: 0x59 as f32 / 255.0, b: 0x5e as f32 / 255.0, a: 1.0 }.into()
     } else {
-        gpui_kit::black().opacity(0.14)
+        Rgba { r: 0xe9 as f32 / 255.0, g: 0xe9 as f32 / 255.0, b: 0xea as f32 / 255.0, a: 1.0 }.into()
     };
-    let on_color = accent.opacity(t);
+    let on_base: Hsla = if p.dark {
+        Rgba { r: 0x30 as f32 / 255.0, g: 0xd1 as f32 / 255.0, b: 0x58 as f32 / 255.0, a: 1.0 }.into()
+    } else {
+        Rgba { r: 0x34 as f32 / 255.0, g: 0xc7 as f32 / 255.0, b: 0x59 as f32 / 255.0, a: 1.0 }.into()
+    };
+    let on_color = on_base.opacity(well_t);
     let knob_hsla = if p.dark {
         Rgba { r: 0.94, g: 0.95, b: 0.97, a: 1.0 }.into()
     } else {
@@ -1575,8 +1626,8 @@ pub fn liquid_glass_switch(
                 let origin_x = st.origin_x;
                 let pos_val = st.thumb.pos.value;
                 st.held = true;
-                st.grab.begin(px_x, origin_x, pos_val, 5.0 * k);
-                st.dragged = Some(st.grab.drag_to(px_x, origin_x, x0, x1, 5.0 * k));
+                st.grab.begin(px_x, origin_x, pos_val, 12.0 * k);
+                st.dragged = Some(st.grab.drag_to(px_x, origin_x, x0, x1, 12.0 * k));
                 window.refresh();
             })
             .on_mouse_move(move |ev: &MouseMoveEvent, window, _cx| {
@@ -1586,7 +1637,7 @@ pub fn liquid_glass_switch(
                 }
                 let px_x = f32::from(ev.position.x);
                 let origin_x = st.origin_x;
-                st.dragged = Some(st.grab.drag_to(px_x, origin_x, x0, x1, 5.0 * k));
+                st.dragged = Some(st.grab.drag_to(px_x, origin_x, x0, x1, 12.0 * k));
                 window.refresh();
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
@@ -1637,7 +1688,7 @@ pub fn liquid_glass_switch(
                 .rounded_full()
                 .bg(off_color),
         )
-        .when(t > 0.002, |el| {
+        .when(well_t > 0.002, |el| {
             el.child(
                 div()
                     .absolute()
@@ -2079,39 +2130,102 @@ fn finish_segmented_press(
 /// subtle translucent veil and crisp 1px hairline border modulated by
 /// `presence` (`0.0..=1.0`).
 
-/// Exact 1:1 MasterKPG/rust-glass `Button` (`Material::REGULAR`, `Corner::Capsule`)
-/// Liquid Glass backdrop for floating icon buttons (e.g. Settings close `X`).
-pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
+/// Persistent press-spring + press-bloom state for `unzoid/liquid-glass` `GlassButton`.
+#[derive(Debug, Default)]
+pub struct LiquidGlassButtonState {
+    held: bool,
+    scale: Spring,
+    light: Spring,
+    last_frame: Option<Instant>,
+}
+
+impl LiquidGlassButtonState {
+    fn dt(&mut self) -> f32 {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map(|prev| now.duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0);
+        self.last_frame = Some(now);
+        dt.clamp(1.0 / 240.0, 1.0 / 20.0)
+    }
+
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    pub fn step(&mut self, reduce_motion: bool) -> (f32, f32, bool) {
+        let dt = self.dt();
+        let scale_target = if self.held { 1.18 } else { 1.0 };
+        let light_target = if self.held { 1.0 } else { 0.0 };
+        if self.scale.value == 0.0 {
+            self.scale.snap(1.0);
+        }
+        if reduce_motion {
+            self.scale.snap(scale_target);
+            self.light.snap(light_target);
+            self.last_frame = None;
+            return (self.scale.value, self.light.value, false);
+        }
+        // unzoid/liquid-glass flexSize compact springs:
+        // pressed: response 0.262, zeta 0.625; release: response 0.40, zeta 0.375.
+        let s_tune = if self.held {
+            Tuning::new(0.262, 0.625)
+        } else {
+            Tuning::new(0.40, 0.375)
+        };
+        let l_tune = if self.held {
+            Tuning::new(0.10, 1.0)
+        } else {
+            Tuning::new(0.50, 1.0)
+        };
+        self.scale.step(scale_target, s_tune, dt);
+        self.light.step(light_target, l_tune, dt);
+        let moving = !self.scale.at_rest(scale_target) || !self.light.at_rest(light_target) || self.held;
+        if !moving {
+            self.last_frame = None;
+        }
+        (self.scale.value.clamp(0.85, 1.35), self.light.value.clamp(0.0, 1.0), moving)
+    }
+}
+
+/// Exact 1:1 `unzoid/liquid-glass` `GlassButton` (`Material::REGULAR`, capsule)
+/// Liquid Glass backdrop with optional press growth scale & screen-like press bloom.
+pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) -> AnyElement {
     let darkness = if dark { 1.0 } else { 0.0 };
+    let scale = scale.clamp(0.85, 1.35);
+    let press_light = press_light.clamp(0.0, 1.0);
 
     let surface = LiquidGlassSurface::new(move |bounds, _window| {
         let bx = f32::from(bounds.origin.x);
         let by = f32::from(bounds.origin.y);
-        let w = f32::from(bounds.size.width).max(1.0);
-        let h = f32::from(bounds.size.height).max(1.0);
-        let cx = bx + w * 0.5;
-        let cy = by + h * 0.5;
+        let w = f32::from(bounds.size.width).max(1.0) * scale;
+        let h = f32::from(bounds.size.height).max(1.0) * scale;
+        let cx = bx + f32::from(bounds.size.width) * 0.5;
+        let cy = by + f32::from(bounds.size.height) * 0.5;
         let half = [w * 0.5, h * 0.5];
         let min_half = half[0].min(half[1]);
+        let shorter = w.min(h);
 
-        // Exact rust-glass Material::REGULAR parameters
         let max_depth = min_half * 0.98;
         let k = (max_depth / 13.0).min(1.0);
         let inner_height = 13.0 * k;
         let inner_amount = 17.0 * k.max(0.35);
         let outer_amount = 3.0 * k;
         let outer_height = 4.0 * k;
-        let shadow_radius = 16.0_f32;
-        let shadow_y = 6.0_f32;
-        let grow = shadow_radius * 2.0 + shadow_y.abs() + 3.0;
+
+        // unzoid/liquid-glass resting control shadow (shorter <= 64px: y=7, sigma=2.2, alpha=0.012)
+        let panel_t = ((shorter - 64.0) / 96.0).clamp(0.0, 1.0);
+        let shadow = lerp(0.012, 0.06, panel_t);
+        let shadow_radius = lerp(2.2, 12.0, panel_t);
+        let shadow_y = lerp(7.0, 8.0, panel_t);
+        let grow = (shadow_radius * 2.5 + shadow_y.abs() + 6.0).max(16.0);
 
         let (face_lo, face_hi) = if dark { (0.06, 0.52) } else { (0.62, 1.0) };
-
-        // Circular capsule (rust-glass Corner::Capsule on square icon button -> power 2.0)
         let rr = min_half.max(0.01);
 
         let padded_bounds = Bounds {
-            origin: point(px(bx - grow), px(by - grow)),
+            origin: point(px(cx - half[0] - grow), px(cy - half[1] - grow)),
             size: size(px(w + grow * 2.0), px(h + grow * 2.0)),
         };
 
@@ -2130,29 +2244,29 @@ pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
             inner_height,
             outer_amount,
             outer_height,
-            dispersion: 0.10,
-            blur: 4.2,
+            dispersion: 0.0,
+            blur: 5.5,
             magnify: 1.0,
             opacity: 1.0,
             face_lo,
             face_hi,
-            saturation: 1.45,
+            saturation: if dark { 1.3 } else { 1.2 },
             light_bend: 0.0,
-            rim: if dark { 0.75 * 0.72 } else { 0.75 },
-            rim_width: 0.8,
-            dark_edge: 0.22,
+            rim: if dark { 0.275 } else { 0.198 },
+            rim_width: 0.85,
+            dark_edge: if dark { 0.46 } else { 0.38 },
             light_spill: 0.18,
-            inner_glow: if dark { 0.16 * 0.6 } else { 0.16 },
-            inner_shadow: 0.05,
-            brightness: 0.0,
-            rim_base: 0.34,
+            inner_glow: if dark { 0.0825 } else { 0.099 },
+            inner_shadow: 0.0,
+            brightness: press_light * if dark { 0.18 } else { 0.30 },
+            rim_base: 0.0,
             pinch: 0.0,
             pinch_width: 0.0,
             origin: [cx, cy],
-            shadow: 0.16,
+            shadow,
             shadow_radius,
             shadow_y,
-            shadow_tint: 0.35,
+            shadow_tint: 0.0,
             glow_pos: [cx, cy],
             glow: 0.0,
             glow_radius: (w.max(h) * 0.5).clamp(16.0, 48.0),
@@ -2170,6 +2284,10 @@ pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
         .into_any_element()
 }
 
+pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
+    glass_button_backdrop_animated(dark, 1.0, 0.0)
+}
+
 pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement {
     let presence = presence.clamp(0.0, 1.0);
     let darkness = if dark { 1.0 } else { 0.0 };
@@ -2179,33 +2297,33 @@ pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement
         let by = f32::from(bounds.origin.y);
         let w = f32::from(bounds.size.width).max(1.0);
         let h = f32::from(bounds.size.height).max(1.0);
-        // Exact 1:1 MasterKPG/rust-glass Material::THICK (widgets/popup.rs & menu.rs)
+        // Exact 1:1 unzoid/liquid-glass floating panel shadow + rim + frost tokens
         let mat = Material {
-            refraction: 34.0,
-            depth: 26.0,
-            outer_refraction: 4.0,
-            outer_depth: 5.0,
+            refraction: 28.0,
+            depth: 20.0,
+            outer_refraction: 3.0,
+            outer_depth: 4.0,
             pinch: 0.0,
             pinch_width: 20.0,
             sideways: 0.0,
-            dispersion: 0.10,
+            dispersion: 0.0,
             corner_dispersion: 0.0,
-            blur: 11.0,
+            blur: 10.0,
             magnify: 1.0,
-            light_range: (0.68, 1.0),
-            dark_range: (0.09, 0.44),
-            saturation: 1.6,
-            rim: 0.75,
-            rim_width: 0.8,
-            rim_base: 0.34,
-            dark_edge: 0.22,
-            light_spill: 0.26,
-            inner_glow: 0.10,
-            inner_shadow: 0.05,
-            shadow: 0.26,
-            shadow_radius: 34.0,
-            shadow_y: 14.0,
-            shadow_tint: 0.35,
+            light_range: (0.64, 1.0),
+            dark_range: (0.08, 0.48),
+            saturation: if dark { 1.3 } else { 1.2 },
+            rim: 0.198,
+            rim_width: 0.85,
+            rim_base: 0.0,
+            dark_edge: 0.38,
+            light_spill: 0.22,
+            inner_glow: 0.099,
+            inner_shadow: 0.0,
+            shadow: if dark { 0.18 } else { 0.12 },
+            shadow_radius: 24.0,
+            shadow_y: 8.0,
+            shadow_tint: 0.0,
             tint: None,
             tint_follow: 1.0,
             glass_tint_response: 1.0,
