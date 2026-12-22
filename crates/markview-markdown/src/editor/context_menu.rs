@@ -101,6 +101,7 @@ impl NotionEditor {
     pub(crate) fn render_context_menu(&self, cx: &App) -> Option<AnyElement> {
         let open = self.context_menu.as_ref()?;
         let p = crate::theme::Palette::current(cx);
+        let radius = 14.0;
         Some(
             deferred(
                 anchored()
@@ -109,12 +110,11 @@ impl NotionEditor {
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
+                            .relative()
                             .occlude()
-                            .rounded(px(crate::theme::RADIUS_CARD))
+                            .rounded(px(radius))
                             .overflow_hidden()
-                            .bg(p.surface_overlay)
-                            .border_1()
-                            .border_color(p.border.opacity(0.75))
+                            .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
                             .shadow(vec![
                                 BoxShadow::new(
                                     px(0.),
@@ -129,7 +129,9 @@ impl NotionEditor {
                                 )
                                 .blur_radius(px(8.)),
                             ])
-                            .child(open.menu.clone()),
+                            .child(crate::liquid_glass::transparent_popup_menu(
+                                open.menu.clone().into_any_element(),
+                            )),
                     ),
             )
             .with_priority(super::toolbar::OVERLAY_PRIORITY + 3)

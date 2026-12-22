@@ -92,7 +92,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_drafts_menu(&self) -> Option<AnyElement> {
+    pub(super) fn render_drafts_menu(&self, dark: bool) -> Option<AnyElement> {
         let (menu, _) = self.drafts_menu.as_ref()?;
         Some(
             deferred(
@@ -100,7 +100,17 @@ impl Workspace {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(self.drafts_menu_at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().occlude().child(menu.clone())),
+                    .child(
+                        div()
+                            .relative()
+                            .occlude()
+                            .rounded(px(14.0))
+                            .overflow_hidden()
+                            .child(crate::liquid_glass::glass_menu_backdrop(14.0, dark, 1.0))
+                            .child(markview_markdown::liquid_glass::transparent_popup_menu(
+                                menu.clone().into_any_element(),
+                            )),
+                    ),
             )
             .with_priority(20)
             .into_any_element(),

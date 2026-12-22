@@ -458,7 +458,7 @@ impl Select {
         };
         let alpha = (reveal * 2.5).clamp(0.0, 1.0);
 
-        let (surface, hairline) = (p.surface_overlay, p.floating_border());
+        let hairline = p.floating_border();
         let shadow = p
             .elevation_popover()
             .into_iter()
@@ -612,8 +612,6 @@ impl Select {
             .mt(px(clip_top))
             .overflow_hidden()
             .rounded(px(PANEL_RADIUS))
-            .bg(surface)
-            .when(p.dark, |el| el.border_1().border_color(hairline.opacity(hairline.a * alpha)))
             .shadow(shadow)
             .opacity(alpha)
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -622,6 +620,7 @@ impl Select {
                     this.close(cx);
                 }
             }))
+            .child(crate::liquid_glass::glass_menu_backdrop(PANEL_RADIUS, p.dark, alpha))
             .child(list);
 
         Some(

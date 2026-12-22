@@ -385,7 +385,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
                 let t = (f32(i) + 0.5) / f32(steps);
                 // Wavelength and sub pixel depth run through different orders.
                 let sub = (f32((i * 5 + 2) % steps) + 0.5) / f32(steps) - 0.5;
-                let w = max(vec3f(1.0) - abs(vec3f(t) - vec3f(0.0, 0.5, 1.0)) * 1.9, vec3f(0.0));
+                let w = max(vec3f(1.0) - abs(vec3f(t) - vec3f(0.0, 0.5, 1.0)) * 1.45, vec3f(0.0));
                 let hue = 1.0 - 2.0 * t;
                 let k = lens(g, max(depth + sub, 0.0), side, corner * hue) * (1.0 + dispersion * hue) - sub;
                 sum += sample_bg(base + n * k, rr) * w;
@@ -395,9 +395,12 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         } else {
             blur = max(blur, min((foot - 1.0) * 0.4, 6.0));
             if (spread > 0.35 && G.quality < 1.5) {
-                c.r = sample_bg(base + n * shift * (1.0 + dispersion), blur).r;
-                c.g = sample_bg(base + n * shift, blur).g;
-                c.b = sample_bg(base + n * shift * (1.0 - dispersion), blur).b;
+                let s0 = sample_bg(base + n * shift * (1.0 + dispersion), blur);
+                let s1 = sample_bg(base + n * shift, blur);
+                let s2 = sample_bg(base + n * shift * (1.0 - dispersion), blur);
+                c = s0 * vec3f(0.64, 0.18, 0.04)
+                  + s1 * vec3f(0.32, 0.64, 0.32)
+                  + s2 * vec3f(0.04, 0.18, 0.64);
             } else {
                 c = sample_bg(base + n * shift, blur);
             }
@@ -442,7 +445,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let edge = gauss(max(sd - 0.18 * G.ppp, 0.0) / max(0.40 * G.ppp, 0.7));
         if (edge > 0.01 && g.dark_edge > 0.0) {
             let q = mix(p - n * f.half, g.origin, 0.8);
-            let body_c = vibrance(sample_wide(q, max(f.half * 0.85, 6.0 * G.ppp)), 10.0);
+            let body_c = vibrance(sample_wide(q, max(f.half * 0.85, 6.0 * G.ppp)), 1.35);
             let k = g.dark_edge * edge * op * (1.0 - 0.92 * smoothstep(0.1, 0.8, far));
             c = mix(c, body_c * 0.5, k);
         }
@@ -462,7 +465,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
         let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
         let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
-        let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
+        let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.15) * 1.25 + 0.15, vec3f(1.0)), 0.18);
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
 

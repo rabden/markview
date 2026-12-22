@@ -643,13 +643,6 @@ impl Workspace {
         let pad_left = 12.0 + 4.0 * effective_reveal;
         let settled_pane_w = (content_width - px(sidebar.settled_docked_width)).max(px(0.));
         let roomy = Self::roomy(settled_pane_w);
-        let scroll_y = self
-            .editor
-            .as_ref()
-            .map_or(0.0, |e| e.read(cx).scroll_offset_y());
-        let elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
-        let header_bg = crate::select::mix(p.bg, p.surface_raised, 0.35 * elev_t);
-        let header_border = p.border.opacity(0.55 * elev_t);
         let name_hover = p.element_hover;
 
         let window_controls = render_window_controls(window, &p);
@@ -677,9 +670,7 @@ impl Workspace {
             .justify_between()
             .rounded_tr(corners.top_right)
             .when(sidebar.reveal < 0.01, |el| el.rounded_tl(corners.top_left))
-            .bg(header_bg)
-            .border_b_1()
-            .border_color(header_border)
+            .bg(p.bg)
             .when(!is_web, |el| el.window_control_area(WindowControlArea::Drag))
             .when(is_linux && is_client_decorated, |el| {
                 el.on_mouse_down(MouseButton::Right, |ev, window, _| {

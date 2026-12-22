@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Div, ElementId,
-    InteractiveElement as _, IntoElement, SharedString, Styled as _, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
 };
 
 use super::theme::ActiveEditorTheme;
@@ -41,14 +41,13 @@ impl Lucide {
 /// beside them.
 pub fn popover_surface(cx: &App) -> Div {
     let p = crate::theme::Palette::current(cx);
+    let radius = crate::theme::RADIUS_CARD;
     div()
         .relative()
         .overflow_hidden()
-        .bg(p.surface_overlay)
+        .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
         .text_color(p.text)
-        .rounded(px(crate::theme::RADIUS_CARD))
-        .border_1()
-        .border_color(p.floating_border())
+        .rounded(px(radius))
         .shadow(p.elevation_popover())
         .p(cx.editor_theme().rems(0.375))
 }

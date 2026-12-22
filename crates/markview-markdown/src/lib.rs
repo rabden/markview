@@ -12,6 +12,7 @@
 pub mod edit;
 pub mod editor;
 pub mod fonts;
+pub mod liquid_glass;
 pub mod parse;
 pub mod render;
 pub mod scrollbar;

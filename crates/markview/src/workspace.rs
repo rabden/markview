@@ -540,8 +540,7 @@ pub struct Workspace {
     outline_effects: Animator,
     /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
     /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
-    mode_spatial: std::cell::RefCell<Animator>,
-    mode_effects: std::cell::RefCell<Animator>,
+    mode_seg_state: std::rc::Rc<std::cell::RefCell<crate::liquid_glass::LiquidGlassSegmentedState>>,
     /// When the welcome screen came up, for its staggered entrance.
     welcome_since: Option<std::time::Instant>,
     /// The library's and the outline's rows, kept drawn so that a hover
@@ -733,8 +732,9 @@ impl Workspace {
             outline_hover: false,
             outline_spatial: Animator::new(),
             outline_effects: Animator::new(),
-            mode_spatial: std::cell::RefCell::new(Animator::new()),
-            mode_effects: std::cell::RefCell::new(Animator::new()),
+            mode_seg_state: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::liquid_glass::LiquidGlassSegmentedState::default(),
+            )),
             welcome_since: None,
             library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
@@ -1512,7 +1512,7 @@ impl Workspace {
     }
 
     /// The open right-click menu, placed at the pointer and kept on screen.
-    fn render_recent_menu(&self) -> Option<AnyElement> {
+    fn render_recent_menu(&self, dark: bool) -> Option<AnyElement> {
         let (_, menu, _) = self.recent_menu.as_ref()?;
         Some(
             deferred(
@@ -1520,7 +1520,17 @@ impl Workspace {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(self.recent_menu_at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().occlude().child(menu.clone())),
+                    .child(
+                        div()
+                            .relative()
+                            .occlude()
+                            .rounded(px(14.0))
+                            .overflow_hidden()
+                            .child(crate::liquid_glass::glass_menu_backdrop(14.0, dark, 1.0))
+                            .child(markview_markdown::liquid_glass::transparent_popup_menu(
+                                menu.clone().into_any_element(),
+                            )),
+                    ),
             )
             .with_priority(20)
             .into_any_element(),
@@ -2149,131 +2159,27 @@ impl Workspace {
     /// fills with `p.secondary_container` / `p.on_secondary_container` and
     /// the inactive side stays transparent.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const HEIGHT: f32 = 26.0;
-        const TRACK_PAD: f32 = 2.0;
-        const TEXT: f32 = 13.0;
-        const ICON: f32 = 14.0;
-        const GAP: f32 = 6.0;
-        const PAD_X: f32 = 13.0;
-        const SQUARE: f32 = HEIGHT;
-        const GROUP_GAP: f32 = 2.0;
-        const INNER_REST: f32 = 8.0;
-        const PILL_MORPH: f32 = HEIGHT / 2.0;
-
         let p = Palette::of(cx).clone();
         let selected = if self.mode == Mode::Edit { 1usize } else { 0 };
-        let reduced = motion::reduced_motion(cx);
-        let spatial_frame = self.mode_spatial.borrow_mut().sample(
-            Motion::new(MotionTarget::default().x(selected as f32))
-                .transition(motion::spatial()),
-            reduced,
-        );
-        let effects_frame = self.mode_effects.borrow_mut().sample(
-            Motion::new(MotionTarget::default().x(selected as f32))
-                .transition(motion::effects()),
-            reduced,
-        );
-        if spatial_frame.is_animating() || effects_frame.is_animating() {
-            window.request_animation_frame();
-            cx.notify();
-        }
-        let at_spatial = spatial_frame.target().x_px();
-        let at_effects = effects_frame.target().x_px();
-
         let tabs: [(Icons, &'static str); 2] = [(Icons::Eye, "Preview"), (Icons::Pencil, "Edit")];
-        let segment = if labeled {
-            let font = Font { family: p.font_sans.clone(), weight: FontWeight::MEDIUM, ..Font::default() };
-            let widest = tabs
-                .iter()
-                .map(|(_, label)| {
-                    let run = TextRun {
-                        len: label.len(),
-                        font: font.clone(),
-                        color: p.text,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    window
-                        .text_system()
-                        .shape_line(SharedString::from(*label), px(TEXT), &[run], None)
-                        .width
-                        .as_f32()
-                })
-                .fold(0.0_f32, f32::max);
-            (ICON + GAP + widest + PAD_X * 2.0).ceil()
-        } else {
-            SQUARE
-        };
-
-        let hover_bg = p.element_hover;
-        let transparent = p.secondary_container.opacity(0.0);
-        let buttons = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
-            let chosen = ix == selected;
-            // Allow subtle spatial overshoot on inner corner morph; clamp only effects color mix.
-            let spatial_t = 1.0 - (at_spatial - ix as f32).abs();
-            let effect_t = (1.0 - (at_effects - ix as f32).abs()).clamp(0.0, 1.0);
-            let bg = crate::select::mix(transparent, p.secondary_container, effect_t);
-            let ink = crate::select::mix(p.text_muted, p.on_secondary_container, effect_t);
-            let inner_r = (INNER_REST + (PILL_MORPH - INNER_REST) * spatial_t).max(0.0);
-            let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
-            div()
-                .id(("mode-tab", ix))
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_toggled(if chosen { accesskit::Toggled::True } else { accesskit::Toggled::False })
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(GAP))
-                .w(px(segment))
-                .h(px(HEIGHT))
-                .flex_none()
-                .when(ix == 0, |el| {
-                    el.rounded_l(px(RADIUS_PILL)).rounded_r(px(inner_r))
-                })
-                .when(ix == 1, |el| {
-                    el.rounded_l(px(inner_r)).rounded_r(px(RADIUS_PILL))
-                })
-                .bg(bg)
-                .text_size(px(TEXT))
-                .font_weight(if effect_t > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(ink)
-                .when(!chosen, |el| {
-                    el.cursor_pointer()
-                        .hover(move |style| style.bg(hover_bg).text_color(p.text))
-                        .active(|style| style.opacity(0.84))
-                })
-                .when(chosen, |el| {
-                    el.active(|style| style.opacity(0.92))
-                })
-                .child(Icon::new(icon).size(px(ICON)).text_color(ink))
-                .when(labeled, |el| el.child(label))
-                .when(!chosen, |el| {
-                    el.managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                        Tooltip::new(label)
-                            .action(&ToggleMode, None)
-                            .build(window, cx)
-                    })
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
-        });
-
-        h_flex()
-            .id("mode-tabs")
-            .role(Role::RadioGroup)
-            .aria_label("Mode")
-            .flex_none()
-            .h(px(HEIGHT + TRACK_PAD * 2.0))
-            .p(px(TRACK_PAD))
-            .gap(px(GROUP_GAP))
-            .items_center()
-            .rounded(px(RADIUS_PILL))
-            .bg(p.ink(0.05))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(buttons)
-            .into_any_element()
+        let this = cx.entity().downgrade();
+        crate::liquid_glass::liquid_glass_mode_tabs(
+            "mode-tabs",
+            self.mode_seg_state.clone(),
+            &tabs,
+            selected,
+            labeled,
+            1.0,
+            &p,
+            window,
+            move |ix, window, cx| {
+                let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
+                let this = this.clone();
+                window.defer(cx, move |window, cx| {
+                    _ = this.update(cx, |this, cx| this.set_mode(mode, window, cx));
+                });
+            },
+        )
     }
 
     /// Open a recent file in this window.
@@ -2426,13 +2332,6 @@ impl Workspace {
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
         let roomy = Self::roomy(window.viewport_size().width);
         let mode_tabs = self.mode_tabs(roomy, window, cx);
-        let scroll_y = self
-            .editor
-            .as_ref()
-            .map_or(0.0, |e| e.read(cx).scroll_offset_y());
-        let elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
-        let header_bg = crate::select::mix(p.bg, p.surface_raised, 0.35 * elev_t);
-        let header_border = p.border.opacity(0.55 * elev_t);
         let name_hover = p.element_hover;
         let is_macos = cfg!(target_os = "macos");
         let is_linux = cfg!(target_os = "linux");
@@ -2458,9 +2357,7 @@ impl Workspace {
             .pr(right_pad)
             .rounded_tl(corners.top_left)
             .rounded_tr(corners.top_right)
-            .bg(header_bg)
-            .border_b_1()
-            .border_color(header_border)
+            .bg(p.bg)
             .items_center()
             .justify_between()
             .when(is_linux, |this| {
@@ -4372,8 +4269,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_palette))
-            .children(self.render_recent_menu())
-            .children(self.render_drafts_menu())
+            .children(self.render_recent_menu(p.dark))
+            .children(self.render_drafts_menu(p.dark))
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.external_drag_over {
                     this.external_drag_over = true;
@@ -4457,11 +4354,10 @@ impl Render for Workspace {
                                         .top_0()
                                         .left_0()
                                         .right_0()
-                                        .h(px(10.))
-                                        .opacity(header_elev_t)
+                                        .h(px(24.0))
                                         .bg(linear_gradient(
                                             180.0,
-                                            linear_color_stop(p.bg.opacity(0.85), 0.0),
+                                            linear_color_stop(p.bg.opacity(0.96 * header_elev_t), 0.0),
                                             linear_color_stop(p.bg.opacity(0.0), 1.0),
                                         )),
                                 )
