@@ -2266,9 +2266,13 @@ impl Workspace {
                     .w(px(13.))
                     .h(px(13.))
                     .rounded_full()
-                    .bg(dot_bg)
+                    .bg(gpui_kit::linear_gradient(
+                        180.0,
+                        gpui_kit::linear_color_stop(dot_bg, 0.0),
+                        gpui_kit::linear_color_stop(dot_border, 1.0),
+                    ))
                     .border_1()
-                    .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
+                    .border_color(dot_border.opacity(if p.dark { 0.45 } else { 0.72 }))
                     .items_center()
                     .justify_center()
                     .cursor_default()
@@ -2295,16 +2299,15 @@ impl Workspace {
                             .group_hover("topbar-traffic-lights", |s| s.opacity(1.0))
                             .text_color(glyph_fg)
                             .child(
-                                Icon::new(match area {
-                                    WindowControlArea::Close => Icons::X,
-                                    WindowControlArea::Min => Icons::Minus,
-                                    WindowControlArea::Max if is_maximized => Icons::Minimize2,
-                                    _ => Icons::Maximize2,
-                                })
-                                .size(px(match area {
-                                    WindowControlArea::Close | WindowControlArea::Min => 8.0,
-                                    _ => 7.0,
-                                })),
+                                svg()
+                                    .path(match area {
+                                        WindowControlArea::Close => "icons/traffic-close.svg",
+                                        WindowControlArea::Min => "icons/traffic-minimize.svg",
+                                        WindowControlArea::Max if is_maximized => "icons/traffic-restore.svg",
+                                        _ => "icons/traffic-maximize.svg",
+                                    })
+                                    .size(px(8.5))
+                                    .text_color(glyph_fg),
                             ),
                     )
                     .into_any_element();

@@ -150,9 +150,13 @@ fn window_control_button(
             .w(px(13.))
             .h(px(13.))
             .rounded_full()
-            .bg(dot_bg)
+            .bg(gpui_kit::linear_gradient(
+                180.0,
+                gpui_kit::linear_color_stop(dot_bg, 0.0),
+                gpui_kit::linear_color_stop(dot_border, 1.0),
+            ))
             .border_1()
-            .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
+            .border_color(dot_border.opacity(if p.dark { 0.45 } else { 0.72 }))
             .items_center()
             .justify_center()
             .cursor_default()
@@ -178,16 +182,15 @@ fn window_control_button(
                     .group_hover(group_name, |s| s.opacity(1.0))
                     .text_color(glyph_fg)
                     .child(
-                        Icon::new(match kind {
-                            WindowControlKind::Close => Icons::X,
-                            WindowControlKind::Minimize => Icons::Minus,
-                            WindowControlKind::Maximize => Icons::Maximize2,
-                            WindowControlKind::Restore => Icons::Minimize2,
-                        })
-                        .size(px(match kind {
-                            WindowControlKind::Close | WindowControlKind::Minimize => 8.0,
-                            WindowControlKind::Maximize | WindowControlKind::Restore => 7.0,
-                        })),
+                        svg()
+                            .path(match kind {
+                                WindowControlKind::Close => "icons/traffic-close.svg",
+                                WindowControlKind::Minimize => "icons/traffic-minimize.svg",
+                                WindowControlKind::Maximize => "icons/traffic-maximize.svg",
+                                WindowControlKind::Restore => "icons/traffic-restore.svg",
+                            })
+                            .size(px(8.5))
+                            .text_color(glyph_fg),
                     ),
             )
             .into_any_element();
