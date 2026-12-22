@@ -134,6 +134,7 @@ const SCROLL_STEP: f32 = 48.0;
 /// Android 16 / M3 Expressive segmented tonal stack geometry.
 const STACK_OUTER_RADIUS: f32 = 20.0;
 const STACK_GAP: f32 = 3.0;
+const CARD_GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
@@ -1002,32 +1003,38 @@ impl SettingsDialog {
         if t > 0.0 && t < 1.0 {
             cx.notify();
         }
-        // Proportional fixed-aspect-ratio card sizing with strict min/max bounds so
-        // cards scale smoothly with dialog width and never stretch flat on wide screens.
+        // Proportional fixed-aspect-ratio card sizing aligned with actual dialog/nav/row
+        // chrome so cards scale generously on wider screens without ever over-stretching.
         let (dlg_w, _) = dialog_size(window);
-        let nav_w = if dlg_w < COMPACT_BELOW { NAV_WIDTH_COMPACT } else { NAV_WIDTH };
-        let avail_w = (dlg_w - nav_w - 112.0).max(260.0);
-        let gap = 12.0;
-        let raw_w = (avail_w - gap * (count.saturating_sub(1) as f32)) / (count.max(1) as f32);
-        let card_w = raw_w.clamp(146.0, 212.0);
-        let preview_h = ((card_w - 16.0) * 0.58).clamp(76.0, 114.0);
+        let compact = dlg_w < COMPACT_BELOW;
+        let nav_w = if compact {
+            NAV_WIDTH_COMPACT
+        } else if f32::from(window.viewport_size().width) < 900.0 {
+            184.0
+        } else {
+            NAV_WIDTH
+        };
+        // Account for page horizontal padding, stacked_row padding, and right scroll gutter
+        // so 3-card rows stay cleanly on one line instead of wrapping on float rounding.
+        let h_chrome = if compact { 28.0 + 36.0 + 20.0 } else { 56.0 + 36.0 + 20.0 };
+        let avail_w = (dlg_w - nav_w - h_chrome).max(260.0);
+        let raw_w = ((avail_w - CARD_GAP * (count.saturating_sub(1) as f32)) / (count.max(1) as f32)).floor();
+        let card_w = raw_w.clamp(148.0, 260.0);
+        // 2px border + 8px padding on each side = 20px inset; fixed 5:3 (0.60) aspect ratio.
+        let preview_h = ((card_w - 20.0) * 0.60).clamp(76.0, 144.0);
 
-        let idle_border = p.ink(if p.dark { 0.08 } else { 0.07 });
-        let hover_overlay = p.ink(if p.dark { 0.055 } else { 0.035 });
-        let active_overlay = p.ink(if p.dark { 0.09 } else { 0.06 });
-        let badge_bg = if selected {
-            p.primary_container
-        } else {
-            p.ink(if p.dark { 0.09 } else { 0.06 })
-        };
-        let badge_fg = if selected {
-            p.on_primary_container
-        } else {
-            p.text_muted
-        };
+        let idle_border = p.ink(if p.dark { 0.08 } else { 0.065 });
+        let border_col = crate::select::mix(idle_border, p.accent.opacity(0.92), t);
+        let hover_overlay = p.ink(if p.dark { 0.055 } else { 0.032 });
+        let badge_idle_bg = p.ink(if p.dark { 0.09 } else { 0.055 });
+        let badge_bg = crate::select::mix(badge_idle_bg, p.primary_container, t);
+        let badge_fg = crate::select::mix(p.text_muted, p.on_primary_container, t);
+        let label_col = crate::select::mix(p.text.opacity(0.88), p.text, t);
+        let state_group: SharedString = format!("card-state-{choice:?}-{ix}").into();
 
         v_flex()
             .id(SharedString::from(format!("{choice:?}-{label}")))
+            .group(state_group.clone())
             .track_focus(&tab_stop(handle, selected))
             .key_context(CHOICE_CONTEXT)
             .role(Role::RadioButton)
@@ -1038,38 +1045,42 @@ impl SettingsDialog {
             .relative()
             .flex_none()
             .w(px(card_w))
-            .min_w(px(146.0))
-            .max_w(px(212.0))
+            .min_w(px(148.0))
+            .max_w(px(260.0))
             .p(px(8.0))
             .gap(px(8.0))
             .rounded(px(18.0))
-            .overflow_hidden()
+            // Keep outer unclipped so Liquid Glass outer drop shadow & rim render cleanly.
             .border_2()
-            .border_color(if selected { p.accent.opacity(0.90) } else { idle_border })
-            .when(!selected, |el| el.hover(move |style| style.bg(hover_overlay)))
-            .active(move |style| style.bg(active_overlay).pt(px(9.0)).pb(px(7.0)))
+            .border_color(border_col)
             .cursor_pointer()
             .when(focused && self.keyboard_nav, |el| focus_ring(el, &p))
+            // Concentric inner glass radius: 18px outer - 2px border = 16px.
             .child(liquid_glass::glass_option_card_backdrop(
-                18.0,
+                16.0,
                 p.dark,
-                selected,
+                t,
                 p.accent,
             ))
+            // Subtle hover/active tint painted above the glass backdrop (zero layout shift).
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(16.0))
+                    .when(!selected, |el| {
+                        el.group_hover(state_group.clone(), move |s| s.bg(hover_overlay))
+                    })
+            )
+            // Preview frame: concentric 10px radius (18px - 8px pad), no extra border stack.
             .child(
                 div()
                     .relative()
                     .w_full()
                     .h(px(preview_h))
                     .flex_none()
-                    .rounded(px(11.0))
+                    .rounded(px(10.0))
                     .overflow_hidden()
-                    .border_1()
-                    .border_color(if selected {
-                        p.accent.opacity(0.32)
-                    } else {
-                        p.border.opacity(0.55)
-                    })
                     .child(preview),
             )
             .child(
@@ -1080,7 +1091,7 @@ impl SettingsDialog {
                     .items_center()
                     .text_size(px(13.0))
                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(if selected { p.text } else { p.text.opacity(0.92) })
+                    .text_color(label_col)
                     .child(
                         div()
                             .size(px(22.0))
@@ -1092,7 +1103,7 @@ impl SettingsDialog {
                             .justify_center()
                             .child(Icon::new(icon).size(px(12.5)).text_color(badge_fg)),
                     )
-                    .child(div().truncate().child(label))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(t > 0.01, |el| {
                         el.child(
                             div()
@@ -1154,7 +1165,7 @@ impl SettingsDialog {
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Color scheme")
-            .gap(px(10.0))
+            .gap(px(CARD_GAP))
             .children(scheme_cards);
         let scheme_help = match (s.dark, self.system_dark) {
             (None, true) => "Following your desktop, which is dark now.",
@@ -1244,7 +1255,7 @@ impl SettingsDialog {
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Layout")
-            .gap(px(10.0))
+            .gap(px(CARD_GAP))
             .children(layout_cards);
         let layout_help = LAYOUTS
             .iter()
@@ -1309,7 +1320,7 @@ impl SettingsDialog {
                         .flex_wrap()
                         .role(Role::RadioGroup)
                         .aria_label("Window controls position")
-                        .gap(px(10.0))
+                        .gap(px(CARD_GAP))
                         .children(pos_cards);
                     let pos_help = WINDOW_CONTROL_POSITIONS
                         .iter()
@@ -1344,7 +1355,7 @@ impl SettingsDialog {
                         .flex_wrap()
                         .role(Role::RadioGroup)
                         .aria_label("Window controls style")
-                        .gap(px(10.0))
+                        .gap(px(CARD_GAP))
                         .children(style_cards);
                     let style_help = WINDOW_CONTROL_STYLES
                         .iter()
@@ -2597,13 +2608,35 @@ fn system_dark(cx: &App) -> bool {
 
 // -- Little window previews ------------------------------------------------
 
+/// Subtle luminance-adjusted colors for miniature previews so dark inset sheets
+/// read crisply inside dark Liquid Glass cards.
+fn mini_colors(dark: bool, accent: AccentPreset) -> (Palette, Hsla, Hsla, Hsla, Hsla, Hsla) {
+    let theme = preview_palette(dark, accent);
+    let shell = if dark {
+        crate::select::mix(theme.shell_bg, gpui_kit::white(), 0.05)
+    } else {
+        theme.shell_bg
+    };
+    let sheet = if dark {
+        crate::select::mix(theme.bg, gpui_kit::white(), 0.08)
+    } else {
+        theme.bg
+    };
+    let header = if dark {
+        crate::select::mix(theme.surface, gpui_kit::white(), 0.06)
+    } else {
+        theme.surface
+    };
+    let line = theme.text.opacity(if dark { 0.28 } else { 0.22 });
+    let strong = theme.text.opacity(if dark { 0.44 } else { 0.36 });
+    (theme, shell, sheet, header, line, strong)
+}
+
 /// A shrunken window in one layout: modern M3 Expressive inset sheet + glass chrome.
 fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl IntoElement {
-    let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.20);
-    let strong = theme.text.opacity(0.36);
-    let glass_pill = theme.text.opacity(if dark { 0.11 } else { 0.08 });
-    let sheet_border = theme.border.opacity(0.65);
+    let (theme, shell, sheet, header, line, strong) = mini_colors(dark, accent);
+    let glass_pill = theme.text.opacity(if dark { 0.14 } else { 0.10 });
+    let sheet_border = theme.border.opacity(if dark { 0.50 } else { 0.65 });
 
     let doc_lines = div()
         .w(relative(0.76))
@@ -2616,11 +2649,11 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
                 .w_full()
                 .h(px(11.0))
                 .rounded(px(4.0))
-                .bg(theme.primary_container.opacity(if dark { 0.55 } else { 0.72 }))
+                .bg(theme.primary_container.opacity(if dark { 0.62 } else { 0.72 }))
                 .px(px(5.0))
                 .flex()
                 .items_center()
-                .child(div().h(px(3.5)).w(relative(0.68)).rounded_full().bg(theme.accent.opacity(0.85))),
+                .child(div().h(px(3.5)).w(relative(0.68)).rounded_full().bg(theme.accent.opacity(0.88))),
         )
         .child(bar(0.90, line))
         .child(bar(0.70, line));
@@ -2629,14 +2662,14 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
         Layout::TopBar => div()
             .size_full()
             .p(px(5.0))
-            .bg(theme.shell_bg)
+            .bg(shell)
             .flex()
             .flex_col()
             .child(
                 div()
                     .size_full()
                     .rounded(px(7.0))
-                    .bg(theme.bg)
+                    .bg(sheet)
                     .border_1()
                     .border_color(sheet_border)
                     .overflow_hidden()
@@ -2646,23 +2679,25 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
                         div()
                             .h(px(18.0))
                             .flex_none()
-                            .px(px(6.0))
+                            .px(px(6.5))
+                            .bg(header)
                             .border_b_1()
                             .border_color(theme.border.opacity(0.45))
                             .flex()
                             .items_center()
-                            .gap(px(3.5))
-                            .child(div().size(px(5.5)).rounded_full().bg(glass_pill))
-                            .child(div().size(px(5.5)).rounded_full().bg(glass_pill))
+                            .gap(px(3.0))
+                            .child(div().size(px(5.0)).rounded_full().bg(glass_pill))
+                            .child(div().size(px(5.0)).rounded_full().bg(glass_pill))
+                            .child(div().size(px(5.0)).rounded_full().bg(glass_pill))
                             .child(div().flex_1())
-                            .child(div().w(px(28.0)).h(px(4.5)).rounded_full().bg(strong))
+                            .child(div().w(px(28.0)).h(px(4.0)).rounded_full().bg(strong))
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .w(px(22.0))
-                                    .h(px(8.0))
+                                    .w(px(20.0))
+                                    .h(px(7.5))
                                     .rounded_full()
-                                    .bg(theme.accent.opacity(0.78)),
+                                    .bg(theme.accent.opacity(0.82)),
                             ),
                     )
                     .child(
@@ -2680,12 +2715,12 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
             .size_full()
             .p(px(5.0))
             .gap(px(4.0))
-            .bg(theme.shell_bg)
+            .bg(shell)
             .flex()
             .flex_row()
             .child(
                 div()
-                    .w(px(48.0))
+                    .w(relative(0.30))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -2709,7 +2744,7 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
                             .border_1()
                             .border_color(theme.text.opacity(0.08)),
                     )
-                    .child(div().mt(px(2.0)).h(px(6.0)).w_full().rounded_full().bg(theme.accent.opacity(0.32)))
+                    .child(div().mt(px(2.0)).h(px(6.0)).w_full().rounded_full().bg(theme.accent.opacity(0.35)))
                     .child(bar(0.78, line))
                     .child(bar(0.64, line)),
             )
@@ -2718,7 +2753,7 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
                     .flex_1()
                     .h_full()
                     .rounded(px(7.0))
-                    .bg(theme.bg)
+                    .bg(sheet)
                     .border_1()
                     .border_color(sheet_border)
                     .flex()
@@ -2740,18 +2775,16 @@ fn window_controls_miniature(
     dark: bool,
     accent: AccentPreset,
 ) -> impl IntoElement {
-    let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.20);
-    let strong = theme.text.opacity(0.36);
-    let btn_bg = theme.text.opacity(if dark { 0.16 } else { 0.12 });
-    let btn_glyph = theme.text.opacity(if dark { 0.65 } else { 0.55 });
-    let sheet_border = theme.border.opacity(0.65);
+    let (theme, shell, sheet, header, line, strong) = mini_colors(dark, accent);
+    let btn_bg = theme.text.opacity(if dark { 0.18 } else { 0.12 });
+    let btn_glyph = theme.text.opacity(if dark { 0.70 } else { 0.55 });
+    let sheet_border = theme.border.opacity(if dark { 0.50 } else { 0.65 });
 
     let dots: AnyElement = match style {
         WindowControlsStyle::TrafficLight => {
             let dot = |color: u32| {
                 div()
-                    .size(px(7.5))
+                    .size(px(7.0))
                     .rounded_full()
                     .bg(rgb(color))
                     .border_1()
@@ -2766,7 +2799,7 @@ fn window_controls_miniature(
         WindowControlsStyle::Default => {
             let glyph_btn = |is_close: bool| {
                 div()
-                    .size(px(9.0))
+                    .size(px(8.5))
                     .rounded_full()
                     .bg(if is_close { theme.danger.opacity(0.26) } else { btn_bg })
                     .border_1()
@@ -2776,7 +2809,7 @@ fn window_controls_miniature(
                     .justify_center()
                     .child(
                         div()
-                            .size(px(3.0))
+                            .size(px(2.8))
                             .rounded_full()
                             .bg(if is_close { theme.danger } else { btn_glyph }),
                     )
@@ -2794,17 +2827,17 @@ fn window_controls_miniature(
     };
 
     let title_bar = div()
-        .h(px(22.0))
+        .h(px(18.0))
         .flex_none()
-        .bg(theme.surface)
+        .bg(header)
         .border_b_1()
-        .border_color(theme.border.opacity(0.55))
+        .border_color(theme.border.opacity(0.45))
         .flex()
         .items_center()
-        .px(px(8.0))
+        .px(px(7.0))
         .gap(px(5.0));
 
-    let title_pill = div().w(px(34.0)).h(px(4.5)).rounded_full().bg(strong);
+    let title_pill = div().w(px(32.0)).h(px(4.0)).rounded_full().bg(strong);
 
     let title_bar = match position {
         WindowControlsPosition::Left => title_bar
@@ -2822,14 +2855,14 @@ fn window_controls_miniature(
     div()
         .size_full()
         .p(px(5.0))
-        .bg(theme.shell_bg)
+        .bg(shell)
         .flex()
         .flex_col()
         .child(
             div()
                 .size_full()
                 .rounded(px(7.0))
-                .bg(theme.bg)
+                .bg(sheet)
                 .border_1()
                 .border_color(sheet_border)
                 .overflow_hidden()
@@ -2857,74 +2890,123 @@ fn window_controls_miniature(
         )
 }
 
+/// Inner content of a single-appearance preview window (used standalone and in System split).
+fn miniature_sheet(dark: bool, accent: AccentPreset, right_half: bool, split: bool) -> impl IntoElement {
+    let (theme, _shell, sheet, header, line, strong) = mini_colors(dark, accent);
+    div()
+        .size_full()
+        .bg(sheet)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(18.0))
+                .flex_none()
+                .px(px(if split { 5.5 } else { 7.0 }))
+                .bg(header)
+                .border_b_1()
+                .border_color(theme.border.opacity(0.45))
+                .flex()
+                .items_center()
+                .justify_between()
+                .when(!right_half, |el| {
+                    el.child(div().w(px(if split { 20.0 } else { 26.0 })).h(px(4.0)).rounded_full().bg(strong))
+                })
+                .when(!split || right_half, |el| {
+                    el.child(div().w(px(16.0)).h(px(7.0)).rounded_full().bg(theme.accent.opacity(0.80)))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(5.5))
+                .px(px(if split { 8.0 } else { 11.0 }))
+                .child(bar(if split { 0.62 } else { 0.54 }, strong))
+                .child(
+                    div()
+                        .w(relative(0.92))
+                        .h(px(10.0))
+                        .rounded(px(3.5))
+                        .bg(theme.primary_container.opacity(if dark { 0.62 } else { 0.72 }))
+                        .px(px(4.0))
+                        .flex()
+                        .items_center()
+                        .child(div().h(px(3.5)).w(relative(0.72)).rounded_full().bg(theme.accent.opacity(0.88))),
+                )
+                .child(bar(0.74, line)),
+        )
+}
+
 /// A shrunken window drawn in one appearance: modern tonal shell + inset sheet.
 fn miniature(dark: bool, accent: AccentPreset) -> impl IntoElement {
-    let theme = preview_palette(dark, accent);
-    let line = theme.text.opacity(0.20);
-    let strong = theme.text.opacity(0.36);
+    let (theme, shell, _, _, _, _) = mini_colors(dark, accent);
     div()
         .size_full()
         .p(px(5.0))
-        .bg(theme.shell_bg)
+        .bg(shell)
         .flex()
         .flex_col()
         .child(
             div()
                 .size_full()
                 .rounded(px(7.0))
-                .bg(theme.bg)
-                .border_1()
-                .border_color(theme.border.opacity(0.65))
                 .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(16.0))
-                        .flex_none()
-                        .px(px(7.0))
-                        .bg(theme.surface)
-                        .border_b_1()
-                        .border_color(theme.border.opacity(0.45))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().w(px(24.0)).h(px(4.0)).rounded_full().bg(strong))
-                        .child(div().w(px(16.0)).h(px(7.0)).rounded_full().bg(theme.accent.opacity(0.75))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .gap(px(5.5))
-                        .px(px(11.0))
-                        .child(bar(0.54, strong))
-                        .child(
-                            div()
-                                .w(relative(0.92))
-                                .h(px(10.0))
-                                .rounded(px(3.5))
-                                .bg(theme.primary_container.opacity(if dark { 0.55 } else { 0.72 }))
-                                .px(px(4.0))
-                                .flex()
-                                .items_center()
-                                .child(div().h(px(3.5)).w(relative(0.72)).rounded_full().bg(theme.accent.opacity(0.85))),
-                        )
-                        .child(bar(0.74, line)),
-                ),
+                .border_1()
+                .border_color(theme.border.opacity(if dark { 0.50 } else { 0.65 }))
+                .child(miniature_sheet(dark, accent, false, false)),
         )
 }
 
-/// The System card's preview: light and dark halves side by side.
+/// The System card's preview: one continuous inset window split into light and dark halves.
 fn split_miniature(accent: AccentPreset) -> impl IntoElement {
+    let (light_t, light_shell, _, _, _, _) = mini_colors(false, accent);
+    let (dark_t, dark_shell, _, _, _, _) = mini_colors(true, accent);
     div()
         .size_full()
+        .relative()
         .flex()
         .flex_row()
-        .child(div().w_1_2().h_full().overflow_hidden().child(miniature(false, accent)))
-        .child(div().w_1_2().h_full().overflow_hidden().child(miniature(true, accent)))
+        .child(
+            div()
+                .w_1_2()
+                .h_full()
+                .pl(px(5.0))
+                .py(px(5.0))
+                .bg(light_shell)
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_l(px(7.0))
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_b_1()
+                        .border_l_1()
+                        .border_color(light_t.border.opacity(0.65))
+                        .child(miniature_sheet(false, accent, false, true)),
+                ),
+        )
+        .child(
+            div()
+                .w_1_2()
+                .h_full()
+                .pr(px(5.0))
+                .py(px(5.0))
+                .bg(dark_shell)
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_r(px(7.0))
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_b_1()
+                        .border_r_1()
+                        .border_color(dark_t.border.opacity(0.50))
+                        .child(miniature_sheet(true, accent, true, true)),
+                ),
+        )
 }
 
 fn bar(fraction: f32, tone: Hsla) -> Div {

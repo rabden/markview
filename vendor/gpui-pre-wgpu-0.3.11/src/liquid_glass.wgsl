@@ -338,7 +338,8 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
     if (cov < 1.0 && g.shadow > 0.001) {
         let ds = field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, g.shadow_y));
         let soft = 1.0 / (1.0 + exp(ds / max(g.shadow_radius * 0.38, 0.5)));
-        let contact = exp(-max(d, 0.0) / max(1.2 * G.ppp, 0.5)) * min(g.dark_edge, 0.3) * 0.30;
+        let contact_scale = mix(0.11, 0.30, g.tint.z);
+        let contact = exp(-max(d, 0.0) / max(1.2 * G.ppp, 0.5)) * min(g.dark_edge, 0.3) * contact_scale;
         let a = clamp(g.shadow * soft + contact * g.opacity, 0.0, 1.0);
         var rgb = vec3f(0.0);
         if (g.shadow_tint > 0.0 && a > 0.004 && G.quality < 1.5) {
@@ -460,7 +461,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let band_w = max(min(f.half * 0.18, 3.0 * G.ppp), 1.5 * G.ppp);
         let band = 1.0 - smoothstep(0.0, band_w, depth);
         let toward = mix(vec3f(0.0), vec3f(1.0), g.tint.z);
-        c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
+        c = mix(c, toward, band * band * mix(0.018, 0.0, g.tint.z) * op);
 
         // The specular rim: a fine line that fades softly into the body.
         let rw = max(g.rim_width, 0.9);
