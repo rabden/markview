@@ -79,7 +79,18 @@ pub fn pop_in(id: impl Into<ElementId>, surface: Div, travel: f32, cx: &App) -> 
 pub fn menu_row(selected: bool, cx: &App) -> Div {
     let theme = cx.editor_theme();
     let p = crate::theme::Palette::current(cx);
+    let selected_bg = if p.dark {
+        gpui_kit::hsla(0.0, 0.0, 1.0, 0.11)
+    } else {
+        gpui_kit::hsla(0.0, 0.0, 0.0, 0.09)
+    };
+    let hover_bg = if p.dark {
+        gpui_kit::hsla(0.0, 0.0, 1.0, 0.07)
+    } else {
+        gpui_kit::hsla(0.0, 0.0, 0.0, 0.06)
+    };
     let row = div()
+        .flex_none()
         .h(theme.rems(2.))
         .px(theme.rems(0.5))
         .flex()
@@ -89,10 +100,9 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
         .cursor_pointer()
         .text_size(theme.ui_text_size);
     if selected {
-        row.bg(p.secondary_container)
-            .text_color(p.on_secondary_container)
+        row.bg(selected_bg).text_color(p.text)
     } else {
-        row.hover(move |this| this.bg(p.ink(0.05)))
+        row.hover(move |this| this.bg(hover_bg))
     }
 }
 

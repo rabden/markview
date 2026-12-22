@@ -455,6 +455,7 @@ impl NotionEditor {
                 if !group.is_empty() {
                     rows.push(
                         div()
+                            .flex_none()
                             .h(px(1.))
                             .mt(theme.rems(0.125))
                             .mb(theme.rems(0.25))
@@ -466,6 +467,7 @@ impl NotionEditor {
                 group = item.group();
                 rows.push(
                     div()
+                        .flex_none()
                         .px(theme.rems(0.5))
                         .pt(theme.rems(0.5))
                         .pb(theme.rems(0.25) + px(2.))
@@ -487,7 +489,7 @@ impl NotionEditor {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
                     theme.text_size,
-                    mix(p.text_muted, p.on_secondary_container, on),
+                    mix(p.text_muted, p.text, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
@@ -537,7 +539,7 @@ impl NotionEditor {
                 ui::menu_row(false, cx)
                     .relative()
                     .id(("suggestion", index))
-                    .text_color(mix(p.text, p.on_secondary_container, on))
+                    .text_color(p.text)
                     .child(leading)
                     .child(item.title())
                     .child(measure)
@@ -558,6 +560,13 @@ impl NotionEditor {
             self.suggestion_scroll.scroll_to_item(target + 1);
         }
 
+        let plate_bg = if p.dark {
+            gpui_kit::hsla(0.0, 0.0, 1.0, 0.11)
+        } else {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.09)
+        };
+        let radius = crate::theme::RADIUS_CARD;
+
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::TopLeft, position)
@@ -565,47 +574,58 @@ impl NotionEditor {
                     .occlude()
                     .child(ui::pop_in(
                         "suggestion-menu-enter",
-                        div().child(
-                            ui::popover_surface(cx)
-                                .px(px(6.))
-                                .w(theme.rems(20.))
-                                .max_h(theme.rems(22.5))
-                                .id("suggestion-menu")
-                                .overflow_y_scroll()
-                                .track_scroll(&self.suggestion_scroll)
-                                // markview: the plate hangs from a
-                                // zero-height first row, so it paints under
-                                // the rows and scrolls with them.
-                                .child({
-                                    let top = self.suggestion_top.clone();
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .h(px(0.))
-                                        .flex_none()
-                                        .child(
-                                            gpui_kit::canvas(
-                                                move |bounds, _, _| top.set(f32::from(bounds.origin.y)),
-                                                |_, _, _, _| {},
-                                            )
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .size_full(),
-                                        )
-                                        .child(
-                                            div()
+                        div()
+                            .relative()
+                            .w(theme.rems(20.))
+                            .rounded(px(radius))
+                            .text_color(p.text)
+                            .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
+                            .child(
+                                div()
+                                    .id("suggestion-menu")
+                                    .relative()
+                                    .w_full()
+                                    .max_h(theme.rems(22.5))
+                                    .rounded(px(radius))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.suggestion_scroll)
+                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .flex()
+                                    .flex_col()
+                                    .p(px(6.))
+                                    // markview: the plate hangs from a
+                                    // zero-height first row, so it paints under
+                                    // the rows and scrolls with them.
+                                    .child({
+                                        let top = self.suggestion_top.clone();
+                                        div()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(0.))
+                                            .flex_none()
+                                            .child(
+                                                gpui_kit::canvas(
+                                                    move |bounds, _, _| top.set(f32::from(bounds.origin.y)),
+                                                    |_, _, _, _| {},
+                                                )
                                                 .absolute()
+                                                .top_0()
                                                 .left_0()
-                                                .right_0()
-                                                .top(px(plate_y))
-                                                .h(px(plate_h))
-                                                .rounded(px(crate::theme::RADIUS_PILL))
-                                                .bg(p.secondary_container),
-                                        )
-                                })
-                                .children(rows),
-                        ),
+                                                .size_full(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .top(px(plate_y))
+                                                    .h(px(plate_h))
+                                                    .rounded(px(crate::theme::RADIUS_PILL))
+                                                    .bg(plate_bg),
+                                            )
+                                    })
+                                    .children(rows),
+                            ),
                         -4.,
                         cx,
                     )),

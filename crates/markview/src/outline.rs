@@ -168,10 +168,10 @@ impl Workspace {
                 .w(px(PANEL_WIDTH))
                 .h(rows_h)
                 .rounded(px(RADIUS_SHEET))
-                .occlude()
                 .child(crate::liquid_glass::glass_menu_backdrop(RADIUS_SHEET, p.dark, reveal_alpha))
                 .child(
                     v_flex()
+                        .relative()
                         .size_full()
                         .rounded(px(RADIUS_SHEET))
                         .overflow_hidden()
