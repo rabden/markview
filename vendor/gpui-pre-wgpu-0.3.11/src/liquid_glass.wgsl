@@ -435,12 +435,12 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             c = mix(c, mix(tint_rgb, toned, g.tint.w), ta);
         }
 
-        // Directional light. The near side gets a soft shade, the far side the
-        // light that was focused through the body.
-        let body = max(min(f.half * 0.95, 34.0 * G.ppp), 1.0);
+        // Tight iOS 26/27+ inner bevel depth: bare minimum (~2-3px) so inner
+        // shadow/sheen never spreads across the glass body while rim & Fresnel glare stay unchanged.
+        let body = max(min(f.half * 0.18, 3.0 * G.ppp), 1.5 * G.ppp);
         let e = 1.0 - smoothstep(0.0, body, depth);
-        c = c * (1.0 - g.inner_shadow * e * e * near * op);
-        c = mix(c, vec3f(1.0), g.inner_glow * e * e * far * op);
+        c = c * (1.0 - g.inner_shadow * 0.35 * e * e * near * op);
+        c = mix(c, vec3f(1.0), g.inner_glow * 0.25 * e * e * far * op);
 
         // Dark line just inside the outline, then the specular rim on top. Both
         // are soft profiles of the signed distance, so they stay even around
@@ -457,7 +457,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         // The end of the glass: a soft band where the surface curves away,
         // a shade darker on light glass and lighter on dark glass, so the
         // edge reads as the body turning rather than a drawn outline.
-        let band_w = max(min(g.inner_height * 0.55, f.half * 0.5), 2.0 * G.ppp);
+        let band_w = max(min(f.half * 0.18, 3.0 * G.ppp), 1.5 * G.ppp);
         let band = 1.0 - smoothstep(0.0, band_w, depth);
         let toward = mix(vec3f(0.0), vec3f(1.0), g.tint.z);
         c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
