@@ -167,6 +167,28 @@ pub enum Layout {
     Sidebar,
 }
 
+/// Which side of the title bar Linux client-side window controls sit on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowControlsPosition {
+    /// Mac-like: close / minimize / maximize on the left.
+    Left,
+    /// Current default: minimize / maximize / close on the right.
+    #[default]
+    Right,
+}
+
+/// Visual style of Linux client-side window controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowControlsStyle {
+    /// Current circular glyph buttons.
+    #[default]
+    Default,
+    /// macOS-style red / yellow / green traffic light dots.
+    TrafficLight,
+}
+
 /// Everything the look depends on, resolved from [`Settings`]: color scheme,
 /// accent, fonts, sizes, math rendering, and motion.
 #[derive(Clone, Debug)]
@@ -188,6 +210,8 @@ pub struct Appearance {
     /// Resolved (not `Option`): the system preference when unset in settings.
     pub reduce_motion: bool,
     pub layout: Layout,
+    pub window_controls_position: WindowControlsPosition,
+    pub window_controls_style: WindowControlsStyle,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +288,8 @@ pub struct Palette {
     pub reduce_motion: bool,
     /// Top bar or sidebar.
     pub layout: Layout,
+    pub window_controls_position: WindowControlsPosition,
+    pub window_controls_style: WindowControlsStyle,
 }
 
 impl Global for Palette {}
@@ -285,6 +311,8 @@ impl Default for Appearance {
             math_scale: 100,
             reduce_motion: false,
             layout: Layout::default(),
+            window_controls_position: WindowControlsPosition::default(),
+            window_controls_style: WindowControlsStyle::default(),
         }
     }
 }
@@ -370,6 +398,8 @@ impl Palette {
             math_scale: a.math_scale,
             reduce_motion: a.reduce_motion,
             layout: a.layout,
+            window_controls_position: a.window_controls_position,
+            window_controls_style: a.window_controls_style,
         }
     }
 
@@ -439,6 +469,8 @@ impl Palette {
             math_scale: a.math_scale,
             reduce_motion: a.reduce_motion,
             layout: a.layout,
+            window_controls_position: a.window_controls_position,
+            window_controls_style: a.window_controls_style,
         }
     }
 
@@ -846,6 +878,8 @@ mod tests {
             math_scale: 120,
             reduce_motion: false,
             layout: Default::default(),
+            window_controls_position: Default::default(),
+            window_controls_style: Default::default(),
         };
         for dark in [true, false] {
             let palette = if dark {

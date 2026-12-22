@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::AccentPreset;
 
-pub use markview_markdown::theme::Layout;
+pub use markview_markdown::theme::{Layout, WindowControlsPosition, WindowControlsStyle};
 
 pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
 /// gpui-notion's scale: 16px body text and 14px code, in a text column about
@@ -78,6 +78,12 @@ pub struct Settings {
     pub reduce_motion: Option<bool>,
     #[serde(default)]
     pub layout: Layout,
+    /// Linux CSD window controls placement (Left = Mac-like, Right = current).
+    #[serde(default)]
+    pub window_controls_position: WindowControlsPosition,
+    /// Linux CSD window controls visual style (Default or macOS-style TrafficLight).
+    #[serde(default)]
+    pub window_controls_style: WindowControlsStyle,
     /// Spelling underlines while editing (red), and with `grammar_check`
     /// grammar, punctuation and style too (blue). Off until turned on.
     #[serde(default)]
@@ -198,6 +204,8 @@ impl Settings {
         self.dark = None;
         self.accent = AccentPreset::default();
         self.layout = Layout::default();
+        self.window_controls_position = WindowControlsPosition::default();
+        self.window_controls_style = WindowControlsStyle::default();
         self.ui_font_size = DEFAULT_UI_FONT_SIZE;
         self.reduce_motion = None;
     }
@@ -206,6 +214,8 @@ impl Settings {
         self.dark.is_none()
             && self.accent == AccentPreset::default()
             && self.layout == Layout::default()
+            && self.window_controls_position == WindowControlsPosition::default()
+            && self.window_controls_style == WindowControlsStyle::default()
             && self.ui_font_size == DEFAULT_UI_FONT_SIZE
             && self.reduce_motion.is_none()
     }

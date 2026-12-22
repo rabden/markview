@@ -108,13 +108,83 @@ impl WindowControlKind {
 }
 
 /// Platform-native window control button for Linux CSD & Windows.
-fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoElement {
+fn window_control_button(
+    kind: WindowControlKind,
+    id_prefix: &'static str,
+    group_name: &'static str,
+    p: &Palette,
+) -> AnyElement {
     let is_windows = cfg!(target_os = "windows");
     let is_linux = cfg!(target_os = "linux");
     let is_close = matches!(kind, WindowControlKind::Close);
-    let fg = p.text_muted;
+    let traffic_light = is_linux
+        && p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight;
     let tooltip_text = kind.tooltip_text();
+    let btn_id: SharedString = format!("{id_prefix}-{}", kind.id()).into();
 
+    if traffic_light {
+        let (dot_bg, dot_border, dot_active, glyph_fg): (Hsla, Hsla, Hsla, Hsla) = match kind {
+            WindowControlKind::Close => (
+                rgb(0xff5f57).into(),
+                rgb(0xe0443e).into(),
+                rgb(0xbf4943).into(),
+                rgb(0x4d0000).into(),
+            ),
+            WindowControlKind::Minimize => (
+                rgb(0xfebc2e).into(),
+                rgb(0xd89e24).into(),
+                rgb(0xbf8e22).into(),
+                rgb(0x995700).into(),
+            ),
+            WindowControlKind::Maximize | WindowControlKind::Restore => (
+                rgb(0x28c840).into(),
+                rgb(0x1aab29).into(),
+                rgb(0x1d9730).into(),
+                rgb(0x006500).into(),
+            ),
+        };
+        return h_flex()
+            .id(btn_id)
+            .flex_none()
+            .w(px(13.))
+            .h(px(13.))
+            .rounded_full()
+            .bg(dot_bg)
+            .border_1()
+            .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .active(move |style| style.bg(dot_active))
+            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                Tooltip::new(tooltip_text).build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match kind {
+                    WindowControlKind::Minimize => window.minimize_window(),
+                    WindowControlKind::Maximize | WindowControlKind::Restore => window.zoom_window(),
+                    WindowControlKind::Close => window.remove_window(),
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.0)
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .text_color(glyph_fg)
+                    .child(Icon::new(kind.icon()).size(px(8.5))),
+            )
+            .into_any_element();
+    }
+
+    let fg = p.text_muted;
     let (rest_bg, hover_bg, hover_fg, active_bg, active_fg, icon_size) = if is_windows {
         let close_hover: Hsla = rgb(0xc42b1c).into();
         let close_active: Hsla = rgb(0xb5271a).into();
@@ -147,7 +217,7 @@ fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoEleme
     };
 
     h_flex()
-        .id(kind.id())
+        .id(btn_id)
         .flex_none()
         .items_center()
         .justify_center()
@@ -177,12 +247,17 @@ fn window_control_button(kind: WindowControlKind, p: &Palette) -> impl IntoEleme
             })
         })
         .child(Icon::new(kind.icon()).size(icon_size))
+        .into_any_element()
 }
 
-/// Platform-appropriate window controls inside the 44px sheet header.
+/// Platform-appropriate window controls inside the 44px sheet header or sidebar top.
 /// Preserves native traffic lights on macOS and avoids duplicating server-side
 /// decorations on Linux.
-fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
+fn render_window_controls(
+    id_prefix: &'static str,
+    window: &Window,
+    p: &Palette,
+) -> Option<AnyElement> {
     if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
         return None;
     }
@@ -193,28 +268,47 @@ fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
     }
 
     let is_windows = cfg!(target_os = "windows");
+    let is_linux = cfg!(target_os = "linux");
+    let on_left = is_linux
+        && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+    let traffic_light = is_linux
+        && p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight;
     let supported = window.window_controls();
-    Some(
-        h_flex()
-            .id("sidebar-window-controls")
-            .flex_none()
-            .items_center()
-            .when(is_windows, |el| el.h_full().gap(px(0.)))
-            .when(!is_windows, |el| el.gap(px(6.)))
-            .when(supported.minimize, |el| {
-                el.child(window_control_button(WindowControlKind::Minimize, p))
-            })
-            .when(supported.maximize, |el| {
-                let kind = if window.is_maximized() {
-                    WindowControlKind::Restore
-                } else {
-                    WindowControlKind::Maximize
-                };
-                el.child(window_control_button(kind, p))
-            })
-            .child(window_control_button(WindowControlKind::Close, p))
-            .into_any_element(),
-    )
+    let group_name = if id_prefix == "sidebar-top" {
+        "sidebar-top-traffic-lights"
+    } else {
+        "sidebar-header-traffic-lights"
+    };
+
+    let min_btn = supported
+        .minimize
+        .then(|| window_control_button(WindowControlKind::Minimize, id_prefix, group_name, p));
+    let max_btn = supported.maximize.then(|| {
+        let kind = if window.is_maximized() {
+            WindowControlKind::Restore
+        } else {
+            WindowControlKind::Maximize
+        };
+        window_control_button(kind, id_prefix, group_name, p)
+    });
+    let close_btn = window_control_button(WindowControlKind::Close, id_prefix, group_name, p);
+
+    let row = h_flex()
+        .id(SharedString::from(format!("{id_prefix}-window-controls")))
+        .when(traffic_light, |el| el.group(group_name))
+        .flex_none()
+        .items_center()
+        .when(is_windows, |el| el.h_full().gap(px(0.)))
+        .when(!is_windows && traffic_light, |el| el.gap(px(8.)))
+        .when(!is_windows && !traffic_light, |el| el.gap(px(6.)));
+
+    let row = if on_left {
+        row.child(close_btn).children(min_btn).children(max_btn)
+    } else {
+        row.children(min_btn).children(max_btn).child(close_btn)
+    };
+
+    Some(row.into_any_element())
 }
 
 /// Per-frame snapshot of the sidebar animation, sampled once before layout so
@@ -301,6 +395,7 @@ impl Workspace {
     pub(super) fn render_sidebar(
         &mut self,
         sidebar: SidebarFrame,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !sidebar.mounted {
@@ -332,6 +427,13 @@ impl Workspace {
         let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
         let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
 
+        let controls_on_left = cfg!(target_os = "linux")
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+        let sidebar_left_controls = if controls_on_left {
+            render_window_controls("sidebar-top", window, &p)
+        } else {
+            None
+        };
         let top = h_flex()
             .id("sidebar-top")
             .h(px(HEADER_HEIGHT))
@@ -360,6 +462,7 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
+            .children(sidebar_left_controls)
             .child(topbar_icon_button(
                 "sidebar-hide",
                 Icons::PanelLeftClose,
@@ -452,21 +555,22 @@ impl Workspace {
                     .child(
                         h_flex()
                             .id("sidebar-search-trigger")
+                            .relative()
                             .w_full()
                             .h(px(32.))
                             .px(px(12.))
                             .gap(px(9.))
                             .items_center()
                             .rounded(px(RADIUS_PILL))
-                            .bg(p.ink(if p.dark { 0.055 } else { 0.045 }))
+                            .child(crate::liquid_glass::glass_input_backdrop(16.0, p.dark, false))
                             .text_size(px(13.))
                             .text_color(p.text_faint)
                             .cursor_pointer()
                             .hover({
-                                let hover = p.element_hover;
+                                let hover = p.ink(if p.dark { 0.05 } else { 0.04 });
                                 move |style| style.bg(hover)
                             })
-                            .active(|style| style.opacity(0.86))
+                            .active(|style| style.opacity(0.88))
                             .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
                             .child(div().flex_1().min_w_0().truncate().child("Search library…"))
                             .child(
@@ -645,8 +749,17 @@ impl Workspace {
         let roomy = Self::roomy(settled_pane_w);
         let name_hover = p.element_hover;
 
-        let window_controls = render_window_controls(window, &p);
-        let pad_right = if window_controls.is_some() {
+        let controls_on_left = cfg!(target_os = "linux")
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+        let window_controls = render_window_controls("sidebar-header", window, &p);
+        let (left_controls, right_controls) = if controls_on_left {
+            // Show left controls in the main pane header only when the sidebar is collapsed/overlay
+            let left = if show_toggle_t > 0.01 { window_controls } else { None };
+            (left, None)
+        } else {
+            (None, window_controls)
+        };
+        let pad_right = if right_controls.is_some() {
             if cfg!(target_os = "windows") { 0.0 } else { 10.0 }
         } else {
             14.0
@@ -699,6 +812,7 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
+            .children(left_controls)
             .child(
                 h_flex()
                     .flex_1()
@@ -902,6 +1016,6 @@ impl Workspace {
                             }),
                     ),
             )
-            .children(window_controls)
+            .children(right_controls)
     }
 }

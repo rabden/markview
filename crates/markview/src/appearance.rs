@@ -36,7 +36,8 @@ use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
 use crate::stepper::Stepper;
 use crate::settings::{
-    self, CONTENT_WIDTHS, Layout, MD_FONT_SIZES, Settings, UI_SIZES, nearest_choice,
+    self, CONTENT_WIDTHS, Layout, MD_FONT_SIZES, Settings, UI_SIZES, WindowControlsPosition,
+    WindowControlsStyle, nearest_choice,
     nearest_size_ix,
 };
 use crate::theme::{self, AccentPreset, Palette, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER};
@@ -187,6 +188,10 @@ enum Choice {
     Scheme,
     Accent,
     Layout,
+    #[cfg(target_os = "linux")]
+    WindowControlsPosition,
+    #[cfg(target_os = "linux")]
+    WindowControlsStyle,
     // Segmented controls.
     InterfaceSize,
     Motion,
@@ -202,6 +207,18 @@ const SCHEMES: [(Option<bool>, &str, Icons); 3] = [
 const LAYOUTS: [(Layout, &str, &str, Icons); 2] = [
     (Layout::TopBar, "Top bar", "Controls along the top", Icons::PanelTop),
     (Layout::Sidebar, "Sidebar", "Files and outline at the side", Icons::PanelLeft),
+];
+
+#[cfg(target_os = "linux")]
+const WINDOW_CONTROL_POSITIONS: [(WindowControlsPosition, &str, &str, Icons); 2] = [
+    (WindowControlsPosition::Left, "Left", "Mac-like controls on the top left", Icons::PanelLeft),
+    (WindowControlsPosition::Right, "Right", "Controls on the top right", Icons::PanelTop),
+];
+
+#[cfg(target_os = "linux")]
+const WINDOW_CONTROL_STYLES: [(WindowControlsStyle, &str, &str, Icons); 2] = [
+    (WindowControlsStyle::Default, "Default", "Circular minimize, maximize and close buttons", Icons::PanelTop),
+    (WindowControlsStyle::TrafficLight, "Traffic light", "Mac-style red, yellow and green dots", Icons::Sparkles),
 ];
 
 const MOTION: [(Option<bool>, &str); 3] = [(None, "System"), (Some(false), "Full"), (Some(true), "Reduced")];
@@ -306,6 +323,10 @@ pub struct SettingsDialog {
     scheme_focus: Vec<FocusHandle>,
     accent_focus: Vec<FocusHandle>,
     layout_focus: Vec<FocusHandle>,
+    #[cfg(target_os = "linux")]
+    win_pos_focus: Vec<FocusHandle>,
+    #[cfg(target_os = "linux")]
+    win_style_focus: Vec<FocusHandle>,
     size_focus: Vec<FocusHandle>,
     motion_focus: Vec<FocusHandle>,
     width_focus: Vec<FocusHandle>,
@@ -403,6 +424,10 @@ impl SettingsDialog {
                 scheme_focus: handles(SCHEMES.len(), cx),
                 accent_focus: handles(AccentPreset::ALL.len(), cx),
                 layout_focus: handles(LAYOUTS.len(), cx),
+                #[cfg(target_os = "linux")]
+                win_pos_focus: handles(WINDOW_CONTROL_POSITIONS.len(), cx),
+                #[cfg(target_os = "linux")]
+                win_style_focus: handles(WINDOW_CONTROL_STYLES.len(), cx),
                 size_focus: handles(UI_SIZES.len(), cx),
                 motion_focus: handles(MOTION.len(), cx),
                 width_focus: handles(CONTENT_WIDTHS.len(), cx),
@@ -544,6 +569,10 @@ impl SettingsDialog {
             Choice::Scheme => &self.scheme_focus,
             Choice::Accent => &self.accent_focus,
             Choice::Layout => &self.layout_focus,
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsPosition => &self.win_pos_focus,
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsStyle => &self.win_style_focus,
             Choice::InterfaceSize => &self.size_focus,
             Choice::Motion => &self.motion_focus,
             Choice::ReadingWidth => &self.width_focus,
@@ -556,6 +585,14 @@ impl SettingsDialog {
             Choice::Scheme => settings.dark = SCHEMES[ix].0,
             Choice::Accent => settings.accent = AccentPreset::ALL[ix],
             Choice::Layout => settings.layout = LAYOUTS[ix].0,
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsPosition => {
+                settings.window_controls_position = WINDOW_CONTROL_POSITIONS[ix].0;
+            }
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsStyle => {
+                settings.window_controls_style = WINDOW_CONTROL_STYLES[ix].0;
+            }
             Choice::InterfaceSize => settings.ui_font_size = UI_SIZES[ix].0,
             Choice::Motion => settings.reduce_motion = MOTION[ix].0,
             Choice::ReadingWidth => settings.content_width = CONTENT_WIDTHS[ix].0,
@@ -1178,17 +1215,99 @@ impl SettingsDialog {
                 &p,
             )
             .into_any_element(),
-            self.card(
-                1,
-                "Window",
-                vec![
+            {
+                let mut window_rows = vec![
                     stacked_row("Layout", layout_help, layouts, &p).into_any_element(),
-                    row("Interface size", "Menus, buttons and dialogs. Documents have their own size under Reading.", ui_size, &p)
-                        .into_any_element(),
-                    row("Motion", motion_help, motion, &p).into_any_element(),
-                ],
-                &p,
-            )
+                ];
+                #[cfg(target_os = "linux")]
+                {
+                    let mut pos_cards = Vec::new();
+                    for (ix, (pos, label, _, icon)) in WINDOW_CONTROL_POSITIONS.iter().enumerate() {
+                        let preview = window_controls_miniature(
+                            *pos,
+                            s.window_controls_style,
+                            p.dark,
+                            s.accent,
+                        )
+                        .into_any_element();
+                        pos_cards.push(self.option_card(
+                            Choice::WindowControlsPosition,
+                            ix,
+                            s.window_controls_position == *pos,
+                            label,
+                            *icon,
+                            preview,
+                            window,
+                            cx,
+                        ));
+                    }
+                    let pos_group = h_flex()
+                        .id("window-controls-position-choices")
+                        .flex_wrap()
+                        .role(Role::RadioGroup)
+                        .aria_label("Window controls position")
+                        .gap(px(10.0))
+                        .children(pos_cards);
+                    let pos_help = WINDOW_CONTROL_POSITIONS
+                        .iter()
+                        .find(|(pos, ..)| *pos == s.window_controls_position)
+                        .map(|(_, _, help, _)| *help)
+                        .unwrap_or_default();
+
+                    let mut style_cards = Vec::new();
+                    for (ix, (style, label, _, icon)) in WINDOW_CONTROL_STYLES.iter().enumerate() {
+                        let preview = window_controls_miniature(
+                            s.window_controls_position,
+                            *style,
+                            p.dark,
+                            s.accent,
+                        )
+                        .into_any_element();
+                        style_cards.push(self.option_card(
+                            Choice::WindowControlsStyle,
+                            ix,
+                            s.window_controls_style == *style,
+                            label,
+                            *icon,
+                            preview,
+                            window,
+                            cx,
+                        ));
+                    }
+                    let style_group = h_flex()
+                        .id("window-controls-style-choices")
+                        .flex_wrap()
+                        .role(Role::RadioGroup)
+                        .aria_label("Window controls style")
+                        .gap(px(10.0))
+                        .children(style_cards);
+                    let style_help = WINDOW_CONTROL_STYLES
+                        .iter()
+                        .find(|(style, ..)| *style == s.window_controls_style)
+                        .map(|(_, _, help, _)| *help)
+                        .unwrap_or_default();
+
+                    window_rows.push(
+                        stacked_row("Window controls position", pos_help, pos_group, &p)
+                            .into_any_element(),
+                    );
+                    window_rows.push(
+                        stacked_row("Window controls style", style_help, style_group, &p)
+                            .into_any_element(),
+                    );
+                }
+                window_rows.push(
+                    row(
+                        "Interface size",
+                        "Menus, buttons and dialogs. Documents have their own size under Reading.",
+                        ui_size,
+                        &p,
+                    )
+                    .into_any_element(),
+                );
+                window_rows.push(row("Motion", motion_help, motion, &p).into_any_element());
+                self.card(1, "Window", window_rows, &p)
+            }
             .into_any_element(),
             self.restore_button(cx, &p, 2, "appearance", s.appearance_is_default(), {
                 let this = this.clone();
@@ -1508,6 +1627,7 @@ impl SettingsDialog {
         let filter_input = self.shortcut_input.clone();
         let search_bar = h_flex()
             .id("shortcut-filter-bar")
+            .relative()
             .flex_none()
             .h(px(40.0))
             .min_h(px(40.0))
@@ -1515,12 +1635,13 @@ impl SettingsDialog {
             .gap(px(10.0))
             .items_center()
             .rounded_full()
-            .bg(p.surface_raised)
-            .border_1()
-            .border_color(if has_query || search_focused {
-                p.accent
-            } else {
-                gpui_kit::transparent_black()
+            .child(crate::liquid_glass::glass_input_backdrop(
+                20.0,
+                p.dark,
+                has_query || search_focused,
+            ))
+            .when(has_query || search_focused, |el| {
+                el.border_1().border_color(p.accent.opacity(0.65))
             })
             .child(
                 Icon::new(Icons::Search)
@@ -2488,6 +2609,113 @@ fn layout_miniature(layout: Layout, dark: bool, accent: AccentPreset) -> impl In
             .child(page)
             .into_any_element(),
     }
+}
+
+/// A shrunken window previewing Linux window controls position (Left / Right)
+/// and style (Default circular glyphs / Mac-style Traffic lights).
+#[cfg(target_os = "linux")]
+fn window_controls_miniature(
+    position: WindowControlsPosition,
+    style: WindowControlsStyle,
+    dark: bool,
+    accent: AccentPreset,
+) -> impl IntoElement {
+    let theme = preview_palette(dark, accent);
+    let line = theme.text.opacity(0.22);
+    let strong = theme.text.opacity(0.34);
+    let btn_bg = theme.text.opacity(if dark { 0.16 } else { 0.12 });
+    let btn_glyph = theme.text.opacity(if dark { 0.55 } else { 0.48 });
+
+    let dots: AnyElement = match style {
+        WindowControlsStyle::TrafficLight => {
+            let red = div().size(px(6.5)).rounded_full().bg(rgb(0xff5f57));
+            let yellow = div().size(px(6.5)).rounded_full().bg(rgb(0xfebc2e));
+            let green = div().size(px(6.5)).rounded_full().bg(rgb(0x28c840));
+            let row = div().flex().items_center().gap(px(3.5));
+            match position {
+                WindowControlsPosition::Left => row.child(red).child(yellow).child(green).into_any_element(),
+                WindowControlsPosition::Right => row.child(yellow).child(green).child(red).into_any_element(),
+            }
+        }
+        WindowControlsStyle::Default => {
+            let glyph_btn = |is_close: bool| {
+                div()
+                    .size(px(7.5))
+                    .rounded_full()
+                    .bg(if is_close { theme.danger.opacity(0.24) } else { btn_bg })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(2.5))
+                            .rounded_full()
+                            .bg(if is_close { theme.danger.opacity(0.85) } else { btn_glyph }),
+                    )
+            };
+            let row = div().flex().items_center().gap(px(2.5));
+            match position {
+                WindowControlsPosition::Left => {
+                    row.child(glyph_btn(true)).child(glyph_btn(false)).child(glyph_btn(false)).into_any_element()
+                }
+                WindowControlsPosition::Right => {
+                    row.child(glyph_btn(false)).child(glyph_btn(false)).child(glyph_btn(true)).into_any_element()
+                }
+            }
+        }
+    };
+
+    let title_bar = div()
+        .h(px(16.0))
+        .flex_none()
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .px(px(7.0))
+        .gap(px(4.0));
+
+    let title_pill = div().w(px(30.0)).h(px(4.0)).rounded(px(2.0)).bg(strong);
+
+    let title_bar = match position {
+        WindowControlsPosition::Left => title_bar
+            .child(dots)
+            .child(div().flex_1())
+            .child(title_pill)
+            .child(div().flex_1()),
+        WindowControlsPosition::Right => title_bar
+            .child(div().flex_1())
+            .child(title_pill)
+            .child(div().flex_1())
+            .child(dots),
+    };
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme.bg)
+        .child(title_bar)
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(5.0))
+                .pt(px(9.0))
+                .child(
+                    div()
+                        .w(px(80.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(bar(0.55, strong))
+                        .child(bar(0.9, theme.accent.opacity(0.6)))
+                        .child(bar(0.75, line)),
+                ),
+        )
 }
 
 /// A shrunken window drawn in one appearance: a top strip over a page of

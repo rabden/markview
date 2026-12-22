@@ -2197,6 +2197,10 @@ impl Workspace {
         let is_linux = cfg!(target_os = "linux");
         let is_windows = cfg!(target_os = "windows");
         let supported = window.window_controls();
+        let on_left = is_linux
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+        let traffic_light = is_linux
+            && p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight;
         let rest_fg = p.text_muted;
         let hover_fg = p.text;
         let (rest_bg, hover_bg, active_bg, close_hover_bg, close_active_bg, close_fg): (
@@ -2232,6 +2236,71 @@ impl Workspace {
                              tooltip: &'static str,
                              area: WindowControlArea,
                              is_close: bool| {
+            if traffic_light {
+                let (dot_bg, dot_border, dot_active, glyph_fg): (Hsla, Hsla, Hsla, Hsla) =
+                    match area {
+                        WindowControlArea::Close => (
+                            rgb(0xff5f57).into(),
+                            rgb(0xe0443e).into(),
+                            rgb(0xbf4943).into(),
+                            rgb(0x4d0000).into(),
+                        ),
+                        WindowControlArea::Min => (
+                            rgb(0xfebc2e).into(),
+                            rgb(0xd89e24).into(),
+                            rgb(0xbf8e22).into(),
+                            rgb(0x995700).into(),
+                        ),
+                        _ => (
+                            rgb(0x28c840).into(),
+                            rgb(0x1aab29).into(),
+                            rgb(0x1d9730).into(),
+                            rgb(0x006500).into(),
+                        ),
+                    };
+                return div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .w(px(13.))
+                    .h(px(13.))
+                    .rounded_full()
+                    .bg(dot_bg)
+                    .border_1()
+                    .border_color(dot_border.opacity(if p.dark { 0.35 } else { 0.65 }))
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .active(move |style| style.bg(dot_active))
+                    .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                        Tooltip::new(tooltip).build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            WindowControlArea::Drag => {}
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.0)
+                            .group_hover("topbar-traffic-lights", |s| s.opacity(1.0))
+                            .text_color(glyph_fg)
+                            .child(Icon::new(icon).size(px(8.5))),
+                    )
+                    .into_any_element();
+            }
+
             let h_bg = if is_close { close_hover_bg } else { hover_bg };
             let a_bg = if is_close { close_active_bg } else { active_bg };
             let h_fg = if is_close { close_fg } else { hover_fg };
@@ -2269,6 +2338,7 @@ impl Workspace {
                     })
                 })
                 .child(Icon::new(icon).size(px(icon_size)))
+                .into_any_element()
         };
 
         let (max_icon, max_tooltip) = if window.is_maximized() {
@@ -2277,43 +2347,59 @@ impl Workspace {
             (gpui_kit::component::IconName::WindowMaximize, "Maximize")
         };
 
-        Some(
-            h_flex()
-                .id("window-controls")
-                .flex_none()
-                .items_center()
-                .when(is_windows, |el| el.h_full().gap(px(0.)).ml(px(4.)))
-                .when(!is_windows, |el| el.gap(px(6.)).ml(px(8.)))
-                .when(supported.minimize, |el| {
-                    el.child(make_btn(
-                        "window-minimize",
-                        gpui_kit::component::IconName::WindowMinimize,
-                        14.0,
-                        "Minimize",
-                        WindowControlArea::Min,
-                        false,
-                    ))
-                })
-                .when(supported.maximize, |el| {
-                    el.child(make_btn(
-                        "window-maximize",
-                        max_icon,
-                        14.0,
-                        max_tooltip,
-                        WindowControlArea::Max,
-                        false,
-                    ))
-                })
-                .child(make_btn(
-                    "window-close",
-                    gpui_kit::component::IconName::WindowClose,
-                    15.0,
-                    "Close",
-                    WindowControlArea::Close,
-                    true,
-                ))
-                .into_any_element(),
-        )
+        let min_btn = supported.minimize.then(|| {
+            make_btn(
+                "window-minimize",
+                gpui_kit::component::IconName::WindowMinimize,
+                14.0,
+                "Minimize",
+                WindowControlArea::Min,
+                false,
+            )
+        });
+        let max_btn = supported.maximize.then(|| {
+            make_btn(
+                "window-maximize",
+                max_icon,
+                14.0,
+                max_tooltip,
+                WindowControlArea::Max,
+                false,
+            )
+        });
+        let close_btn = make_btn(
+            "window-close",
+            gpui_kit::component::IconName::WindowClose,
+            15.0,
+            "Close",
+            WindowControlArea::Close,
+            true,
+        );
+
+        let row = h_flex()
+            .id("window-controls")
+            .when(traffic_light, |el| el.group("topbar-traffic-lights"))
+            .flex_none()
+            .items_center()
+            .when(is_windows, |el| el.h_full().gap(px(0.)).ml(px(4.)))
+            .when(!is_windows && traffic_light, |el| {
+                el.gap(px(8.))
+                    .when(on_left, |el| el.mr(px(12.)))
+                    .when(!on_left, |el| el.ml(px(10.)))
+            })
+            .when(!is_windows && !traffic_light, |el| {
+                el.gap(px(6.))
+                    .when(on_left, |el| el.mr(px(10.)))
+                    .when(!on_left, |el| el.ml(px(8.)))
+            });
+
+        let row = if on_left {
+            row.child(close_btn).children(min_btn).children(max_btn)
+        } else {
+            row.children(min_btn).children(max_btn).child(close_btn)
+        };
+
+        Some(row.into_any_element())
     }
 
     fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2331,11 +2417,24 @@ impl Workspace {
         let is_linux = cfg!(target_os = "linux");
         let is_web = cfg!(target_family = "wasm");
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+        let controls_on_left = is_linux
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
         let window_controls = Self::render_window_controls(window, &p);
-        let left_pad = if is_macos { px(80.) } else { px(14.) };
-        let right_pad = if window_controls.is_some() && cfg!(target_os = "windows") {
+        let (left_controls, right_controls) = if controls_on_left {
+            (window_controls, None)
+        } else {
+            (None, window_controls)
+        };
+        let left_pad = if is_macos {
+            px(80.)
+        } else if left_controls.is_some() {
+            px(12.)
+        } else {
+            px(14.)
+        };
+        let right_pad = if right_controls.is_some() && cfg!(target_os = "windows") {
             px(0.)
-        } else if window_controls.is_some() {
+        } else if right_controls.is_some() {
             px(10.)
         } else {
             px(14.)
@@ -2380,6 +2479,7 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
+            .children(left_controls)
             .child(
                 h_flex()
                     .id("header-drag-area")
@@ -2629,7 +2729,7 @@ impl Workspace {
                             )),
                     ),
             )
-            .children(window_controls)
+            .children(right_controls)
     }
 
     /// The recents panel on the right, opened and closed through one
@@ -4174,7 +4274,7 @@ impl Render for Workspace {
         let sidebar_frame = sidebar_layout.then(|| self.sample_sidebar(content_width, window, cx));
         let (docked_sidebar, overlay_sidebar) = match sidebar_frame {
             Some(frame) => {
-                let panel = self.render_sidebar(frame, cx);
+                let panel = self.render_sidebar(frame, window, cx);
                 if frame.overlay { (None, panel) } else { (panel, None) }
             }
             None => {

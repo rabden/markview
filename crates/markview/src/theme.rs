@@ -37,6 +37,8 @@ pub fn appearance(
         math_scale: settings::DEFAULT_MATH_SCALE,
         reduce_motion: settings.reduce_motion.unwrap_or(system_reduced_motion),
         layout: settings.layout,
+        window_controls_position: settings.window_controls_position,
+        window_controls_style: settings.window_controls_style,
     }
 }
 

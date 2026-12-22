@@ -1913,10 +1913,14 @@ impl Render for PopupMenu {
                         } else {
                             gpui::hsla(0., 0., 0., 0.08)
                         };
+                        let back_h = match self.size {
+                            Size::Small => px(22.),
+                            _ => px(28.),
+                        };
                         this.child(
                             h_flex()
                                 .id("submenu-stack-back")
-                                .min_h(px(44.))
+                                .h(back_h)
                                 .px(px(10.))
                                 .rounded(px(MENU_RADIUS - MENU_PAD))
                                 .items_center()
@@ -2027,7 +2031,7 @@ impl Render for PopupMenu {
                         .test_support()
                         .absolute()
                         .left_0()
-                        .top(px((MENU_PAD + row_top - 10.0).max(-10.0)))
+                        .top(px(row_top.max(0.0)))
                         .occlude()
                         .child(menu.clone()),
                 )

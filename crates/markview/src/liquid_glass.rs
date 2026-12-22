@@ -2297,6 +2297,67 @@ pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
     glass_button_backdrop_animated(dark, 1.0, 0.0)
 }
 
+/// Liquid Glass search / text input capsule: slight refraction, soft blur,
+/// translucent tint wash, crisp iOS 27+ specular rim, and compact drop shadow.
+pub fn glass_input_backdrop(radius: f32, dark: bool, focused: bool) -> AnyElement {
+    let darkness = if dark { 1.0 } else { 0.0 };
+
+    let surface = LiquidGlassSurface::new(move |bounds, _window| {
+        let bx = f32::from(bounds.origin.x);
+        let by = f32::from(bounds.origin.y);
+        let w = f32::from(bounds.size.width).max(1.0);
+        let h = f32::from(bounds.size.height).max(1.0);
+        let mat = Material {
+            refraction: 10.0,
+            depth: 10.0,
+            outer_refraction: 1.5,
+            outer_depth: 2.0,
+            pinch: 0.0,
+            pinch_width: 10.0,
+            sideways: 0.0,
+            dispersion: 0.0,
+            corner_dispersion: 0.0,
+            blur: 6.5,
+            magnify: 1.015,
+            light_range: (0.68, 1.0),
+            dark_range: (0.06, 0.44),
+            saturation: if dark { 1.15 } else { 1.12 },
+            rim: if focused { 0.34 } else { 0.22 },
+            rim_width: 0.85,
+            rim_base: if focused { 0.08 } else { 0.0 },
+            dark_edge: if dark { 0.36 } else { 0.28 },
+            light_spill: 0.06,
+            inner_glow: if focused { 0.065 } else { 0.045 },
+            inner_shadow: 0.0,
+            shadow: if dark { 0.14 } else { 0.09 },
+            shadow_radius: 10.0,
+            shadow_y: 3.0,
+            shadow_tint: 0.0,
+            tint: Some(if dark {
+                [0.16, 0.16, 0.19, if focused { 0.42 } else { 0.34 }]
+            } else {
+                [0.97, 0.975, 0.99, if focused { 0.56 } else { 0.46 }]
+            }),
+            tint_follow: 0.0,
+            glass_tint_response: 1.0,
+            liquidity: 0.35,
+        };
+        let shape = GlassShapeSpec {
+            center: [bx + w * 0.5, by + h * 0.5],
+            size: [w, h],
+            corner: Corner::Radius(radius.min(w * 0.5).min(h * 0.5)),
+            tint: None,
+        };
+        material_to_liquid_glass(&[shape], mat, 0.0, 1.0, darkness, if focused { 0.025 } else { 0.0 }, 0.0, None)
+    });
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(surface)
+        .into_any_element()
+}
+
 pub fn glass_menu_backdrop(radius: f32, dark: bool, presence: f32) -> AnyElement {
     let presence = presence.clamp(0.0, 1.0);
     let darkness = if dark { 1.0 } else { 0.0 };
