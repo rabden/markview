@@ -538,10 +538,6 @@ pub struct Workspace {
     /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
     /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
     mode_seg_state: std::rc::Rc<std::cell::RefCell<crate::liquid_glass::LiquidGlassSegmentedState>>,
-    /// Currently hovered topbar/panel ghost icon button id.
-    hovered_icon_btn: Option<&'static str>,
-    /// Currently pressed topbar/panel ghost icon button id.
-    pressed_icon_btn: Option<&'static str>,
     /// When the welcome screen came up, for its staggered entrance.
     welcome_since: Option<std::time::Instant>,
     /// The library's and the outline's rows, kept drawn so that a hover
@@ -746,8 +742,6 @@ impl Workspace {
             mode_seg_state: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::liquid_glass::LiquidGlassSegmentedState::default(),
             )),
-            hovered_icon_btn: None,
-            pressed_icon_btn: None,
             welcome_since: None,
             library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
@@ -2147,7 +2141,7 @@ impl Workspace {
             .on_click(on_click)
     }
 
-    /// Ghost Liquid Glass 32x32 circular icon button for topbar & panel controls:
+    /// Ghost Liquid Glass 34x34 circular icon button for topbar & panel controls:
     /// completely bare at rest (no refraction, shadow, rim, glass, blur, or fill),
     /// painting `glass_button_backdrop_animated` behind the icon on hover or press.
     #[allow(clippy::too_many_arguments)]
@@ -2160,61 +2154,79 @@ impl Workspace {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         toggled: bool,
         p: &Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_hovered = self.hovered_icon_btn == Some(id);
-        let is_pressed = self.pressed_icon_btn == Some(id);
-        let fg = if is_hovered || is_pressed {
+    ) -> AnyElement {
+        #[derive(Default)]
+        struct GhostIconBtnState {
+            hovered: bool,
+            pressed: bool,
+            btn: crate::liquid_glass::LiquidGlassButtonState,
+        }
+
+        let state = window.use_keyed_state(
+            SharedString::from(format!("workspace-ghost-btn-{id}")),
+            cx,
+            |_, _| GhostIconBtnState::default(),
+        );
+        let (is_hovered, is_pressed, scale, light, moving) = state.update(cx, |s, _| {
+            let (scale, light, moving) = s.btn.step(p.reduce_motion);
+            (s.hovered, s.pressed, scale, light, moving)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        let show_glass = is_hovered || is_pressed;
+        let fg = if show_glass {
             p.text
         } else if toggled {
             p.on_secondary_container
         } else {
             p.text_muted
         };
+        let action = Rc::new(action);
+        let state_hover = state.clone();
+        let state_down = state.clone();
+        let state_up = state.clone();
+        let state_up_out = state.clone();
+        let state_click = state.clone();
+
         // A press on the button stays with it: the title bar under it would
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
-        div()
+        let button = div()
             .id(id)
             .relative()
             .flex()
             .flex_none()
-            .w(px(32.))
-            .h(px(32.))
+            .w(px(34.))
+            .h(px(34.))
             .items_center()
             .justify_center()
             .rounded_full()
             .cursor_pointer()
             .text_color(fg)
             // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
-            .when(is_hovered || is_pressed, |el| {
+            .when(show_glass, |el| {
                 el.child(crate::liquid_glass::glass_button_backdrop_animated(
                     p.dark,
-                    if is_pressed { 0.96 } else { 1.0 },
-                    if is_pressed { 1.0 } else { 0.0 },
+                    scale,
+                    light,
                 ))
             })
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                let mut changed = false;
-                if *h {
-                    if this.hovered_icon_btn != Some(id) {
-                        this.hovered_icon_btn = Some(id);
-                        changed = true;
+            .on_hover(move |h: &bool, _, cx| {
+                let hovered = *h;
+                state_hover.update(cx, |s, cx| {
+                    if s.hovered != hovered {
+                        s.hovered = hovered;
+                        if !hovered {
+                            s.pressed = false;
+                            s.btn.set_held(false);
+                        }
+                        cx.notify();
                     }
-                } else {
-                    if this.hovered_icon_btn == Some(id) {
-                        this.hovered_icon_btn = None;
-                        changed = true;
-                    }
-                    if this.pressed_icon_btn == Some(id) {
-                        this.pressed_icon_btn = None;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    cx.notify();
-                }
-            }))
+                });
+            })
             .child(
                 div()
                     .relative()
@@ -2223,43 +2235,56 @@ impl Workspace {
                     .justify_center()
                     .child(Icon::new(icon).size(px(16.5))),
             )
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                state_down.update(cx, |s, cx| {
+                    s.pressed = true;
+                    s.btn.set_held(true);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                state_up.update(cx, |s, cx| {
+                    s.pressed = false;
+                    s.btn.set_held(false);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                state_up_out.update(cx, |s, cx| {
+                    s.pressed = false;
+                    s.btn.set_held(false);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_click(move |ev, window, cx| {
+                state_click.update(cx, |s, cx| {
+                    if s.pressed {
+                        s.pressed = false;
+                        s.btn.set_held(false);
+                        cx.notify();
+                    }
+                });
+                on_click(ev, window, cx);
+            });
+
+        // Keep managed_tooltip_at on an outer wrapper because it installs its own
+        // `.on_hover(...)`, which would otherwise overwrite the button's hover handler.
+        div()
+            .id(SharedString::from(format!("{id}-tip")))
+            .flex_none()
             .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-                let tip = Tooltip::new(tooltip);
-                let tip = match &action {
-                    Some(a) => tip.action(a.as_ref(), None),
-                    None => tip,
-                };
+                let mut tip = Tooltip::new(tooltip);
+                if let Some(a) = action.as_deref() {
+                    tip = tip.action(a, None);
+                }
                 tip.build(window, cx)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.pressed_icon_btn != Some(id) {
-                        this.pressed_icon_btn = Some(id);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.pressed_icon_btn == Some(id) {
-                        this.pressed_icon_btn = None;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.pressed_icon_btn == Some(id) {
-                        this.pressed_icon_btn = None;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_click(on_click)
+            .child(button)
+            .into_any_element()
     }
 
     /// Whether a header this wide has room for the tabs' names.
@@ -2640,6 +2665,7 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
                                 false,
                                 &p,
+                                window,
                                 cx,
                             ))
                             .child(self.ghost_icon_button(
@@ -2650,6 +2676,7 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx)),
                                 false,
                                 &p,
+                                window,
                                 cx,
                             ))
                             .when(dirty, |this| {
@@ -2661,6 +2688,7 @@ impl Workspace {
                                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                                     false,
                                     &p,
+                                    window,
                                     cx,
                                 ))
                             })
@@ -2846,6 +2874,7 @@ impl Workspace {
                                             }),
                                             self.recents_shown,
                                             &p,
+                                            window,
                                             cx,
                                         )),
                                 )
@@ -2858,6 +2887,7 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                                 false,
                                 &p,
+                                window,
                                 cx,
                             )),
                     ),
@@ -2995,6 +3025,7 @@ impl Workspace {
                                 cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
                                 false,
                                 &p,
+                                window,
                                 cx,
                             )),
                     )

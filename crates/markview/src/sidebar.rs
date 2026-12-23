@@ -28,9 +28,10 @@ const SIDEBAR_DOCK_MIN_WIDTH: f32 = 880.0;
 struct GhostIconButtonState {
     hovered: bool,
     pressed: bool,
+    btn: crate::liquid_glass::LiquidGlassButtonState,
 }
 
-/// 32×32 circular Ghost Liquid Glass icon button for sidebar topbar chrome.
+/// 34×34 circular Ghost Liquid Glass icon button for sidebar topbar chrome.
 /// Completely bare at rest; the Liquid Glass backdrop appears on hover or press.
 fn topbar_icon_button(
     id: &'static str,
@@ -47,9 +48,14 @@ fn topbar_icon_button(
         cx,
         |_, _| GhostIconButtonState::default(),
     );
-    let current = state.read(cx);
-    let show_glass = current.hovered || current.pressed;
-    let pressed = current.pressed;
+    let (hovered, pressed, scale, light, moving) = state.update(cx, |s, _| {
+        let (scale, light, moving) = s.btn.step(p.reduce_motion);
+        (s.hovered, s.pressed, scale, light, moving)
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    let show_glass = hovered || pressed;
     let fg = if show_glass { p.text } else { p.text_muted };
     let action = std::rc::Rc::new(action);
     let state_hover = state.clone();
@@ -58,12 +64,12 @@ fn topbar_icon_button(
     let state_up_out = state.clone();
     let state_click = state.clone();
 
-    h_flex()
+    let button = h_flex()
         .id(id)
         .relative()
         .flex_none()
-        .w(px(32.))
-        .h(px(32.))
+        .w(px(34.))
+        .h(px(34.))
         .items_center()
         .justify_center()
         .rounded_full()
@@ -72,9 +78,7 @@ fn topbar_icon_button(
         // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
         .when(show_glass, |el| {
             el.child(crate::liquid_glass::glass_button_backdrop_animated(
-                p.dark,
-                if pressed { 0.96 } else { 1.0 },
-                if pressed { 1.0 } else { 0.0 },
+                p.dark, scale, light,
             ))
         })
         .on_hover(move |h: &bool, _, cx| {
@@ -84,47 +88,42 @@ fn topbar_icon_button(
                     s.hovered = hovered;
                     if !hovered {
                         s.pressed = false;
+                        s.btn.set_held(false);
                     }
                     cx.notify();
                 }
             });
         })
-        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
-            let mut tip = Tooltip::new(tooltip_text);
-            if let Some(act) = action.as_deref() {
-                tip = tip.action(act, None);
-            }
-            tip.build(window, cx)
-        })
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             state_down.update(cx, |s, cx| {
-                if !s.pressed {
-                    s.pressed = true;
-                    cx.notify();
-                }
+                s.pressed = true;
+                s.btn.set_held(true);
+                cx.notify();
             });
+            window.refresh();
         })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
             state_up.update(cx, |s, cx| {
-                if s.pressed {
-                    s.pressed = false;
-                    cx.notify();
-                }
+                s.pressed = false;
+                s.btn.set_held(false);
+                cx.notify();
             });
+            window.refresh();
         })
-        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
             state_up_out.update(cx, |s, cx| {
-                if s.pressed {
-                    s.pressed = false;
-                    cx.notify();
-                }
+                s.pressed = false;
+                s.btn.set_held(false);
+                cx.notify();
             });
+            window.refresh();
         })
         .on_click(move |ev, window, cx| {
             state_click.update(cx, |s, cx| {
                 if s.pressed {
                     s.pressed = false;
+                    s.btn.set_held(false);
                     cx.notify();
                 }
             });
@@ -137,7 +136,21 @@ fn topbar_icon_button(
                 .items_center()
                 .justify_center()
                 .child(Icon::new(icon).size(px(16.5))),
-        )
+        );
+
+    // Keep managed_tooltip_at on an outer wrapper because it installs its own
+    // `.on_hover(...)`, which would otherwise overwrite the button's hover handler.
+    div()
+        .id(SharedString::from(format!("{id}-tip")))
+        .flex_none()
+        .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+            let mut tip = Tooltip::new(tooltip_text);
+            if let Some(act) = action.as_deref() {
+                tip = tip.action(act, None);
+            }
+            tip.build(window, cx)
+        })
+        .child(button)
         .into_any_element()
 }
 
