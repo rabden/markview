@@ -778,7 +778,7 @@ impl Workspace {
                             .rounded_br(corners.bottom_right)
                             .bg(hsla(0.0, 0.0, 0.0, (if p.dark { 0.45 } else { 0.18 }) * reveal))
                             .when(self.sidebar_open, |scrim| {
-                                scrim.on_mouse_down(
+                                scrim.occlude().on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, _, cx| this.close_sidebar_overlay(cx)),
                                 )
@@ -930,6 +930,7 @@ impl Workspace {
 
         h_flex()
             .id("sidebar-header")
+            .occlude()
             .flex_none()
             .w_full()
             .min_w_0()

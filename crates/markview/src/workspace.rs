@@ -1527,7 +1527,7 @@ impl Workspace {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(self.recent_menu_at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu.clone()),
+                    .child(div().occlude().child(menu.clone())),
             )
             .with_priority(20)
             .into_any_element(),
@@ -2599,6 +2599,7 @@ impl Workspace {
             .flex_none()
             .w_full()
             .h(px(HEADER_HEIGHT))
+            .occlude()
             .pl(left_pad)
             .pr(right_pad)
             .rounded_tl(corners.top_left)
@@ -3860,6 +3861,7 @@ impl Workspace {
                 .on_action(cx.listener(Self::on_palette_cancel))
                 .absolute()
                 .inset_0()
+                .occlude()
                 .rounded_tl(corners.top_left)
                 .rounded_tr(corners.top_right)
                 .rounded_bl(corners.bottom_left)
@@ -4178,6 +4180,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("doc-banner")
+                .occlude()
                 .flex_none()
                 .w_full()
                 .min_h(px(40.))
@@ -4652,7 +4655,7 @@ impl Render for Workspace {
                         ))
                         // While it fades out, clicks go through.
                         .when(open, |scrim| {
-                            scrim.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            scrim.occlude().on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.close_dialog(cx);
                                 window.refresh();
                             })

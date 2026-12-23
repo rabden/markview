@@ -2167,6 +2167,7 @@ impl Render for SettingsDialog {
 
         h_flex()
             .id("settings-dialog")
+            .occlude()
             .track_focus(&self.root_focus)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &NextSection, window, cx| this.step_section(1, true, window, cx)))

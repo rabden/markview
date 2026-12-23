@@ -586,6 +586,7 @@ fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, 
         .child({
             let p = crate::theme::Palette::current(cx);
             div()
+                .occlude()
                 .absolute()
                 .bottom(ctx.theme.rems(0.375))
                 .right(ctx.theme.rems(0.375))
@@ -718,6 +719,7 @@ fn columns_control(
             })
     };
     div()
+        .occlude()
         .absolute()
         .top(ctx.theme.rems(0.375))
         .left(ctx.theme.rems(0.375))

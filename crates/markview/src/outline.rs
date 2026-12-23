@@ -241,6 +241,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("outline-rail")
+                        .occlude()
                         .min_w(px(56.0))
                         .min_h(px(140.0))
                         .py(px(28.0))

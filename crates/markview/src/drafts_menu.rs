@@ -100,7 +100,7 @@ impl Workspace {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(self.drafts_menu_at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu.clone()),
+                    .child(div().occlude().child(menu.clone())),
             )
             .with_priority(20)
             .into_any_element(),
