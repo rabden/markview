@@ -6,8 +6,9 @@
 
 use super::history::Step;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
+    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseMoveEvent,
+    ParentElement as _, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    deferred, div, px,
 };
 
 use super::block::{BlockId, BlockRegistry};
@@ -109,6 +110,7 @@ impl NotionEditor {
             self.edit_block_text(ix, caret..caret, &typed, Some(caret_after), window, cx);
         }
         let caret = self.blocks[ix].state.read(cx).cursor();
+        self.reset_suggestion_visuals();
         self.suggestion = Some(SuggestionMenu {
             trigger,
             block: self.blocks[ix].id,
@@ -119,10 +121,14 @@ impl NotionEditor {
         cx.notify();
     }
 
-    pub fn close_suggestion_menu(&mut self, cx: &mut Context<Self>) {
+    fn reset_suggestion_visuals(&self) {
         self.suggestion_scrolled.set(None);
         self.suggestion_plate.replace(None);
         self.suggestion_spans.borrow_mut().clear();
+    }
+
+    pub fn close_suggestion_menu(&mut self, cx: &mut Context<Self>) {
+        self.reset_suggestion_visuals();
         if self.suggestion.take().is_some() {
             cx.notify();
         }
@@ -131,6 +137,7 @@ impl NotionEditor {
     /// Called after every edit: open on a fresh trigger, or re-read the query.
     pub(crate) fn sync_suggestion_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_index() else {
+            self.reset_suggestion_visuals();
             self.suggestion = None;
             return;
         };
@@ -145,19 +152,24 @@ impl NotionEditor {
                 && text[menu.start..].starts_with(trigger)
                 && menu.start < text.len();
             if !still_open {
+                self.reset_suggestion_visuals();
                 self.suggestion = None;
                 cx.notify();
                 return;
             }
             let query = text[menu.start + trigger.len_utf8()..caret].to_string();
-            if query != menu.query {
+            let query_changed = query != menu.query;
+            if query_changed {
                 menu.query = query;
                 menu.selected = 0;
             }
             // A query that matches nothing ends the menu, as the suggestion
             // plugin does, so ordinary prose is not held hostage by a `:`.
             if self.suggestion_items(cx).is_empty() {
+                self.reset_suggestion_visuals();
                 self.suggestion = None;
+            } else if query_changed {
+                self.reset_suggestion_visuals();
             }
             cx.notify();
             return;
@@ -181,6 +193,7 @@ impl NotionEditor {
             return;
         }
 
+        self.reset_suggestion_visuals();
         self.suggestion = Some(SuggestionMenu {
             trigger,
             block: id,
@@ -365,6 +378,7 @@ impl NotionEditor {
         if items.is_empty() {
             return None;
         }
+        let selected_ix = menu.selected.min(items.len() - 1);
 
         // markview: where the chosen row sits, from the rows measured on the
         // last paint. The row index is the position in `rows` below, which
@@ -378,7 +392,7 @@ impl NotionEditor {
                     row += if group.is_empty() { 1 } else { 2 };
                     group = item.group();
                 }
-                if index == menu.selected {
+                if index == selected_ix {
                     found = row;
                 }
                 row += 1;
@@ -421,7 +435,7 @@ impl NotionEditor {
                             est_y += header_h;
                             g = item.group();
                         }
-                        if index == menu.selected {
+                        if index == selected_ix {
                             break;
                         }
                         est_y += row_h;
@@ -431,12 +445,12 @@ impl NotionEditor {
                 }
             }
         };
-        let lit = |row: usize| -> f32 {
+        let lit = |row: usize, selected: bool| -> f32 {
             let Some(Some((y, h))) = self.suggestion_spans.borrow().get(row).copied() else {
-                return 0.0;
+                return if selected { 1.0 } else { 0.0 };
             };
             if h <= 0.0 || plate_h <= 0.0 {
-                return 0.0;
+                return if selected { 1.0 } else { 0.0 };
             }
             (((plate_y + plate_h).min(y + h) - plate_y.max(y)).max(0.0) / h).clamp(0.0, 1.0)
         };
@@ -479,12 +493,12 @@ impl NotionEditor {
                 );
             }
 
-            let selected = index == menu.selected;
+            let selected = index == selected_ix;
             let row_ix = rows.len();
             if selected {
                 selected_row = row_ix;
             }
-            let on = lit(row_ix);
+            let on = lit(row_ix, selected);
             let leading = match item {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
@@ -498,7 +512,7 @@ impl NotionEditor {
                     .into_any_element(),
                 SuggestionItem::Mention(mention) => div()
                     .w(theme.text_size)
-                    .text_color(p.text_muted)
+                    .text_color(mix(p.text_muted, p.text, on))
                     .child(
                         mention
                             .name
@@ -535,14 +549,44 @@ impl NotionEditor {
             .top_0()
             .left_0()
             .size_full();
+            // Build the row without `ui::menu_row`'s separate `.hover(bg)` fill:
+            // pointer movement moves the single active selection plate instead,
+            // so keyboard and hover never show two competing bright pills.
             rows.push(
-                ui::menu_row(false, cx)
+                div()
                     .relative()
                     .id(("suggestion", index))
+                    .flex_none()
+                    .h(theme.rems(2.))
+                    .px(theme.rems(0.5))
+                    .flex()
+                    .items_center()
+                    .gap(theme.rems(0.5))
+                    .rounded(px(crate::theme::RADIUS_PILL))
+                    .cursor_pointer()
+                    .text_size(theme.ui_text_size)
                     .text_color(p.text)
                     .child(leading)
                     .child(item.title())
                     .child(measure)
+                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                        let changed = if let Some(menu) = &mut this.suggestion {
+                            if menu.selected != index {
+                                menu.selected = index;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if changed {
+                            // Do not trigger scroll_to_item when the pointer selects a row,
+                            // so hovering near the edge never jumps the list under the cursor.
+                            this.suggestion_scrolled.set(Some(row_ix));
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_suggestion_item(index, window, cx)
                     }))

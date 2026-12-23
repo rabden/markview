@@ -2271,6 +2271,10 @@ impl Workspace {
                 on_click(ev, window, cx);
             });
 
+        if tooltip.is_empty() {
+            return button.into_any_element();
+        }
+
         // Keep managed_tooltip_at on an outer wrapper because it installs its own
         // `.on_hover(...)`, which would otherwise overwrite the button's hover handler.
         div()
@@ -2388,19 +2392,19 @@ impl Workspace {
                             rgb(0xff5f57).into(),
                             rgb(0xe0443e).into(),
                             rgb(0xbf4943).into(),
-                            rgb(0x4d0000).into(),
+                            rgb(0x3a0000).into(),
                         ),
                         WindowControlArea::Min => (
                             rgb(0xfebc2e).into(),
                             rgb(0xd89e24).into(),
                             rgb(0xbf8e22).into(),
-                            rgb(0x995700).into(),
+                            rgb(0x6b3800).into(),
                         ),
                         _ => (
                             rgb(0x28c840).into(),
                             rgb(0x1aab29).into(),
                             rgb(0x1d9730).into(),
-                            rgb(0x006500).into(),
+                            rgb(0x004d00).into(),
                         ),
                     };
                 return div()
@@ -2450,7 +2454,7 @@ impl Workspace {
                                         WindowControlArea::Max if is_maximized => "icons/traffic-restore.svg",
                                         _ => "icons/traffic-maximize.svg",
                                     })
-                                    .size(px(8.5))
+                                    .size(px(9.5))
                                     .text_color(glyph_fg),
                             ),
                     )
@@ -2538,12 +2542,12 @@ impl Workspace {
             .when(!is_windows && traffic_light, |el| {
                 el.gap(px(8.))
                     .when(on_left, |el| el.mr(px(12.)))
-                    .when(!on_left, |el| el.ml(px(10.)))
+                    .when(!on_left, |el| el.ml(px(14.)))
             })
             .when(!is_windows && !traffic_light, |el| {
                 el.gap(px(6.))
                     .when(on_left, |el| el.mr(px(10.)))
-                    .when(!on_left, |el| el.ml(px(8.)))
+                    .when(!on_left, |el| el.ml(px(12.)))
             });
 
         let row = if on_left {
@@ -2639,7 +2643,6 @@ impl Workspace {
                     .id("header-drag-area")
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
                     .h_full()
                     .gap(px(8.))
                     .justify_between()
@@ -3004,11 +3007,11 @@ impl Workspace {
                     .child(
                         h_flex()
                             .flex_none()
-                            .h(px(40.0))
-                            // The title lines up with the rows' icons.
-                            .pl(px(14.))
-                            .pr(px(8.))
-                            .pt(px(2.))
+                            .h(px(52.0))
+                            // Balanced concentric inset inside RADIUS_SHEET matching Settings modal.
+                            .pl(px(18.))
+                            .pr(px(10.))
+                            .pt(px(6.))
                             .justify_between()
                             .items_center()
                             .child(
@@ -3021,7 +3024,7 @@ impl Workspace {
                             .child(self.ghost_icon_button(
                                 "recents-close",
                                 Icons::X,
-                                if fits { "Hide library" } else { "Close" },
+                                "",
                                 None,
                                 cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
                                 false,

@@ -53,13 +53,13 @@ const PAD: f32 = 6.0;
 const ROW_HEIGHT: f32 = 36.0;
 const HEADER_HEIGHT: f32 = 28.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
-const PANEL_RADIUS: f32 = 28.0;
-const ROW_RADIUS: f32 = 14.0;
+const PANEL_RADIUS: f32 = RADIUS_CARD;
+const ROW_RADIUS: f32 = 12.0;
 /// Vertical inset for the scrollable viewport inside the rounded glass frame.
-/// With `PANEL_RADIUS = 28` and row `PAD = 6`, the panel curve crosses `x = 6`
-/// at `y = 28 - sqrt(28^2 - 22^2) ≈ 10.7`; `14` keeps GPUI's rectangular
-/// scroll clip strictly inside the rounded top/bottom corners.
-const SCROLL_INSET_Y: f32 = 14.0;
+/// With `PANEL_RADIUS = 18` (`RADIUS_CARD`) and row `PAD = 6`, the panel curve
+/// crosses `x = 6` at `y = 18 - sqrt(18^2 - 12^2) ≈ 4.6`; `6` keeps GPUI's
+/// rectangular scroll clip strictly inside the rounded top/bottom corners.
+const SCROLL_INSET_Y: f32 = 6.0;
 /// In a row: left text padding, trailing checkmark column, and gap.
 const ROW_PAD_X: f32 = 14.0;
 const CHECK_COLUMN: f32 = 16.0;

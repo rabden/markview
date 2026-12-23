@@ -18,10 +18,10 @@ gpui_kit::assets::icon_assets!(
 pub use gpui_kit::assets::IconName as Icons;
 
 
-const TRAFFIC_CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M3.15 3.15L8.85 8.85M8.85 3.15L3.15 8.85" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/></svg>"#;
-const TRAFFIC_MINIMIZE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.55 6H9.45" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/></svg>"#;
-const TRAFFIC_MAXIMIZE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 3.45C2.5 2.93 2.93 2.5 3.45 2.5H7.85L2.5 7.85V3.45Z" fill="currentColor"/><path d="M9.5 8.55C9.5 9.07 9.07 9.5 8.55 9.5H4.15L9.5 4.15V8.55Z" fill="currentColor"/></svg>"#;
-const TRAFFIC_RESTORE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6.25 5.75H2.2L6.25 1.7V5.75Z" fill="currentColor"/><path d="M5.75 6.25H9.8L5.75 10.3V6.25Z" fill="currentColor"/></svg>"#;
+const TRAFFIC_CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.95 2.95L9.05 9.05M9.05 2.95L2.95 9.05" stroke="currentColor" stroke-width="2.45" stroke-linecap="round"/></svg>"#;
+const TRAFFIC_MINIMIZE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.25 6H9.75" stroke="currentColor" stroke-width="2.45" stroke-linecap="round"/></svg>"#;
+const TRAFFIC_MAXIMIZE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.1 3.05C2.1 2.53 2.53 2.1 3.05 2.1H8.15L2.1 8.15V3.05Z" fill="currentColor"/><path d="M9.9 8.95C9.9 9.47 9.47 9.9 8.95 9.9H3.85L9.9 3.85V8.95Z" fill="currentColor"/></svg>"#;
+const TRAFFIC_RESTORE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6.25 5.75H1.7L6.25 1.2V5.75Z" fill="currentColor"/><path d="M5.75 6.25H10.3L5.75 10.8V6.25Z" fill="currentColor"/></svg>"#;
 
 pub struct AppAssets;
 

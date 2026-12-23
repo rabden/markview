@@ -1309,7 +1309,8 @@ impl PopupMenu {
             (Anchor::TopLeft, bounds.size.width - px(8.))
         };
 
-        let is_bottom_pos = bounds.origin.y + bounds.size.height > window.bounds().size.height;
+        let is_bottom_pos =
+            bounds.origin.y + bounds.size.height > window.viewport_size().height - px(12.);
         self.submenu_anchor = if is_bottom_pos {
             (anchor.other_side_along(gpui::Axis::Vertical), left)
         } else {
@@ -1773,10 +1774,19 @@ impl Render for PopupMenu {
         let view = cx.entity().clone();
         let items_count = self.menu_items.len();
 
-        let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-            window_half_height.min(px(450.))
-        });
+        let viewport = window.viewport_size();
+        let is_stacked_submenu = self.parent_menu.is_some() && self.stack_back_label.is_some();
+        let viewport_max_h = (viewport.height - px(24.)).max(px(160.));
+        let max_height = if is_stacked_submenu {
+            self.max_height
+                .map(|h| h.min(viewport_max_h))
+                .unwrap_or(viewport_max_h)
+        } else {
+            self.max_height.unwrap_or_else(|| {
+                let window_half_height = viewport.height * 0.5;
+                window_half_height.min(px(450.))
+            })
+        };
 
         let has_left_icon = self
             .menu_items
@@ -1788,7 +1798,6 @@ impl Render for PopupMenu {
         // unzoid/liquid-glass menu motion:
         // Root menu: EJECT (0.75/0.35) + KICK (1.0/0.14, retargets at 0.07s) + BLUR_IN (1.0/0.21).
         // Stacked submenu: accordion unroll spring (0.86/0.40) scaling Y 0.28->1.0, X 0.96->1.0.
-        let is_stacked_submenu = self.parent_menu.is_some() && self.stack_back_label.is_some();
         let has_active_submenu = self.active_submenu().is_some();
         let opened_at = *self.opened_at.get_or_insert_with(std::time::Instant::now);
         let elapsed = opened_at.elapsed().as_secs_f32();
@@ -1856,6 +1865,25 @@ impl Render for PopupMenu {
                 move |bounds, _, _| list_top.set(bounds.origin.y.as_f32())
             });
 
+        let effective_scrollable = if is_stacked_submenu {
+            let row_h = match self.size {
+                Size::Small => 22.0,
+                _ => 28.0,
+            };
+            let est_items_h: f32 = self
+                .menu_items
+                .iter()
+                .enumerate()
+                .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
+                .map(|(_, item)| if item.is_separator() { 9.0 } else { row_h })
+                .sum();
+            let header_h = row_h + 6.75;
+            let est_h = est_items_h + header_h + MENU_PAD * 2.0;
+            self.scrollable || est_h > f32::from(max_height) + 1.0
+        } else {
+            self.scrollable
+        };
+
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
@@ -1893,21 +1921,24 @@ impl Render for PopupMenu {
                 // Keep the scroll viewport inset away from the rounded glass top/bottom
                 // corner arcs because GPUI's overflow clipping is rectangular.
                 v_flex()
-                    .when(self.scrollable, |this| this.py(px(MENU_SCROLL_INSET_Y)))
+                    .when(effective_scrollable, |this| this.py(px(MENU_SCROLL_INSET_Y)))
                     .child(
                         v_flex()
                             .id("items")
-                            .when(!self.scrollable, |this| this.p(px(MENU_PAD)))
-                            .when(self.scrollable, |this| this.px(px(MENU_PAD)))
+                            .when(!effective_scrollable, |this| this.p(px(MENU_PAD)))
+                            .when(effective_scrollable, |this| this.px(px(MENU_PAD)))
                             .opacity(content_opacity)
                             .min_w(rems(8.))
                             .when_some(self.stack_parent_width, |this, w| this.min_w(w))
                             .when_some(self.min_width, |this, min_width| this.min_w(min_width))
                             .max_w(max_width)
-                            .when(self.scrollable, |this| {
-                                this.max_h(
-                                    (max_height - px(MENU_SCROLL_INSET_Y * 2.)).max(px(0.)),
-                                )
+                            .when(effective_scrollable, |this| {
+                                let scroll_h =
+                                    (max_height - px(MENU_SCROLL_INSET_Y * 2.)).max(px(0.));
+                                this.when(is_stacked_submenu, |this| {
+                                    this.h(scroll_h.max(px(40.)))
+                                })
+                                .max_h(scroll_h)
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll_handle)
                             })
@@ -2017,7 +2048,7 @@ impl Render for PopupMenu {
                     }),
                     ),
             )
-            .when(self.scrollable, |this| {
+            .when(effective_scrollable, |this| {
                 this.vertical_scrollbar(&self.scroll_handle)
             })
             .when_some(self.open_submenu_index, |this, open_ix| {
@@ -2032,12 +2063,81 @@ impl Render for PopupMenu {
                     .flatten()
                     .map(|(top, _)| top)
                     .unwrap_or(0.0);
-                let win_h = f32::from(window.window_bounds().get_bounds().size.height);
-                let parent_top = f32::from(self.bounds.origin.y);
-                let sub_items = menu.read(cx).menu_items.len() as f32;
-                let est_sub_h = (sub_items * 32.0 + 48.0).min(win_h - 24.0).max(80.0);
-                let max_local_top = (win_h - parent_top - est_sub_h - 12.0).max(0.0);
-                let clamped_top = row_top.clamp(0.0, max_local_top);
+                let win_h = f32::from(viewport.height);
+                let win_w = f32::from(viewport.width);
+                let margin = 12.0_f32;
+                let parent_top = f32::from(self.bounds.origin.y)
+                    - if effective_scrollable {
+                        MENU_SCROLL_INSET_Y
+                    } else {
+                        0.0
+                    };
+                let parent_left = f32::from(self.bounds.origin.x);
+                let parent_w = f32::from(self.bounds.size.width);
+
+                let (raw_sub_h, sub_measured_w, cur_sub_max_h) = {
+                    let sub_ref = menu.read(cx);
+                    let row_h = match sub_ref.size {
+                        Size::Small => 22.0,
+                        _ => 28.0,
+                    };
+                    let sub_items_count = sub_ref.menu_items.len();
+                    let est_items_h: f32 = sub_ref
+                        .menu_items
+                        .iter()
+                        .enumerate()
+                        .filter(|(ix, item)| !(*ix + 1 == sub_items_count && item.is_separator()))
+                        .map(|(_, item)| if item.is_separator() { 9.0 } else { row_h })
+                        .sum();
+                    let header_h = row_h + 6.75;
+                    let est_sub_h = est_items_h + header_h + MENU_PAD * 2.0;
+                    let measured_sub_h = f32::from(sub_ref.bounds.size.height);
+                    let raw_h = if measured_sub_h > 0.0 && !sub_ref.scrollable {
+                        measured_sub_h
+                    } else {
+                        est_sub_h
+                    };
+                    (
+                        raw_h,
+                        f32::from(sub_ref.bounds.size.width),
+                        sub_ref.max_height,
+                    )
+                };
+
+                let max_sub_h = (win_h - margin * 2.0).max(160.0);
+                let clamped_sub_h = raw_sub_h.min(max_sub_h);
+                let clamped_top = if self.bounds.size.height > px(0.) {
+                    let min_local_top = margin - parent_top;
+                    let max_local_top =
+                        (win_h - margin - parent_top - clamped_sub_h).max(min_local_top);
+                    row_top.clamp(min_local_top, max_local_top)
+                } else {
+                    row_top.max(0.0)
+                };
+                let avail_sub_h = if self.bounds.size.height > px(0.) {
+                    (win_h - margin - (parent_top + clamped_top))
+                        .min(max_sub_h)
+                        .max(160.0)
+                } else {
+                    max_sub_h
+                };
+                let target_max_h = Some(px(avail_sub_h));
+                if cur_sub_max_h != target_max_h {
+                    menu.update(cx, |sub, _| {
+                        sub.max_height = target_max_h;
+                    });
+                }
+
+                let est_sub_w = sub_measured_w.max(parent_w);
+                let clamped_left = if parent_w > 0.0 {
+                    let min_local_left = margin - parent_left;
+                    let max_local_left =
+                        (win_w - margin - parent_left - est_sub_w).max(min_local_left);
+                    0.0_f32.clamp(min_local_left, max_local_left)
+                } else {
+                    0.0
+                };
+
                 // Render stacked submenu directly as the last absolute child of popup-menu
                 // so it paints strictly ON TOP of the parent menu's glass backdrop and dimmed items
                 // without nested deferred() round/anchoring issues.
@@ -2046,9 +2146,9 @@ impl Render for PopupMenu {
                         .id("submenu")
                         .test_support()
                         .absolute()
-                        .left_0()
+                        .left(px(clamped_left))
                         .top(px(clamped_top))
-                        .max_h(px((win_h - 24.0).max(120.0)))
+                        .max_h(px(avail_sub_h))
                         .occlude()
                         .child(menu.clone()),
                 )
@@ -2128,12 +2228,12 @@ mod tests {
     }
 }
 
-/// unzoid/liquid-glass menu corner radius (24px) and inner padding (6px).
-const MENU_RADIUS: f32 = 24.;
+/// Unified menu corner radius (18px, matching slash menu RADIUS_CARD) and inner padding (6px).
+const MENU_RADIUS: f32 = 18.;
 const MENU_PAD: f32 = 6.;
 /// Vertical inset for the scroll viewport so rectangularly clipped rows clear
-/// the outer rounded/squircle glass corner at x = MENU_PAD (y ≈ 8.16px).
-const MENU_SCROLL_INSET_Y: f32 = 10.;
+/// the outer rounded glass corner at x = MENU_PAD (y ≈ 4.58px).
+const MENU_SCROLL_INSET_Y: f32 = 6.;
 
 /// Exact closed-form damped harmonic oscillator from unzoid/liquid-glass.
 /// Maps (elapsed_secs, damping_ratio, response) -> progress in [0, ~1+overshoot].

@@ -586,7 +586,6 @@ fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, 
         .child({
             let p = crate::theme::Palette::current(cx);
             div()
-                .occlude()
                 .absolute()
                 .bottom(ctx.theme.rems(0.375))
                 .right(ctx.theme.rems(0.375))
@@ -596,6 +595,7 @@ fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, 
                 .flex()
                 .items_center()
                 .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
                 .when(!reveal, |this| this.invisible().group_hover(group, |this| this.visible()))
                 .child(overlay_button(("image-grid-replace", at), "image-up", ctx, cx, move |window, cx| {
@@ -719,7 +719,6 @@ fn columns_control(
             })
     };
     div()
-        .occlude()
         .absolute()
         .top(ctx.theme.rems(0.375))
         .left(ctx.theme.rems(0.375))
@@ -729,6 +728,7 @@ fn columns_control(
         .items_center()
         .gap(px(2.))
         .rounded_full()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
         .text_size(ctx.theme.ui_small_text_size)
         .text_color(p.text)

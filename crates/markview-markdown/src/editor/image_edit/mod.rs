@@ -463,36 +463,55 @@ const TOOLBAR_ROOM: f32 = 420.0;
 
 /// The small toolbar in the top right corner of a selected image.
 fn image_toolbar(id: BlockId, state: ImageToolbar, editor: WeakEntity<NotionEditor>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (fg, muted, hover) = (theme.popover_foreground, theme.muted_foreground, theme.accent);
+    let p = crate::theme::Palette::current(cx);
+    let hover_bg = if p.dark {
+        gpui_kit::white().opacity(0.12)
+    } else {
+        gpui_kit::black().opacity(0.08)
+    };
+    let sep_bg = if p.dark {
+        gpui_kit::white().opacity(0.16)
+    } else {
+        gpui_kit::black().opacity(0.12)
+    };
     let button = |key: &'static str, icon: &'static str, label: &'static str, action: ImageAction| {
         let editor = editor.clone();
         div()
             .id(SharedString::from(format!("image-tool-{key}-{}", id.0)))
-            .h(px(26.))
-            .px(px(7.))
+            .h(px(24.))
+            .px(px(8.))
             .flex()
             .items_center()
-            .gap(px(5.))
-            .rounded(px(5.))
+            .gap(px(4.))
+            .rounded_full()
             .cursor_pointer()
             .text_size(px(12.))
-            .text_color(fg)
+            .text_color(p.text)
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .hover(move |s| s.bg(hover))
-            .child(super::ui::icon(icon, px(14.), muted))
+            .hover(move |s| s.bg(hover_bg))
+            .child(super::ui::icon(icon, px(13.), p.text.opacity(0.92)))
             .child(label)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
-                _ = editor.update(cx, |this, cx| this.image_action(id, action, window, cx));
                 cx.stop_propagation();
+                _ = editor.update(cx, |this, cx| this.image_action(id, action, window, cx));
             })
     };
-    let bar = super::ui::popover_surface(cx)
-        .p(px(3.))
+    let bar = div()
+        .relative()
+        .h(px(30.))
+        .px(px(3.))
         .flex()
         .items_center()
-        .gap(px(1.))
-        .when(!state.animated, |el| el.child(button("crop", "crop", "Crop", ImageAction::Crop)))
+        .gap(px(2.))
+        .rounded_full()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
+        .when(!state.animated, |el| {
+            el.child(button("crop", "crop", "Crop", ImageAction::Crop))
+                .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(sep_bg))
+        })
         .child(button("fit", "move-horizontal", "Fit width", ImageAction::FitWidth))
         .child(button("original", "image", "Original", ImageAction::Original))
         .when(state.stretched, |el| el.child(button("unstretch", "ratio", "Unstretch", ImageAction::Unstretch)))
