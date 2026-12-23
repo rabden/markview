@@ -469,7 +469,7 @@ impl BlockSpec for ImageGrid {
                 })
                 .children(rows.into_iter().map(|row| div().w_full().flex().gap(gap).children(row)))
                 .when(editable, |this| {
-                    this.child(columns_control(ctx, count, group, editor)).on_drop(
+                    this.child(columns_control(ctx, count, group, editor, cx)).on_drop(
                         move |paths: &ExternalPaths, window, cx| {
                             let paths = paths.paths().to_vec();
                             let _ = dropped.update(cx, |editor, cx| editor.add_grid_files(id, paths, None, window, cx));
@@ -583,46 +583,54 @@ fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, 
                 let _ = moved.update(cx, |editor, cx| editor.move_grid_image(id, from, at, cx));
             }
         })
-        .child(
+        .child({
+            let p = crate::theme::Palette::current(cx);
             div()
                 .absolute()
                 .top(ctx.theme.rems(0.375))
                 .right(ctx.theme.rems(0.375))
+                .h(px(30.))
+                .px(px(3.))
+                .rounded_full()
                 .flex()
-                .gap(ctx.theme.rems(0.25))
+                .items_center()
+                .gap(px(2.))
+                .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
                 .when(!reveal, |this| this.invisible().group_hover(group, |this| this.visible()))
                 .child(overlay_button(("image-grid-replace", at), "image-up", ctx, cx, move |window, cx| {
                     let _ = replace.update(cx, |editor, cx| editor.pick_grid_images(id, Some(at), window, cx));
                 }))
                 .child(overlay_button(("image-grid-remove", at), "x", ctx, cx, move |_, cx| {
                     let _ = remove.update(cx, |editor, cx| editor.remove_grid_image(id, at, cx));
-                })),
-        )
+                }))
+        })
         .into_any_element()
 }
 
-/// A small dark button over an image.
+/// A rounded ghost icon button inside an image cell's Liquid Glass pill bar.
 fn overlay_button(
     element: impl Into<ElementId>,
     icon: &'static str,
     ctx: &BlockContext,
-    _: &App,
+    cx: &App,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let p = crate::theme::Palette::current(cx);
+    let hover_bg = if p.dark {
+        gpui_kit::white().opacity(0.12)
+    } else {
+        gpui_kit::black().opacity(0.08)
+    };
     div()
         .id(element)
-        .size(ctx.theme.rems(1.5))
-        .rounded(px(6.))
-        // markview: a dark glass chip with a hairline, readable on any photo.
-        .bg(gpui_kit::black().opacity(0.5))
-        .border_1()
-        .border_color(gpui_kit::white().opacity(0.16))
-        .hover(|this| this.bg(gpui_kit::black().opacity(0.72)))
+        .size(px(24.))
+        .rounded_full()
+        .hover(move |this| this.bg(hover_bg))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
-        .child(crate::editor::ui::icon(icon, ctx.theme.rems(0.875), gpui_kit::white()))
+        .child(crate::editor::ui::icon(icon, ctx.theme.rems(0.875), p.text.opacity(0.92)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -671,21 +679,37 @@ fn columns_control(
     count: usize,
     group: SharedString,
     editor: WeakEntity<NotionEditor>,
+    cx: &App,
 ) -> AnyElement {
     let id = ctx.id;
+    let p = crate::theme::Palette::current(cx);
+    let hover_bg = if p.dark {
+        gpui_kit::white().opacity(0.12)
+    } else {
+        gpui_kit::black().opacity(0.08)
+    };
+    let sep_bg = if p.dark {
+        gpui_kit::white().opacity(0.16)
+    } else {
+        gpui_kit::black().opacity(0.12)
+    };
     let (less, more) = (editor.clone(), editor.clone());
     let step = |name: &'static str, icon: &'static str, enabled: bool, run: Box<dyn Fn(&mut App)>| {
         div()
             .id(name)
-            .size(ctx.theme.rems(1.375))
-            .rounded(px(4.))
+            .size(px(24.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .child(crate::editor::ui::icon(icon, ctx.theme.rems(0.8125), gpui_kit::white().opacity(if enabled { 1. } else { 0.35 })))
+            .child(crate::editor::ui::icon(
+                icon,
+                ctx.theme.rems(0.8125),
+                p.text.opacity(if enabled { 0.92 } else { 0.32 }),
+            ))
             .when(enabled, |this| {
                 this.cursor_pointer()
-                    .hover(|this| this.bg(gpui_kit::white().opacity(0.15)))
+                    .hover(move |this| this.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -697,14 +721,15 @@ fn columns_control(
         .absolute()
         .top(ctx.theme.rems(0.375))
         .left(ctx.theme.rems(0.375))
+        .h(px(30.))
+        .px(px(3.))
         .flex()
         .items_center()
-        .gap(ctx.theme.rems(0.125))
-        .p(px(2.))
-        .rounded(px(6.))
-        .bg(gpui_kit::black().opacity(0.6))
+        .gap(px(2.))
+        .rounded_full()
+        .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
         .text_size(ctx.theme.ui_small_text_size)
-        .text_color(gpui_kit::white())
+        .text_color(p.text)
         .when(!ctx.reveal_controls, |this| this.invisible().group_hover(group, |this| this.visible()))
         .child(step(
             "image-grid-fewer",
@@ -714,7 +739,13 @@ fn columns_control(
                 let _ = less.update(cx, |editor, cx| editor.set_grid_columns(id, count - 1, cx));
             }),
         ))
-        .child(div().px(ctx.theme.rems(0.25)).child(format!("{count} per row")))
+        .child(
+            div()
+                .px(px(6.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .child(format!("{count} per row")),
+        )
         .child(step(
             "image-grid-more",
             "plus",
@@ -723,19 +754,20 @@ fn columns_control(
                 let _ = more.update(cx, |editor, cx| editor.set_grid_columns(id, count + 1, cx));
             }),
         ))
-        .child(div().w(px(1.)).h(ctx.theme.rems(0.875)).mx(ctx.theme.rems(0.125)).bg(gpui_kit::white().opacity(0.3)))
+        .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(sep_bg))
         .child(
             div()
                 .id("image-grid-add-more")
-                .h(ctx.theme.rems(1.375))
-                .px(ctx.theme.rems(0.375))
-                .rounded(px(4.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded_full()
                 .flex()
                 .items_center()
-                .gap(ctx.theme.rems(0.25))
+                .gap(px(4.))
                 .cursor_pointer()
-                .hover(|this| this.bg(gpui_kit::white().opacity(0.15)))
-                .child(crate::editor::ui::icon("image-plus", ctx.theme.rems(0.8125), gpui_kit::white()))
+                .hover(move |this| this.bg(hover_bg))
+                .whitespace_nowrap()
+                .child(crate::editor::ui::icon("image-plus", ctx.theme.rems(0.8125), p.text.opacity(0.92)))
                 .child("Add")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {

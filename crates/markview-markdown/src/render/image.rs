@@ -22,7 +22,8 @@ use gpui_kit::prelude::*;
 use futures::AsyncReadExt as _;
 use gpui_kit::{
     AnyElement, App, Asset, Bounds, Corners, ElementId, EntityId, GlobalElementId, Image, ImageFormat, ImageSource,
-    InspectorElementId, LayoutId, Pixels, RenderImage, Resource, SharedString, Task, Window, div, img, px, relative,
+    InspectorElementId, LayoutId, Pixels, Point, RenderImage, Resource, SharedString, Size, Task, Window, div, img,
+    px, relative,
 };
 
 use crate::parse::parser::Length;
@@ -424,12 +425,13 @@ pub fn doc_image(source: ImageSource, width: Option<Length>, height: Option<Leng
     DocImage { source, width, height, radius: px(0.), fallback: None, crop: None }
 }
 
-/// An animation to paint: its frames, the one showing, and the next
-/// redraw to ask for (none while it holds still).
+/// A picture to paint directly onto the frame's bounds: its frames, the one
+/// showing, the next redraw to ask for (for animations), and its crop.
 struct Playing {
     data: Arc<RenderImage>,
     frame: usize,
     next: Option<(Rc<Clock>, Instant)>,
+    crop: Option<[f32; 4]>,
 }
 
 /// Where a picture stands.
@@ -557,28 +559,16 @@ impl Element for DocImage {
                     // a window in the background, as in a browser: a frame
                     // costs one redraw, a few times a second.
                     let moving = !cx.reduce_motion();
-                    let playing = Playing { data, frame: frame_ix, next: moving.then_some((clock, due)) };
+                    let playing = Playing { data, frame: frame_ix, next: moving.then_some((clock, due)), crop: None };
                     (frame.into_any_element(), Some(playing))
-                } else if let Some([x, y, cw, ch]) = crop {
-                    // The whole picture, scaled so the shown part fills the
-                    // box, moved so that part is the one in it.
-                    let picture = img(ImageSource::Render(data))
-                        .absolute()
-                        .left(relative(-x / cw))
-                        .top(relative(-y / ch))
-                        .w(relative(1.0 / cw))
-                        .h(relative(1.0 / ch))
-                        .object_fit(gpui_kit::ObjectFit::Fill);
-                    let frame = frame.relative().overflow_hidden().rounded(self.radius);
-                    (frame.child(picture).into_any_element(), None)
                 } else {
-                    // Given both sides it is stretched to them, as a browser
-                    // stretches an `<img>` with a width and a height.
-                    let picture = img(ImageSource::Render(data))
-                        .size_full()
-                        .rounded(self.radius)
-                        .object_fit(gpui_kit::ObjectFit::Fill);
-                    (frame.child(picture).into_any_element(), None)
+                    // Paint directly onto the frame's resolved bounds instead of
+                    // nesting a GPUI `img`, whose `request_layout` forces
+                    // `style.aspect_ratio` to the natural ratio when unset —
+                    // causing vertical inward stretches to clip instead of
+                    // squeezing and outward stretches to fight the frame height.
+                    let playing = Playing { data, frame: 0, next: None, crop };
+                    (frame.overflow_hidden().rounded(self.radius).into_any_element(), Some(playing))
                 }
             }
             Picture::Failed => match &self.fallback {
@@ -630,8 +620,21 @@ impl Element for DocImage {
     ) {
         state.child.paint(window, cx);
         if let Some(playing) = &state.playing {
+            let image_bounds = match playing.crop {
+                Some([x, y, cw, ch]) => Bounds {
+                    origin: Point {
+                        x: bounds.origin.x - bounds.size.width * (x / cw),
+                        y: bounds.origin.y - bounds.size.height * (y / ch),
+                    },
+                    size: Size {
+                        width: bounds.size.width / cw,
+                        height: bounds.size.height / ch,
+                    },
+                },
+                None => bounds,
+            };
             window
-                .paint_image(bounds, bounds, Corners::all(self.radius), playing.data.clone(), playing.frame, false)
+                .paint_image(bounds, image_bounds, Corners::all(self.radius), playing.data.clone(), playing.frame, false)
                 .ok();
         }
     }

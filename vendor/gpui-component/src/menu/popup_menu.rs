@@ -1890,18 +1890,27 @@ impl Render for PopupMenu {
                 anchor_top: is_stacked_submenu,
             })
             .child(
+                // Keep the scroll viewport inset away from the rounded glass top/bottom
+                // corner arcs because GPUI's overflow clipping is rectangular.
                 v_flex()
-                    .id("items")
-                    .p(px(MENU_PAD))
-                    .opacity(content_opacity)
-                    .min_w(rems(8.)).when_some(self.stack_parent_width, |this, w| this.min_w(w))
-                    .when_some(self.min_width, |this, min_width| this.min_w(min_width))
-                    .max_w(max_width)
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                    })
+                    .when(self.scrollable, |this| this.py(px(MENU_SCROLL_INSET_Y)))
+                    .child(
+                        v_flex()
+                            .id("items")
+                            .when(!self.scrollable, |this| this.p(px(MENU_PAD)))
+                            .when(self.scrollable, |this| this.px(px(MENU_PAD)))
+                            .opacity(content_opacity)
+                            .min_w(rems(8.))
+                            .when_some(self.stack_parent_width, |this, w| this.min_w(w))
+                            .when_some(self.min_width, |this, min_width| this.min_w(min_width))
+                            .max_w(max_width)
+                            .when(self.scrollable, |this| {
+                                this.max_h(
+                                    (max_height - px(MENU_SCROLL_INSET_Y * 2.)).max(px(0.)),
+                                )
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                            })
                     .when(is_stacked_submenu, |this| {
                         let back_label = self.stack_back_label.clone().unwrap_or_default();
                         let back_icon = self.stack_back_icon.clone();
@@ -2006,6 +2015,7 @@ impl Render for PopupMenu {
                             }
                         });
                     }),
+                    ),
             )
             .when(self.scrollable, |this| {
                 this.vertical_scrollbar(&self.scroll_handle)
@@ -2121,6 +2131,9 @@ mod tests {
 /// unzoid/liquid-glass menu corner radius (24px) and inner padding (6px).
 const MENU_RADIUS: f32 = 24.;
 const MENU_PAD: f32 = 6.;
+/// Vertical inset for the scroll viewport so rectangularly clipped rows clear
+/// the outer rounded/squircle glass corner at x = MENU_PAD (y ≈ 8.16px).
+const MENU_SCROLL_INSET_Y: f32 = 10.;
 
 /// Exact closed-form damped harmonic oscillator from unzoid/liquid-glass.
 /// Maps (elapsed_secs, damping_ratio, response) -> progress in [0, ~1+overshoot].

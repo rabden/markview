@@ -41,7 +41,7 @@ const RECENTS_CARD_WIDTH: f32 = 272.0;
 const RECENTS_CARD_INSET: f32 = 12.0;
 const RECENTS_CARD_GAP: f32 = 24.0;
 /// The card's inset below the header.
-const RECENTS_TOP_OFFSET: f32 = 12.0;
+const RECENTS_TOP_OFFSET: f32 = HEADER_HEIGHT + 8.0;
 /// The preview's own side gutters (48 px each side, gpui-notion's page padding).
 const PREVIEW_GUTTER: f32 = 96.0;
 
@@ -538,6 +538,10 @@ pub struct Workspace {
     /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
     /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
     mode_seg_state: std::rc::Rc<std::cell::RefCell<crate::liquid_glass::LiquidGlassSegmentedState>>,
+    /// Currently hovered topbar/panel ghost icon button id.
+    hovered_icon_btn: Option<&'static str>,
+    /// Currently pressed topbar/panel ghost icon button id.
+    pressed_icon_btn: Option<&'static str>,
     /// When the welcome screen came up, for its staggered entrance.
     welcome_since: Option<std::time::Instant>,
     /// The library's and the outline's rows, kept drawn so that a hover
@@ -742,6 +746,8 @@ impl Workspace {
             mode_seg_state: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::liquid_glass::LiquidGlassSegmentedState::default(),
             )),
+            hovered_icon_btn: None,
+            pressed_icon_btn: None,
             welcome_since: None,
             library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
@@ -2092,8 +2098,8 @@ impl Workspace {
         self.doc.as_ref()?.path.as_ref()?.parent().map(Path::to_path_buf)
     }
 
-    /// A 32x32 circular M3 Expressive icon button with 16.5px icon, tooltip
-    /// with optional keybinding, and toggled tonal container styling.
+    /// A 32x32 circular icon button (kept signature-compatible with `sidebar.rs`).
+    /// Completely bare at rest (no bg/border/shadow/rim — just the crisp icon).
     fn icon_button(
         id: &'static str,
         icon: Icons,
@@ -2116,6 +2122,7 @@ impl Workspace {
         // compositor's move grab swallows the click.
         div()
             .id(id)
+            .relative()
             .flex()
             .flex_none()
             .w(px(32.))
@@ -2125,11 +2132,8 @@ impl Workspace {
             .rounded_full()
             .cursor_pointer()
             .text_color(fg)
-            .when(toggled, |el| el.bg(p.secondary_container))
-            .when(!toggled, |el| {
-                el.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-                    .active(move |style| style.bg(active_bg).text_color(hover_fg))
-            })
+            .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+            .active(move |style| style.bg(active_bg).text_color(hover_fg))
             .child(Icon::new(icon).size(px(16.5)))
             .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                 let tip = Tooltip::new(tooltip);
@@ -2140,6 +2144,121 @@ impl Workspace {
                 tip.build(window, cx)
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_click)
+    }
+
+    /// Ghost Liquid Glass 32x32 circular icon button for topbar & panel controls:
+    /// completely bare at rest (no refraction, shadow, rim, glass, blur, or fill),
+    /// painting `glass_button_backdrop_animated` behind the icon on hover or press.
+    #[allow(clippy::too_many_arguments)]
+    fn ghost_icon_button(
+        &self,
+        id: &'static str,
+        icon: Icons,
+        tooltip: &'static str,
+        action: Option<Box<dyn Action>>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        toggled: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_hovered = self.hovered_icon_btn == Some(id);
+        let is_pressed = self.pressed_icon_btn == Some(id);
+        let fg = if is_hovered || is_pressed {
+            p.text
+        } else if toggled {
+            p.on_secondary_container
+        } else {
+            p.text_muted
+        };
+        // A press on the button stays with it: the title bar under it would
+        // otherwise turn the slightest jitter into a window move, and the
+        // compositor's move grab swallows the click.
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .w(px(32.))
+            .h(px(32.))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .text_color(fg)
+            // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
+            .when(is_hovered || is_pressed, |el| {
+                el.child(crate::liquid_glass::glass_button_backdrop_animated(
+                    p.dark,
+                    if is_pressed { 0.96 } else { 1.0 },
+                    if is_pressed { 1.0 } else { 0.0 },
+                ))
+            })
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let mut changed = false;
+                if *h {
+                    if this.hovered_icon_btn != Some(id) {
+                        this.hovered_icon_btn = Some(id);
+                        changed = true;
+                    }
+                } else {
+                    if this.hovered_icon_btn == Some(id) {
+                        this.hovered_icon_btn = None;
+                        changed = true;
+                    }
+                    if this.pressed_icon_btn == Some(id) {
+                        this.pressed_icon_btn = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).size(px(16.5))),
+            )
+            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                let tip = Tooltip::new(tooltip);
+                let tip = match &action {
+                    Some(a) => tip.action(a.as_ref(), None),
+                    None => tip,
+                };
+                tip.build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.pressed_icon_btn != Some(id) {
+                        this.pressed_icon_btn = Some(id);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this.pressed_icon_btn == Some(id) {
+                        this.pressed_icon_btn = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this.pressed_icon_btn == Some(id) {
+                        this.pressed_icon_btn = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_click(on_click)
     }
 
@@ -2513,7 +2632,7 @@ impl Workspace {
                             .flex_none()
                             .items_center()
                             .gap(px(2.))
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-open",
                                 Icons::FolderOpen,
                                 "Open Markdown file",
@@ -2521,8 +2640,9 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
                                 false,
                                 &p,
+                                cx,
                             ))
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-new",
                                 Icons::FilePlus,
                                 "New Markdown file",
@@ -2530,9 +2650,10 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx)),
                                 false,
                                 &p,
+                                cx,
                             ))
                             .when(dirty, |this| {
-                                this.child(Self::icon_button(
+                                this.child(self.ghost_icon_button(
                                     "header-save",
                                     Icons::Save,
                                     "Save",
@@ -2540,6 +2661,7 @@ impl Workspace {
                                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                                     false,
                                     &p,
+                                    cx,
                                 ))
                             })
                     )
@@ -2710,7 +2832,7 @@ impl Workspace {
                                         .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                                             this.recents_pressed_open = Some(this.recents_shown);
                                         }))
-                                        .child(Self::icon_button(
+                                        .child(self.ghost_icon_button(
                                             "header-recent",
                                             Icons::Library,
                                             if self.recents_shown {
@@ -2724,10 +2846,11 @@ impl Workspace {
                                             }),
                                             self.recents_shown,
                                             &p,
+                                            cx,
                                         )),
                                 )
                             })
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-settings",
                                 Icons::Settings,
                                 "Settings",
@@ -2735,6 +2858,7 @@ impl Workspace {
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                                 false,
                                 &p,
+                                cx,
                             )),
                     ),
             )
@@ -2824,13 +2948,7 @@ impl Workspace {
             .right(px(RECENTS_CARD_INSET - dx))
             .bottom(px(RECENTS_CARD_INSET))
             .w(px(RECENTS_CARD_WIDTH))
-            .flex()
-            .flex_col()
             .rounded(px(RADIUS_SHEET))
-            .bg(p.surface_overlay)
-            .overflow_hidden()
-            .shadow(p.elevation_popover())
-            .opacity(reveal)
             .occlude()
             // Over the document it is a popup: a press elsewhere dismisses
             // it. Docked, it stays until toggled.
@@ -2839,71 +2957,64 @@ impl Workspace {
                     cx.listener(|this, _, _, cx| this.close_recents_overlay(cx)),
                 )
             })
+            // Unclipped outer Liquid Glass backdrop so its drop shadow & rim render cleanly.
+            .child(crate::liquid_glass::glass_menu_backdrop(
+                RADIUS_SHEET,
+                p.dark,
+                reveal,
+            ))
             .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(40.0))
-                    // The title lines up with the rows' icons.
-                    .pl(px(14.))
-                    .pr(px(8.))
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("Library"),
-                    )
-                    .child(Self::icon_button(
-                        "recents-close",
-                        Icons::X,
-                        if fits { "Hide library" } else { "Close" },
-                        None,
-                        cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
-                        false,
-                        &p,
-                    )),
-            )
-            .child(
-                div()
-                    .id("recents-scroll-area")
+                v_flex()
                     .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if this.recents_rail.set_list_hovered(*hovered) {
-                            cx.notify();
-                        }
-                    }))
-                    .child(list)
+                    .size_full()
+                    .overflow_hidden()
+                    .rounded(px(RADIUS_SHEET))
+                    .opacity(reveal)
                     .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(14.))
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(p.surface_overlay, 0.0),
-                                linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
+                        h_flex()
+                            .flex_none()
+                            .h(px(40.0))
+                            // The title lines up with the rows' icons.
+                            .pl(px(14.))
+                            .pr(px(8.))
+                            .pt(px(2.))
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("Library"),
+                            )
+                            .child(self.ghost_icon_button(
+                                "recents-close",
+                                Icons::X,
+                                if fits { "Hide library" } else { "Close" },
+                                None,
+                                cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
+                                false,
+                                &p,
+                                cx,
                             )),
                     )
                     .child(
                         div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(14.))
-                            .bg(linear_gradient(
-                                0.0,
-                                linear_color_stop(p.surface_overlay, 0.0),
-                                linear_color_stop(p.surface_overlay.opacity(0.0), 1.0),
-                            )),
-                    )
-                    .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
+                            .id("recents-scroll-area")
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .mt(px(2.))
+                            .mb(px(8.))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if this.recents_rail.set_list_hovered(*hovered) {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(list)
+                            .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
+                    ),
             );
 
         (Some(card.into_any_element()), reserve_px)
@@ -4414,8 +4525,7 @@ impl Render for Workspace {
                             .pr(px(reserve))
                             .pb(px(16.))
                             .child(body)
-                            .children(rail)
-                            .children(recents),
+                            .children(rail),
                     )
                     // Apple ScrollEdgeEffectStyle.soft top fade using unzoid/liquid-glass
                     // ProgressiveBlur.tsx's exact 20% hold + 8-stop eased curve
@@ -4480,7 +4590,8 @@ impl Render for Workspace {
                             .right_0()
                             .child(header)
                             .children(self.render_banner(cx)),
-                    ),
+                    )
+                    .children(recents),
             )
             .children(overlay_sidebar)
             .children(drop_overlay)

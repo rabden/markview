@@ -24,22 +24,43 @@ pub(super) const SIDEBAR_WIDTH: f32 = 260.0;
 /// sidebar floats over the document as a drawer so the main pane stays usable.
 const SIDEBAR_DOCK_MIN_WIDTH: f32 = 880.0;
 
-/// 32×32 circular M3 Expressive icon button for sidebar topbar chrome.
+#[derive(Default)]
+struct GhostIconButtonState {
+    hovered: bool,
+    pressed: bool,
+}
+
+/// 32×32 circular Ghost Liquid Glass icon button for sidebar topbar chrome.
+/// Completely bare at rest; the Liquid Glass backdrop appears on hover or press.
 fn topbar_icon_button(
     id: &'static str,
     icon: Icons,
     tooltip_text: &'static str,
     action: Option<Box<dyn Action>>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
     p: &Palette,
-) -> impl IntoElement {
-    let hover = p.element_hover;
-    let active = p.element_active;
-    let fg = p.text_muted;
-    let fg_hover = p.text;
+) -> AnyElement {
+    let state = window.use_keyed_state(
+        SharedString::from(format!("topbar-ghost-btn-{id}")),
+        cx,
+        |_, _| GhostIconButtonState::default(),
+    );
+    let current = state.read(cx);
+    let show_glass = current.hovered || current.pressed;
+    let pressed = current.pressed;
+    let fg = if show_glass { p.text } else { p.text_muted };
     let action = std::rc::Rc::new(action);
+    let state_hover = state.clone();
+    let state_down = state.clone();
+    let state_up = state.clone();
+    let state_up_out = state.clone();
+    let state_click = state.clone();
+
     h_flex()
         .id(id)
+        .relative()
         .flex_none()
         .w(px(32.))
         .h(px(32.))
@@ -48,8 +69,26 @@ fn topbar_icon_button(
         .rounded_full()
         .cursor_pointer()
         .text_color(fg)
-        .hover(move |style| style.bg(hover).text_color(fg_hover))
-        .active(move |style| style.bg(active).text_color(fg_hover))
+        // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
+        .when(show_glass, |el| {
+            el.child(crate::liquid_glass::glass_button_backdrop_animated(
+                p.dark,
+                if pressed { 0.96 } else { 1.0 },
+                if pressed { 1.0 } else { 0.0 },
+            ))
+        })
+        .on_hover(move |h: &bool, _, cx| {
+            let hovered = *h;
+            state_hover.update(cx, |s, cx| {
+                if s.hovered != hovered {
+                    s.hovered = hovered;
+                    if !hovered {
+                        s.pressed = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
         .managed_tooltip_at(Placement::Bottom, move |window, cx| {
             let mut tip = Tooltip::new(tooltip_text);
             if let Some(act) = action.as_deref() {
@@ -57,9 +96,49 @@ fn topbar_icon_button(
             }
             tip.build(window, cx)
         })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .child(Icon::new(icon).size(px(16.5)))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            state_down.update(cx, |s, cx| {
+                if !s.pressed {
+                    s.pressed = true;
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            state_up.update(cx, |s, cx| {
+                if s.pressed {
+                    s.pressed = false;
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            state_up_out.update(cx, |s, cx| {
+                if s.pressed {
+                    s.pressed = false;
+                    cx.notify();
+                }
+            });
+        })
+        .on_click(move |ev, window, cx| {
+            state_click.update(cx, |s, cx| {
+                if s.pressed {
+                    s.pressed = false;
+                    cx.notify();
+                }
+            });
+            on_click(ev, window, cx);
+        })
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon).size(px(16.5))),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Copy)]
@@ -404,7 +483,7 @@ impl Workspace {
     pub(super) fn render_sidebar(
         &mut self,
         sidebar: SidebarFrame,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !sidebar.mounted {
@@ -443,6 +522,19 @@ impl Workspace {
         } else {
             None
         };
+        let entity = cx.entity().downgrade();
+        let hide_btn = topbar_icon_button(
+            "sidebar-hide",
+            Icons::PanelLeftClose,
+            "Hide sidebar",
+            Some(Box::new(ToggleSidebar)),
+            move |_, _, cx| {
+                let _ = entity.update(cx, |this, cx| this.toggle_sidebar(cx));
+            },
+            window,
+            cx,
+            &p,
+        );
         let top = h_flex()
             .id("sidebar-top")
             .h(px(HEADER_HEIGHT))
@@ -472,14 +564,7 @@ impl Workspace {
                 }
             }))
             .children(sidebar_left_controls)
-            .child(topbar_icon_button(
-                "sidebar-hide",
-                Icons::PanelLeftClose,
-                "Hide sidebar",
-                Some(Box::new(ToggleSidebar)),
-                cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-                &p,
-            ));
+            .child(hide_btn);
 
         let new_hover = crate::select::mix(p.primary_container, p.on_primary_container, 0.08);
         let new_active = crate::select::mix(p.primary_container, p.on_primary_container, 0.14);
@@ -741,7 +826,7 @@ impl Workspace {
         &self,
         sidebar: SidebarFrame,
         content_width: Pixels,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::of(cx).clone();
@@ -777,6 +862,58 @@ impl Workspace {
         let is_linux = cfg!(target_os = "linux");
         let is_macos = cfg!(target_os = "macos");
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+
+        let entity = cx.entity().downgrade();
+        let show_btn = if show_toggle_t > 0.01 {
+            let entity = entity.clone();
+            Some(topbar_icon_button(
+                "sidebar-show",
+                Icons::PanelLeftOpen,
+                "Show sidebar",
+                Some(Box::new(ToggleSidebar)),
+                move |_, _, cx| {
+                    let _ = entity.update(cx, |this, cx| this.toggle_sidebar(cx));
+                },
+                window,
+                cx,
+                &p,
+            ))
+        } else {
+            None
+        };
+        let save_btn = if dirty {
+            let entity = entity.clone();
+            Some(topbar_icon_button(
+                "sidebar-header-save",
+                Icons::Save,
+                "Save",
+                Some(Box::new(Save)),
+                move |_, window, cx| {
+                    let _ = entity.update(cx, |this, cx| this.save(false, window, cx));
+                },
+                window,
+                cx,
+                &p,
+            ))
+        } else {
+            None
+        };
+        let settings_btn = if show_toggle_t > 0.01 {
+            Some(topbar_icon_button(
+                "sidebar-header-settings",
+                Icons::Settings,
+                "Settings",
+                Some(Box::new(OpenSettings)),
+                move |_, window, cx| {
+                    let _ = entity.update(cx, |this, cx| this.open_settings(window, cx));
+                },
+                window,
+                cx,
+                &p,
+            ))
+        } else {
+            None
+        };
 
         h_flex()
             .id("sidebar-header")
@@ -829,7 +966,7 @@ impl Workspace {
                     .h_full()
                     .gap(px(10.))
                     .items_center()
-                    .when(show_toggle_t > 0.01, |this| {
+                    .when_some(show_btn, |this, btn| {
                         this.child(
                             h_flex()
                                 .flex_none()
@@ -839,14 +976,7 @@ impl Workspace {
                                 .justify_start()
                                 .overflow_hidden()
                                 .opacity(show_toggle_t)
-                                .child(topbar_icon_button(
-                                    "sidebar-show",
-                                    Icons::PanelLeftOpen,
-                                    "Show sidebar",
-                                    Some(Box::new(ToggleSidebar)),
-                                    cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-                                    &p,
-                                )),
+                                .child(btn),
                         )
                     })
                     .child(
@@ -988,21 +1118,11 @@ impl Workspace {
                                         .child(format!("~{mins} min · {words} w")),
                                 )
                             })
-                            .when(dirty, |this| {
-                                this.child(Self::icon_button(
-                                    "sidebar-header-save",
-                                    Icons::Save,
-                                    "Save",
-                                    Some(Box::new(Save)),
-                                    cx.listener(|this, _, window, cx| this.save(false, window, cx)),
-                                    false,
-                                    &p,
-                                ))
-                            })
+                            .when_some(save_btn, |this, btn| this.child(btn))
                             .when(self.doc.is_some(), |this| {
                                 this.child(self.mode_tabs(roomy, window, cx))
                             })
-                            .when(show_toggle_t > 0.01, |this| {
+                            .when_some(settings_btn, |this, btn| {
                                 this.child(
                                     h_flex()
                                         .flex_none()
@@ -1012,14 +1132,7 @@ impl Workspace {
                                         .justify_end()
                                         .overflow_hidden()
                                         .opacity(show_toggle_t)
-                                        .child(topbar_icon_button(
-                                            "sidebar-header-settings",
-                                            Icons::Settings,
-                                            "Settings",
-                                            Some(Box::new(OpenSettings)),
-                                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                                            &p,
-                                        )),
+                                        .child(btn),
                                 )
                             }),
                     ),

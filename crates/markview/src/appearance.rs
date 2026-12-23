@@ -310,10 +310,14 @@ pub struct SettingsDialog {
     /// Persistent spring and drag states for each Liquid Glass Switch, keyed by id.
     switch_states: RefCell<std::collections::HashMap<&'static str, Rc<RefCell<LiquidGlassSwitchState>>>>,
     close_btn_state: Rc<RefCell<LiquidGlassButtonState>>,
-    /// Persistent spring and drag states for the 3 Liquid Glass segmented controls.
+    /// Persistent spring and drag states for the Liquid Glass segmented controls.
     size_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
     motion_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
     width_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
+    #[cfg(target_os = "linux")]
+    win_pos_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
+    #[cfg(target_os = "linux")]
+    win_style_seg_state: Rc<RefCell<LiquidGlassSegmentedState>>,
     /// Each option card's selection, 0 to 1, so the ring and tint grow in
     /// and fade out instead of popping.
     card_marks: RefCell<std::collections::HashMap<String, Spring>>,
@@ -419,6 +423,10 @@ impl SettingsDialog {
                 size_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 motion_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 width_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
+                #[cfg(target_os = "linux")]
+                win_pos_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
+                #[cfg(target_os = "linux")]
+                win_style_seg_state: Rc::new(RefCell::new(LiquidGlassSegmentedState::default())),
                 card_marks: RefCell::new(Default::default()),
                 restore_armed: Default::default(),
                 restore_epoch: Default::default(),
@@ -825,7 +833,11 @@ impl SettingsDialog {
             Choice::InterfaceSize => self.size_seg_state.clone(),
             Choice::Motion => self.motion_seg_state.clone(),
             Choice::ReadingWidth => self.width_seg_state.clone(),
-            _ => self.size_seg_state.clone(),
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsPosition => self.win_pos_seg_state.clone(),
+            #[cfg(target_os = "linux")]
+            Choice::WindowControlsStyle => self.win_style_seg_state.clone(),
+            _ => unreachable!("non-segmented choice {choice:?}"),
         }
     }
 
@@ -1964,7 +1976,8 @@ impl SettingsDialog {
     }
 }
 
-const SETTINGS_RAIL_INSET: f32 = 20.0;
+const SETTINGS_RAIL_TOP_INSET: f32 = 62.0;
+const SETTINGS_RAIL_BOTTOM_INSET: f32 = 20.0;
 
 impl scrollbar::ScrollRailHost for SettingsDialog {
     fn rail_bar(&mut self) -> &mut ScrollbarState {
@@ -1979,7 +1992,9 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let scroll = self.rail_scroll()?;
         self.rail_bar().note_scroll(&scroll);
         let bounds = scroll.bounds();
-        let viewport = (f32::from(bounds.size.height) - SETTINGS_RAIL_INSET * 2.0).max(0.0);
+        let viewport =
+            (f32::from(bounds.size.height) - SETTINGS_RAIL_TOP_INSET - SETTINGS_RAIL_BOTTOM_INSET)
+                .max(0.0);
         let max_scroll = f32::from(scroll.max_offset().y).max(0.0);
         let current_scroll = (-f32::from(scroll.offset().y)).clamp(0.0, max_scroll);
         scrollbar::Metrics::from_viewport(viewport, max_scroll, current_scroll)
@@ -1989,7 +2004,7 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let Some(metrics) = self.rail_metrics() else {
             return false;
         };
-        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_INSET);
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET);
         self.rail_bar().begin_press(&metrics, track_top, pointer_y);
         self.rail_drag_to(pointer_y)
     }
@@ -1998,7 +2013,7 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let Some(metrics) = self.rail_metrics() else {
             return false;
         };
-        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_INSET);
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET);
         let Some(fraction) = self.rail_bar().drag_target(&metrics, track_top, pointer_y) else {
             return false;
         };
@@ -2227,8 +2242,8 @@ impl Render for SettingsDialog {
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
                         div()
                             .absolute()
-                            .top(px(62.0))
-                            .bottom(px(SETTINGS_RAIL_INSET))
+                            .top(px(SETTINGS_RAIL_TOP_INSET))
+                            .bottom(px(SETTINGS_RAIL_BOTTOM_INSET))
                             .right(px(6.0))
                             .w(px(scrollbar::HIT_WIDTH))
                             .child(rail)

@@ -55,6 +55,11 @@ const HEADER_HEIGHT: f32 = 28.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const PANEL_RADIUS: f32 = 28.0;
 const ROW_RADIUS: f32 = 14.0;
+/// Vertical inset for the scrollable viewport inside the rounded glass frame.
+/// With `PANEL_RADIUS = 28` and row `PAD = 6`, the panel curve crosses `x = 6`
+/// at `y = 28 - sqrt(28^2 - 22^2) ≈ 10.7`; `14` keeps GPUI's rectangular
+/// scroll clip strictly inside the rounded top/bottom corners.
+const SCROLL_INSET_Y: f32 = 14.0;
 /// In a row: left text padding, trailing checkmark column, and gap.
 const ROW_PAD_X: f32 = 14.0;
 const CHECK_COLUMN: f32 = 16.0;
@@ -460,23 +465,25 @@ impl Select {
         let measured_panel_w = NAME_X + widest_row + ROW_PAD_X + PAD + 8.0;
         let trigger_panel_w = trigger.size.width.as_f32() + (NAME_X - TRIGGER_PAD_X) + 14.0;
         let width = measured_panel_w.max(trigger_panel_w).max(200.0).min(avail_w);
-        let current_top = self.row_top(self.opened_with);
+        let current_top = self.row_top(self.opened_with) + if scrolls { SCROLL_INSET_Y - PAD } else { 0.0 };
         let mut left = trigger.origin.x.as_f32() + TRIGGER_PAD_X - NAME_X;
         left = left.clamp(min_x, (max_x - width).max(min_x));
         let wanted_top = trigger.origin.y.as_f32() + (TRIGGER_HEIGHT - ROW_HEIGHT) / 2.0 - current_top;
         let top = wanted_top.clamp(min_y, (max_y - panel_h).max(min_y));
 
         // The unfold: a band around the chosen row opening up and down to the
-        // whole list. Clamp spring overshoot so height never spills past panel_h.
+        // whole list (for both scrolling and non-scrolling lists). Clamp spring
+        // overshoot so height never spills past panel_h.
         let reveal_clamped = reveal.clamp(0.0, 1.0);
         let row_at = current_top.clamp(0.0, (panel_h - ROW_HEIGHT).max(0.0));
-        let (clip_top, clip_bottom) = if scrolls {
-            (0.0, panel_h)
-        } else {
-            let lerp = |a: f32, b: f32| a + (b - a) * reveal_clamped;
-            (lerp(row_at, 0.0).max(0.0), lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h))
-        };
-        let alpha = (reveal * 2.5).clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * reveal_clamped;
+        let (clip_top, clip_bottom) = (
+            lerp(row_at, 0.0).max(0.0),
+            lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h),
+        );
+        let panel_height = (clip_bottom - clip_top).max(0.0);
+        let panel_radius = PANEL_RADIUS.min(panel_height * 0.5);
+        let alpha = (reveal * 1.6).clamp(0.0, 1.0);
 
         let hairline = p.floating_border();
         let shadow = p
@@ -495,7 +502,9 @@ impl Select {
         };
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(div().flex_none().h(px(PAD)).into_any_element());
+        if !scrolls {
+            rows.push(div().flex_none().h(px(PAD)).into_any_element());
+        }
         for entry in &self.entries {
             match entry {
                 Entry::Header(label) => rows.push(
@@ -597,8 +606,12 @@ impl Select {
                 }
             }
         }
-        rows.push(div().flex_none().h(px(PAD)).into_any_element());
+        if !scrolls {
+            rows.push(div().flex_none().h(px(PAD)).into_any_element());
+        }
 
+        let scroll_viewport_h = (panel_h - SCROLL_INSET_Y * 2.0).max(0.0);
+        let scroll_inset_y = SCROLL_INSET_Y.min(panel_height * 0.5);
         let trigger_bounds = self.trigger.clone();
         let list = div()
             .id(SharedString::from(format!("{}-list", self.id)))
@@ -608,7 +621,7 @@ impl Select {
             .flex_col()
             .w(px(width))
             .mt(px(-clip_top))
-            .when(scrolls, |el| el.h(px(panel_h)).overflow_y_scroll().track_scroll(&self.scroll))
+            .when(scrolls, |el| el.h(px(scroll_viewport_h)).overflow_y_scroll().track_scroll(&self.scroll))
             .children(rows);
 
         let _ = shadow;
@@ -617,9 +630,9 @@ impl Select {
             .relative()
             .occlude()
             .w(px(width))
-            .h(px((clip_bottom - clip_top).max(0.0)))
+            .h(px(panel_height))
             .mt(px(clip_top))
-            .rounded(px(PANEL_RADIUS))
+            .rounded(px(panel_radius))
             .opacity(alpha)
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 // A press on the trigger toggles it itself.
@@ -627,12 +640,13 @@ impl Select {
                     this.close(cx);
                 }
             }))
-            .child(crate::liquid_glass::glass_menu_backdrop(PANEL_RADIUS, p.dark, alpha))
+            .child(crate::liquid_glass::glass_menu_backdrop(panel_radius, p.dark, alpha))
             .child(
                 div()
                     .size_full()
                     .overflow_hidden()
-                    .rounded(px(PANEL_RADIUS))
+                    .rounded(px(panel_radius))
+                    .when(scrolls, |el| el.py(px(scroll_inset_y)))
                     .child(list),
             );
 
