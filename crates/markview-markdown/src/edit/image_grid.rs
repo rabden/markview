@@ -9,7 +9,9 @@
 //! The images flow left to right, row by row, `columns` to a row. A grid
 //! nobody edited is written back byte for byte, like any other block.
 
+use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -368,23 +370,51 @@ impl NotionEditor {
 
 // --------------------------------------------------------------------- block
 
-/// The payload of an image dragged to another place in its grid.
-#[derive(Clone)]
-struct DraggedGridImage {
-    block: BlockId,
-    at: usize,
+#[derive(Default)]
+struct GridDragState {
+    grid_origin: Point<Pixels>,
+    cell_bounds: Vec<Bounds<Pixels>>,
+    active: Option<ActiveGridDrag>,
+}
+
+struct ActiveGridDrag {
+    from: usize,
+    start_pos: Point<Pixels>,
+    cursor_pos: Point<Pixels>,
+    dragging: bool,
+    /// Hovered cell index and whether insertion is on its right edge (`true`) or left edge (`false`).
+    target: Option<(usize, bool)>,
     source: ImageSource,
 }
 
-impl Render for DraggedGridImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(120.))
-            .opacity(0.85)
-            .rounded(px(6.))
-            .shadow_lg()
-            .child(crate::render::image::doc_image(self.source.clone(), Some(crate::parse::parser::Length::Px(120.)), None).radius(px(6.)))
+/// Given `from`, hovered cell `hover_ix`, and `insert_after` (right half = true, left half = false),
+/// returns `Some(to)` for `move_grid_image(id, from, to)`, or `None` if dropping here is a no-op.
+fn compute_drop_index(from: usize, hover_ix: usize, insert_after: bool) -> Option<usize> {
+    let slot = if insert_after { hover_ix + 1 } else { hover_ix };
+    if slot == from || slot == from + 1 {
+        return None;
     }
+    Some(if slot > from { slot - 1 } else { slot })
+}
+
+fn resolve_target(cursor: Point<Pixels>, bounds: &[Bounds<Pixels>]) -> Option<(usize, bool)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, b) in bounds.iter().enumerate() {
+        if f32::from(b.size.width) <= 0.0 || f32::from(b.size.height) <= 0.0 {
+            continue;
+        }
+        if b.contains(&cursor) {
+            return Some((i, cursor.x > b.center().x));
+        }
+        let center = b.center();
+        let dx = f32::from(cursor.x - center.x);
+        let dy = f32::from(cursor.y - center.y);
+        let dist_sq = dx * dx + dy * dy;
+        if dist_sq <= 180.0 * 180.0 && best.map_or(true, |(_, d)| dist_sq < d) {
+            best = Some((i, dist_sq));
+        }
+    }
+    best.map(|(i, _)| (i, cursor.x > bounds[i].center().x))
 }
 
 pub struct ImageGrid;
@@ -407,7 +437,7 @@ impl BlockSpec for ImageGrid {
         BlockLayout { margin_top: theme.section_gap, ..BlockLayout::new(theme) }
     }
 
-    fn render_body(&self, ctx: &BlockContext, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    fn render_body(&self, ctx: &BlockContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let list = images(ctx.attrs);
         if list.is_empty() {
             return Some(empty_grid(ctx, cx));
@@ -418,6 +448,37 @@ impl BlockSpec for ImageGrid {
         let base = ctx.attrs.extra(BASE).map(|b| b.to_string());
         let gap = ctx.theme.rems(0.5);
         let group: SharedString = format!("image-grid-{}", id.0).into();
+        let drag_state: Rc<RefCell<GridDragState>> = window
+            .use_keyed_state(
+                SharedString::from(format!("image-grid-drag-{}", id.0)),
+                cx,
+                |_, _| Rc::new(RefCell::new(GridDragState::default())),
+            )
+            .read(cx)
+            .clone();
+
+        let (is_dragging, drag_from, drop_indicator, preview) = {
+            let mut st = drag_state.borrow_mut();
+            st.cell_bounds.resize(list.len(), Bounds::default());
+            if st.active.as_ref().is_some_and(|a| a.from >= list.len()) {
+                st.active = None;
+            }
+            match st.active.as_ref().filter(|a| a.dragging) {
+                Some(active) => {
+                    let indicator = active.target.filter(|&(hover_ix, insert_after)| {
+                        compute_drop_index(active.from, hover_ix, insert_after).is_some()
+                    });
+                    (
+                        true,
+                        Some(active.from),
+                        indicator,
+                        Some((active.source.clone(), active.cursor_pos, st.grid_origin)),
+                    )
+                }
+                None => (false, None, None, None),
+            }
+        };
+
         // Images take a set width (GPUI sizes an image by its own pixels
         // when given only a share of a row), so the columns are worked out
         // here from the text column.
@@ -426,7 +487,20 @@ impl BlockSpec for ImageGrid {
         let mut slots: Vec<AnyElement> = list
             .iter()
             .enumerate()
-            .map(|(at, image)| grid_cell(ctx, at, width, display_source(&image.src, base.as_deref()), cx))
+            .map(|(at, image)| {
+                let indicator = drop_indicator.and_then(|(hover_ix, after)| (hover_ix == at).then_some(after));
+                grid_cell(
+                    ctx,
+                    at,
+                    width,
+                    display_source(&image.src, base.as_deref()),
+                    &drag_state,
+                    is_dragging,
+                    drag_from == Some(at),
+                    indicator,
+                    cx,
+                )
+            })
             .collect();
         // An empty place at the end of the last row offers to add more;
         // a full grid takes no extra row for it, so editing never moves
@@ -444,6 +518,32 @@ impl BlockSpec for ImageGrid {
 
         let editor = ctx.editor.clone();
         let dropped = ctx.editor.clone();
+        let origin_state = drag_state.clone();
+        let move_state = drag_state.clone();
+        let up_state = drag_state.clone();
+        let up_out_state = drag_state.clone();
+        let up_editor = ctx.editor.clone();
+        let up_out_editor = ctx.editor.clone();
+        fn finish_drag(
+            id: BlockId,
+            state: &Rc<RefCell<GridDragState>>,
+            ed: &WeakEntity<NotionEditor>,
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            let active = state.borrow_mut().active.take();
+            if let Some(active) = active {
+                if active.dragging {
+                    if let Some((hover_ix, insert_after)) = active.target {
+                        if let Some(to) = compute_drop_index(active.from, hover_ix, insert_after) {
+                            let _ = ed.update(cx, |editor, cx| editor.move_grid_image(id, active.from, to, cx));
+                        }
+                    }
+                    window.refresh();
+                }
+            }
+        }
+
         Some(
             div()
                 .id(("image-grid", id.0 as usize))
@@ -453,6 +553,19 @@ impl BlockSpec for ImageGrid {
                 .flex()
                 .flex_col()
                 .gap(gap)
+                .when(is_dragging, |this| this.cursor_grabbing())
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            origin_state.borrow_mut().grid_origin = bounds.origin;
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
                 // The selected grid's ring, around it and taking no room.
                 .when(ctx.selected, |this| {
                     this.child(
@@ -469,11 +582,66 @@ impl BlockSpec for ImageGrid {
                 })
                 .children(rows.into_iter().map(|row| div().w_full().flex().gap(gap).children(row)))
                 .when(editable, |this| {
-                    this.child(columns_control(ctx, count, group, editor, cx)).on_drop(
-                        move |paths: &ExternalPaths, window, cx| {
-                            let paths = paths.paths().to_vec();
-                            let _ = dropped.update(cx, |editor, cx| editor.add_grid_files(id, paths, None, window, cx));
-                        },
+                    this.when(!is_dragging, |this| {
+                        this.child(columns_control(ctx, count, group, editor, cx))
+                    })
+                    .on_mouse_move(move |ev: &MouseMoveEvent, window, _cx| {
+                        let mut st = move_state.borrow_mut();
+                        let needs_refresh = if let Some(active) = st.active.as_mut() {
+                            active.cursor_pos = ev.position;
+                            if !active.dragging {
+                                let dx = f32::from(ev.position.x - active.start_pos.x);
+                                let dy = f32::from(ev.position.y - active.start_pos.y);
+                                if dx * dx + dy * dy > 25.0 {
+                                    active.dragging = true;
+                                }
+                            }
+                            active.dragging
+                        } else {
+                            false
+                        };
+                        if needs_refresh {
+                            let target = resolve_target(ev.position, &st.cell_bounds);
+                            if let Some(active) = st.active.as_mut() {
+                                active.target = target;
+                            }
+                            window.refresh();
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+                        finish_drag(id, &up_state, &up_editor, window, cx);
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+                        finish_drag(id, &up_out_state, &up_out_editor, window, cx);
+                    })
+                    .on_drop(move |paths: &ExternalPaths, window, cx| {
+                        let paths = paths.paths().to_vec();
+                        let _ = dropped.update(cx, |editor, cx| editor.add_grid_files(id, paths, None, window, cx));
+                    })
+                })
+                .when_some(preview, |this, (source, cursor_pos, grid_origin)| {
+                    let lx = cursor_pos.x - grid_origin.x - px(64.);
+                    let ly = cursor_pos.y - grid_origin.y - px(44.);
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(lx)
+                            .top(ly)
+                            .w(px(128.))
+                            .rounded(ctx.theme.radius)
+                            .overflow_hidden()
+                            .opacity(0.92)
+                            .border_1()
+                            .border_color(cx.theme().primary.opacity(0.6))
+                            .shadow_xl()
+                            .child(
+                                crate::render::image::doc_image(
+                                    source,
+                                    Some(crate::parse::parser::Length::Px(128.)),
+                                    None,
+                                )
+                                .radius(ctx.theme.radius),
+                            ),
                     )
                 })
                 .into_any_element(),
@@ -533,22 +701,37 @@ fn empty_grid(ctx: &BlockContext, cx: &App) -> AnyElement {
 }
 
 /// One image. While editing, hovering shows replace and remove buttons,
-/// and dragging it onto another image moves it there.
-fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, cx: &App) -> AnyElement {
+/// and dragging it reorders the grid.
+#[allow(clippy::too_many_arguments)]
+fn grid_cell(
+    ctx: &BlockContext,
+    at: usize,
+    width: Pixels,
+    source: ImageSource,
+    drag_state: &Rc<RefCell<GridDragState>>,
+    is_dragging: bool,
+    is_drag_source: bool,
+    drop_after: Option<bool>,
+    cx: &App,
+) -> AnyElement {
     let id = ctx.id;
     let group: SharedString = format!("image-grid-{}-{at}", id.0).into();
-    let cell = div()
-        .id(("image-grid-cell", at))
-        .group(group.clone())
-        .relative()
-        .flex_none()
-        .w(width)
+    let image_content = div()
+        .w_full()
+        .when(is_drag_source, |this| this.opacity(0.32))
         // markview: drawn like every other document image (one loader, and
         // let go when the document closes).
         .child(
             crate::render::image::doc_image(source.clone(), Some(crate::parse::parser::Length::Px(f32::from(width))), None)
                 .radius(ctx.theme.radius),
         );
+    let cell = div()
+        .id(SharedString::from(format!("image-grid-{}-cell-{at}", id.0)))
+        .group(group.clone())
+        .relative()
+        .flex_none()
+        .w(width)
+        .child(image_content);
     if !ctx.editable {
         // markview: reading, a click opens the image large.
         return crate::editor::lightbox::zoomable(
@@ -559,51 +742,102 @@ fn grid_cell(ctx: &BlockContext, at: usize, width: Pixels, source: ImageSource, 
             ctx.editor.clone(),
         );
     }
-    let (replace, remove, moved) = (ctx.editor.clone(), ctx.editor.clone(), ctx.editor.clone());
+    let (replace, remove) = (ctx.editor.clone(), ctx.editor.clone());
     let reveal = ctx.reveal_controls;
-    cell.cursor_grab()
+    let bounds_state = drag_state.clone();
+    let down_state = drag_state.clone();
+    let source_for_drag = source.clone();
+    cell.when(!is_dragging, |this| this.cursor_grab())
+        .when(is_dragging, |this| this.cursor_grabbing())
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    let mut st = bounds_state.borrow_mut();
+                    if at < st.cell_bounds.len() {
+                        st.cell_bounds[at] = bounds;
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         // Ahead of the page, which would start selecting text.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_drag(DraggedGridImage { block: id, at, source }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-        // markview: the image a dragged one would trade places with dims a
-        // little and takes an accent outline.
-        .drag_over::<DraggedGridImage>({
-            let accent = cx.theme().ring;
-            move |style, dragged, _, _| {
-                if dragged.block == id && dragged.at != at {
-                    style.opacity(0.7).border_2().border_color(accent).rounded(px(8.))
-                } else {
-                    style
-                }
-            }
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            let mut st = down_state.borrow_mut();
+            st.active = Some(ActiveGridDrag {
+                from: at,
+                start_pos: ev.position,
+                cursor_pos: ev.position,
+                dragging: false,
+                target: None,
+                source: source_for_drag.clone(),
+            });
+            window.refresh();
         })
-        .on_drop(move |dragged: &DraggedGridImage, _, cx| {
-            if dragged.block == id {
-                let from = dragged.at;
-                let _ = moved.update(cx, |editor, cx| editor.move_grid_image(id, from, at, cx));
-            }
+        .when(is_drag_source, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(cx.theme().border)
+                    .rounded(ctx.theme.radius),
+            )
         })
-        .child({
-            let p = crate::theme::Palette::current(cx);
-            div()
-                .absolute()
-                .bottom(ctx.theme.rems(0.375))
-                .right(ctx.theme.rems(0.375))
-                .h(px(30.))
-                .px(px(3.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
-                .when(!reveal, |this| this.invisible().group_hover(group, |this| this.visible()))
-                .child(overlay_button(("image-grid-replace", at), "image-up", ctx, cx, move |window, cx| {
-                    let _ = replace.update(cx, |editor, cx| editor.pick_grid_images(id, Some(at), window, cx));
-                }))
-                .child(overlay_button(("image-grid-remove", at), "x", ctx, cx, move |_, cx| {
-                    let _ = remove.update(cx, |editor, cx| editor.remove_grid_image(id, at, cx));
-                }))
+        .when_some(drop_after, |this, insert_after| {
+            this.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .when(insert_after, |this| this.right(px(-6.)))
+                    .when(!insert_after, |this| this.left(px(-6.)))
+                    .w(px(3.))
+                    .bg(cx.theme().primary)
+                    .rounded_full()
+                    .shadow_sm(),
+            )
+        })
+        .when(!is_dragging, |this| {
+            this.child({
+                let p = crate::theme::Palette::current(cx);
+                div()
+                    .absolute()
+                    .bottom(ctx.theme.rems(0.375))
+                    .right(ctx.theme.rems(0.375))
+                    .h(px(30.))
+                    .px(px(3.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
+                    .when(!reveal, |this| this.invisible().group_hover(group, |this| this.visible()))
+                    .child(overlay_button(
+                        SharedString::from(format!("image-grid-{}-replace-{at}", id.0)),
+                        "image-up",
+                        ctx,
+                        cx,
+                        move |window, cx| {
+                            let _ = replace.update(cx, |editor, cx| editor.pick_grid_images(id, Some(at), window, cx));
+                        },
+                    ))
+                    .child(overlay_button(
+                        SharedString::from(format!("image-grid-{}-remove-{at}", id.0)),
+                        "x",
+                        ctx,
+                        cx,
+                        move |_, cx| {
+                            let _ = remove.update(cx, |editor, cx| editor.remove_grid_image(id, at, cx));
+                        },
+                    ))
+            })
         })
         .into_any_element()
 }
@@ -645,7 +879,7 @@ fn add_tile(ctx: &BlockContext, width: Pixels, cx: &App) -> AnyElement {
     let id = ctx.id;
     let editor = ctx.editor.clone();
     div()
-        .id("image-grid-add")
+        .id(SharedString::from(format!("image-grid-{}-add", id.0)))
         .flex_none()
         .w(width)
         .rounded(ctx.theme.radius)
@@ -695,7 +929,7 @@ fn columns_control(
         gpui_kit::black().opacity(0.12)
     };
     let (less, more) = (editor.clone(), editor.clone());
-    let step = |name: &'static str, icon: &'static str, enabled: bool, run: Box<dyn Fn(&mut App)>| {
+    let step = |name: SharedString, icon: &'static str, enabled: bool, run: Box<dyn Fn(&mut App)>| {
         div()
             .id(name)
             .size(px(24.))
@@ -734,7 +968,7 @@ fn columns_control(
         .text_color(p.text)
         .when(!ctx.reveal_controls, |this| this.invisible().group_hover(group, |this| this.visible()))
         .child(step(
-            "image-grid-fewer",
+            SharedString::from(format!("image-grid-{}-fewer", id.0)),
             "minus",
             count > 1,
             Box::new(move |cx| {
@@ -749,7 +983,7 @@ fn columns_control(
                 .child(format!("{count} per row")),
         )
         .child(step(
-            "image-grid-more",
+            SharedString::from(format!("image-grid-{}-more", id.0)),
             "plus",
             count < MAX_COLUMNS,
             Box::new(move |cx| {
@@ -759,7 +993,7 @@ fn columns_control(
         .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(sep_bg))
         .child(
             div()
-                .id("image-grid-add-more")
+                .id(SharedString::from(format!("image-grid-{}-add-more", id.0)))
                 .h(px(24.))
                 .px(px(8.))
                 .rounded_full()
@@ -782,7 +1016,10 @@ fn columns_control(
 
 #[cfg(test)]
 mod tests {
-    use super::{GridImage, Path, columns, columns_for, grid_attrs, grid_markdown, images, kinds, relative_to};
+    use super::{
+        GridImage, Path, columns, columns_for, compute_drop_index, grid_attrs, grid_markdown, images, kinds,
+        relative_to,
+    };
     use crate::edit::markdown::{parse, serialize};
 
     fn grid(md: &str) -> Option<(Vec<GridImage>, usize)> {
@@ -861,5 +1098,33 @@ mod tests {
         assert_eq!(columns_for(3), 3);
         assert_eq!(columns_for(4), 2);
         assert_eq!(columns_for(7), 3);
+    }
+
+    #[test]
+    fn compute_drop_index_handles_forward_backward_and_noops() {
+        // Dropping on either edge of the source cell is a no-op.
+        assert_eq!(compute_drop_index(1, 1, false), None);
+        assert_eq!(compute_drop_index(1, 1, true), None);
+        // Dropping right after the previous cell or right before the next cell is a no-op.
+        assert_eq!(compute_drop_index(1, 0, true), None);
+        assert_eq!(compute_drop_index(1, 2, false), None);
+        assert_eq!(compute_drop_index(0, 0, false), None);
+        assert_eq!(compute_drop_index(0, 0, true), None);
+        assert_eq!(compute_drop_index(0, 1, false), None);
+
+        // Forward moves (slot > from + 1 -> slot - 1).
+        assert_eq!(compute_drop_index(0, 1, true), Some(1));
+        assert_eq!(compute_drop_index(0, 2, false), Some(1));
+        assert_eq!(compute_drop_index(0, 2, true), Some(2));
+        assert_eq!(compute_drop_index(0, 3, true), Some(3));
+        assert_eq!(compute_drop_index(1, 3, false), Some(2));
+        assert_eq!(compute_drop_index(1, 3, true), Some(3));
+
+        // Backward moves (slot < from -> slot).
+        assert_eq!(compute_drop_index(2, 0, false), Some(0));
+        assert_eq!(compute_drop_index(2, 0, true), Some(1));
+        assert_eq!(compute_drop_index(2, 1, false), Some(1));
+        assert_eq!(compute_drop_index(3, 0, false), Some(0));
+        assert_eq!(compute_drop_index(3, 1, true), Some(2));
     }
 }
