@@ -2235,6 +2235,12 @@ impl Workspace {
                     .justify_center()
                     .child(Icon::new(icon).size(px(16.5))),
             )
+            .when(show_glass, |el| {
+                el.when_some(
+                    crate::liquid_glass::glass_button_press_lens(p.dark, scale, light),
+                    |el, lens| el.child(lens),
+                )
+            })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 state_down.update(cx, |s, cx| {

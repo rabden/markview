@@ -2126,6 +2126,10 @@ impl Render for SettingsDialog {
                 close_light,
             ))
             .child(Icon::new(Icons::X).size(px(17.0)))
+            .when_some(
+                crate::liquid_glass::glass_button_press_lens(p.dark, close_scale, close_light),
+                |el, lens| el.child(lens),
+            )
             .on_mouse_down(MouseButton::Left, move |_, window, _| {
                 close_st_down.borrow_mut().set_held(true);
                 window.refresh();

@@ -136,7 +136,13 @@ fn topbar_icon_button(
                 .items_center()
                 .justify_center()
                 .child(Icon::new(icon).size(px(16.5))),
-        );
+        )
+        .when(show_glass, |el| {
+            el.when_some(
+                crate::liquid_glass::glass_button_press_lens(p.dark, scale, light),
+                |el, lens| el.child(lens),
+            )
+        });
 
     // Keep managed_tooltip_at on an outer wrapper because it installs its own
     // `.on_hover(...)`, which would otherwise overwrite the button's hover handler.

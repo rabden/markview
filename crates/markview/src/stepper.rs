@@ -183,6 +183,8 @@ impl Stepper {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
         let is_hovered = self.hovered == Some(delta) && enabled;
+        let btn_scale = if held { 1.12 } else { 1.0 };
+        let btn_light = if held { 1.0 } else { 0.0 };
         div()
             .id(SharedString::from(format!("{}-{}", self.id, if delta < 0 { "down" } else { "up" })))
             .relative()
@@ -200,8 +202,8 @@ impl Stepper {
             .when(is_hovered || held, |el| {
                 el.child(crate::liquid_glass::glass_button_backdrop_animated(
                     p.dark,
-                    if held { 0.96 } else { 1.0 },
-                    if held { 1.0 } else { 0.0 },
+                    btn_scale,
+                    btn_light,
                 ))
             })
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -219,6 +221,12 @@ impl Stepper {
                     .justify_center()
                     .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0))),
             )
+            .when(is_hovered || held, |el| {
+                el.when_some(
+                    crate::liquid_glass::glass_button_press_lens(p.dark, btn_scale, btn_light),
+                    |el, lens| el.child(lens),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {

@@ -535,6 +535,7 @@ impl Material {
         corner_dispersion: 0.3,
         light_range: (0.0, 1.0),
         dark_range: (0.0, 1.0),
+        magnify: 1.14,
         saturation: 1.05,
         rim: 0.55,
         rim_width: 0.6,
@@ -558,6 +559,7 @@ impl Material {
         sideways: 0.5,
         dispersion: 0.18,
         corner_dispersion: 0.0,
+        magnify: 1.0,
         saturation: 1.0,
         inner_glow: 0.0,
         shadow: 0.0,
@@ -1137,7 +1139,6 @@ pub fn liquid_glass_tab_bar(
         let dist = ((drop_center_x - m.at(ix)) / m.pitch).abs();
         let under = (1.0 - dist).clamp(0.0, 1.0);
         let fg = mix_hsla(base_text, accent, under);
-        let scale = 1.0 + 0.14 * lift * under;
         let handle = nav_focus.get(ix);
         let focused = handle.is_some_and(|h| h.is_focused(window));
         let cx_local = to_x(m.at(ix));
@@ -1172,19 +1173,19 @@ pub fn liquid_glass_tab_bar(
             })
             .child(
                 Icon::new(tab.icon)
-                    .size(px(if m.show_labels { 17.5 * scale } else { 19.0 * scale }))
+                    .size(px(if m.show_labels { 17.5 } else { 19.0 }))
                     .text_color(fg),
             )
             .when(m.show_labels, |el| {
                 el.child(
                     div()
-                        .text_size(px(10.5 * scale))
+                        .text_size(px(10.5))
                         .font_weight(if is_under_lens {
                             FontWeight::SEMIBOLD
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .line_height(px(12.0 * scale))
+                        .line_height(px(12.0))
                         .text_color(fg)
                         .child(tab.label),
                 )
@@ -1896,7 +1897,6 @@ pub fn liquid_glass_segmented(
     let quiet_hsla: Hsla = p.text_muted.opacity(0.78);
     // Resting glass tint fades out smoothly as the clear refracting lens lifts.
     let platter_alpha = (1.0 - lift * 1.4).max(0.0);
-    let grow = 1.0 + 0.15 * lift;
 
     let lens_layer = LiquidGlassSurface::new(move |bounds, _window| {
         let bx = f32::from(bounds.origin.x);
@@ -1909,6 +1909,7 @@ pub fn liquid_glass_segmented(
         rest_mat.outer_refraction = 0.0;
         rest_mat.dispersion = 0.0;
         rest_mat.blur = 0.0;
+        rest_mat.magnify = 1.0;
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
@@ -1930,6 +1931,7 @@ pub fn liquid_glass_segmented(
         lifted_mat.dark_edge = 0.0;
         lifted_mat.dispersion = 0.02;
         lifted_mat.blur = 0.0;
+        lifted_mat.magnify = 1.14;
         lifted_mat.refraction *= 0.70;
         lifted_mat.depth *= 0.56;
         lifted_mat.inner_glow *= 1.35;
@@ -1981,7 +1983,6 @@ pub fn liquid_glass_segmented(
         let dist = ((pos_x - cx_local) / cell_w_target.max(1.0)).abs();
         let under = (1.0 - dist).clamp(0.0, 1.0);
         let fg = mix_hsla(quiet_hsla, text_hsla, under);
-        let lbl_scale = lerp(1.0, grow, under);
         let handle = choice_focus.get(ix);
         let focused = handle.is_some_and(|h| h.is_focused(window));
 
@@ -2008,7 +2009,7 @@ pub fn liquid_glass_segmented(
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_size(px(font * lbl_scale))
+            .text_size(px(font))
             .font_weight(if under > 0.5 {
                 FontWeight::SEMIBOLD
             } else {
@@ -2255,7 +2256,7 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
             outer_height,
             dispersion: 0.0,
             blur: 8.0,
-            magnify: 1.0,
+            magnify: 1.0 + (scale - 1.0).max(0.0) * 0.55,
             opacity: 1.0,
             face_lo,
             face_hi,
@@ -2291,6 +2292,97 @@ pub fn glass_button_backdrop_animated(dark: bool, scale: f32, press_light: f32) 
         .inset_0()
         .child(surface)
         .into_any_element()
+}
+
+/// Crystal-clear optical press lens painted on top of a button's icon while pressed/lifted.
+/// Returns `None` at rest/hover (`scale <= 1.003`) for zero GPU overhead.
+pub fn glass_button_press_lens(dark: bool, scale: f32, press_light: f32) -> Option<AnyElement> {
+    if scale <= 1.003 {
+        return None;
+    }
+    let darkness = if dark { 1.0 } else { 0.0 };
+    let scale = scale.clamp(0.85, 1.35);
+    let press_light = press_light.clamp(0.0, 1.0);
+    let press_t = ((scale - 1.0) / 0.18).clamp(0.0, 1.0);
+
+    let surface = LiquidGlassSurface::new(move |bounds, _window| {
+        let bx = f32::from(bounds.origin.x);
+        let by = f32::from(bounds.origin.y);
+        let w = f32::from(bounds.size.width).max(1.0) * scale;
+        let h = f32::from(bounds.size.height).max(1.0) * scale;
+        let cx = bx + f32::from(bounds.size.width) * 0.5;
+        let cy = by + f32::from(bounds.size.height) * 0.5;
+        let half = [w * 0.5, h * 0.5];
+        let min_half = half[0].min(half[1]);
+        let shorter = w.min(h);
+
+        let inner_height = (shorter * 0.22).min(14.0).max(2.0);
+        let inner_amount = inner_height * 0.55 * press_t;
+        let outer_amount = 0.0;
+        let outer_height = 1.0;
+        let grow = 8.0;
+        let rr = min_half.max(0.01);
+
+        let padded_bounds = Bounds {
+            origin: point(px(cx - half[0] - grow), px(cy - half[1] - grow)),
+            size: size(px(w + grow * 2.0), px(h + grow * 2.0)),
+        };
+
+        let glass = LiquidGlass {
+            shapes: vec![LiquidGlassShape {
+                center: [cx, cy],
+                half,
+                radius: [rr, rr],
+                power: 2.0,
+                tint_a: 0.0,
+                tint: [0.0, 0.0, 0.0, 0.0],
+            }],
+            tint: [0.0, 0.0, darkness, 0.0],
+            fuse: 0.0,
+            inner_amount,
+            inner_height,
+            outer_amount,
+            outer_height,
+            dispersion: 0.02 * press_t,
+            blur: 0.0,
+            magnify: 1.0 + (scale - 1.0).max(0.0) * 0.72,
+            opacity: press_t,
+            face_lo: 0.0,
+            face_hi: 1.0,
+            saturation: 1.05,
+            light_bend: 0.0,
+            rim: (if dark { 0.30 } else { 0.24 }) * press_t,
+            rim_width: 0.85,
+            dark_edge: 0.0,
+            light_spill: 0.0,
+            inner_glow: (if dark { 0.05 } else { 0.06 }) * press_t,
+            inner_shadow: 0.0,
+            brightness: press_light * press_t * if dark { 0.06 } else { 0.10 },
+            rim_base: 0.0,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [cx, cy],
+            shadow: 0.0,
+            shadow_radius: 0.0,
+            shadow_y: 0.0,
+            shadow_tint: 0.0,
+            glow_pos: [cx, cy],
+            glow: 0.0,
+            glow_radius: (w.max(h) * 0.5).clamp(16.0, 48.0),
+            dark,
+            ..LiquidGlass::default()
+        };
+
+        (padded_bounds, glass)
+    });
+
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .child(surface)
+            .into_any_element(),
+    )
 }
 
 pub fn glass_icon_button_backdrop(dark: bool) -> AnyElement {
@@ -2663,7 +2755,6 @@ pub fn liquid_glass_mode_tabs(
     };
     let quiet_hsla: Hsla = p.text_muted.opacity(0.78);
     let platter_alpha = (1.0 - lift * 1.4).max(0.0);
-    let grow = 1.0 + 0.12 * lift;
 
     let lens_layer = LiquidGlassSurface::new(move |bounds, _window| {
         let bx = f32::from(bounds.origin.x);
@@ -2676,6 +2767,7 @@ pub fn liquid_glass_mode_tabs(
         rest_mat.outer_refraction = 0.0;
         rest_mat.dispersion = 0.0;
         rest_mat.blur = 0.0;
+        rest_mat.magnify = 1.0;
         rest_mat.inner_glow = 0.06;
         rest_mat.inner_shadow = 0.02;
         rest_mat.dark_edge = 0.0;
@@ -2697,6 +2789,7 @@ pub fn liquid_glass_mode_tabs(
         lifted_mat.dark_edge = 0.0;
         lifted_mat.dispersion = 0.02;
         lifted_mat.blur = 0.0;
+        lifted_mat.magnify = 1.12;
         lifted_mat.refraction *= 0.70;
         lifted_mat.depth *= 0.56;
         lifted_mat.inner_glow *= 1.35;
@@ -2747,7 +2840,6 @@ pub fn liquid_glass_mode_tabs(
         let dist = ((pos_x - cx_local) / cell_w_target.max(1.0)).abs();
         let under = (1.0 - dist).clamp(0.0, 1.0);
         let fg = mix_hsla(quiet_hsla, text_hsla, under);
-        let lbl_scale = lerp(1.0, grow, under);
 
         div()
             .id(("mode-tab", ix))
@@ -2768,14 +2860,14 @@ pub fn liquid_glass_mode_tabs(
             .justify_center()
             .gap(px(gap))
             .rounded_full()
-            .text_size(px(font_sz * lbl_scale))
+            .text_size(px(font_sz))
             .font_weight(if under > 0.5 {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::MEDIUM
             })
             .text_color(fg)
-            .child(Icon::new(*icon).size(px(icon_sz * lbl_scale)).text_color(fg))
+            .child(Icon::new(*icon).size(px(icon_sz)).text_color(fg))
             .when(labeled, |el| el.child(*label))
     });
 
