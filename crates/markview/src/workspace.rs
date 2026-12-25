@@ -3563,13 +3563,33 @@ impl Workspace {
         cx.notify();
     }
 
+    fn palette_scroll_index(items: &[PaletteItem], selected: usize) -> usize {
+        if selected == 0 {
+            return 0;
+        }
+        let mut last_group: Option<&'static str> = None;
+        let mut headers = 0usize;
+        for (ix, item) in items.iter().enumerate() {
+            if last_group != Some(item.group) {
+                last_group = Some(item.group);
+                headers += 1;
+            }
+            if ix == selected {
+                return ix + headers;
+            }
+        }
+        selected
+    }
+
     fn on_palette_up(&mut self, _: &PaletteUp, _: &mut Window, cx: &mut Context<Self>) {
         if !self.palette_open {
             return;
         }
         if self.palette_selected > 0 {
             self.palette_selected -= 1;
-            self.palette_scroll.scroll_to_item(self.palette_selected);
+            let items = self.palette_items(cx);
+            self.palette_scroll
+                .scroll_to_item(Self::palette_scroll_index(&items, self.palette_selected));
             cx.notify();
         }
     }
@@ -3578,10 +3598,12 @@ impl Workspace {
         if !self.palette_open {
             return;
         }
-        let count = self.palette_items(cx).len();
+        let items = self.palette_items(cx);
+        let count = items.len();
         if count > 0 && self.palette_selected + 1 < count {
             self.palette_selected += 1;
-            self.palette_scroll.scroll_to_item(self.palette_selected);
+            self.palette_scroll
+                .scroll_to_item(Self::palette_scroll_index(&items, self.palette_selected));
             cx.notify();
         }
     }
@@ -3810,6 +3832,7 @@ impl Workspace {
                 last_group = Some(item.group);
                 rows.push(
                     div()
+                        .flex_none()
                         .px(px(12.))
                         .pt(px(if ix == 0 { 4. } else { 10. }))
                         .pb(px(3.))
@@ -3834,6 +3857,7 @@ impl Workspace {
             rows.push(
                 h_flex()
                     .id(("palette-item", ix))
+                    .flex_none()
                     .h(px(38.))
                     .px(px(12.))
                     .gap(px(10.))
@@ -3895,6 +3919,7 @@ impl Workspace {
         if rows.is_empty() {
             rows.push(
                 div()
+                    .flex_none()
                     .py(px(28.))
                     .flex()
                     .items_center()
