@@ -163,10 +163,15 @@ impl super::view::NotionEditor {
             })));
 
         let toolbar_offset = if in_cell { px(14.) } else { px(10.) };
+        let placement = if selection_bounds.top() < px(108.) {
+            gpui_kit::base::Placement::Bottom
+        } else {
+            gpui_kit::base::Placement::Top
+        };
         Some(
             deferred(
                 gpui_kit::base::Positioner::side(selection_bounds)
-                    .placement(gpui_kit::base::Placement::Top)
+                    .placement(placement)
                     .align(gpui_kit::base::Align::Start)
                     .offset(toolbar_offset)
                     .margin(cx.editor_theme().rems(0.5))
@@ -276,8 +281,16 @@ impl super::view::NotionEditor {
             Button::new("turn-into")
                 .custom(toolbar_ghost_variant(&p, cx))
                 .small()
-                .label(label)
-                .icon(Lucide("chevron-down"))
+                .px_0()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .pl(px(10.))
+                        .pr(px(7.))
+                        .child(label)
+                        .child(ui::icon("chevron-down", px(13.), p.text.opacity(0.65))),
+                )
                 .dropdown_menu(move |menu, _window, _cx| {
                     super::turn_into::menu_items(menu, editor.clone(), &targets)
                 })

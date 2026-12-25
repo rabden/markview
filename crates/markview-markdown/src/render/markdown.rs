@@ -41,7 +41,7 @@ pub const CODE_LINE_RATIO: f32 = 1.5;
 pub const CODE_LINE_HEIGHT: f32 = CODE_TEXT_SIZE * CODE_LINE_RATIO;
 pub const CODE_PADDING_X: f32 = 16.0;
 pub const CODE_PADDING_Y: f32 = 16.0;
-const CODE_RADIUS: f32 = 6.0;
+const CODE_RADIUS: f32 = crate::theme::RADIUS_CONTROL;
 const CODE_ACTION_SIZE: f32 = 22.0;
 
 // Tables are frameless ("flat hairline"): 1px rules under the header and
@@ -61,11 +61,11 @@ pub const TABLE_MIN_COLUMN_CONTENT: f32 = 48.0;
 /// floor, then the table scrolls.
 pub const TABLE_MIN_COLUMN_WIDTH: f32 = 96.0;
 
-/// Inline-code wash geometry: x extends 4.5px past the glyphs, y insets 1.5px
+/// Inline-code wash geometry: x extends 5.5px past the glyphs, y insets 2.5px
 /// from the line box.
-pub const INLINE_CODE_RADIUS: f32 = 5.5;
-pub const INLINE_CODE_PAD_X: f32 = 4.5;
-pub const INLINE_CODE_INSET_Y: f32 = 1.5;
+pub const INLINE_CODE_RADIUS: f32 = 6.0;
+pub const INLINE_CODE_PAD_X: f32 = 5.5;
+pub const INLINE_CODE_INSET_Y: f32 = 2.5;
 
 /// Per-line syntax colors for a code block: `(byte range in the line, color)`.
 pub type Highlight = Rc<Vec<Vec<(Range<usize>, Hsla)>>>;
@@ -200,7 +200,7 @@ pub fn render_block(
             .flex_row()
             .items_stretch()
             .bg(theme.surface_card.opacity(0.45))
-            .rounded_r(px(10.0))
+            .rounded(px(crate::theme::RADIUS_CONTROL))
             .overflow_hidden()
             .child(div().w(px(3.0)).flex_none().bg(theme.accent.opacity(0.55)))
             .child(
@@ -209,11 +209,11 @@ pub fn render_block(
                     .min_w_0()
                     .pl(px(14.0))
                     .pr(px(14.0))
-                    .py(px(10.0))
+                    .py(px(12.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .text_color(theme.text.opacity(0.88))
+                    .text_color(theme.text.opacity(0.86))
                     .children(children.iter().enumerate().map(|(ci, child)| {
                         render_block(child, quote_child_ix(ix, ci), opts, theme, window)
                     })),
@@ -479,11 +479,15 @@ pub fn number_marker(label: String, theme: &Theme, size: f32, line: f32) -> Div 
 /// The task checkbox, 16px, filled with the accent once checked. The caller
 /// gives it an id and what a click does.
 pub fn task_box(checked: bool, theme: &Theme) -> Div {
-    let unchecked_border = theme.text_faint.opacity(if theme.dark { 0.72 } else { 0.60 });
+    let unchecked_border = if theme.dark {
+        theme.text_muted.opacity(0.65)
+    } else {
+        theme.text_faint.opacity(0.60)
+    };
     div()
         .size(px(16.0))
         .border_1()
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .border_color(if checked { theme.accent } else { unchecked_border })
         .bg(if checked { theme.accent } else { gpui_kit::transparent_black() })
         .flex()
@@ -1012,6 +1016,17 @@ fn render_table(
                 TableAlign::Right => cell.text_right(),
             };
             if let Some(flat) = cell_flat {
+                let mut inner_cell = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .px(px(TABLE_CELL_PADDING))
+                    .py(px(TABLE_CELL_PADDING_Y));
+                inner_cell = match align {
+                    TableAlign::Left => inner_cell,
+                    TableAlign::Center => inner_cell.justify_center(),
+                    TableAlign::Right => inner_cell.justify_end(),
+                };
                 cell = cell
                     .line_height(px(math::line_height(
                         flat,
@@ -1022,9 +1037,7 @@ fn render_table(
                     .child(
                         // The padding goes inside, so the columns share the
                         // width by their text alone, as the editor's do.
-                        div()
-                            .px(px(TABLE_CELL_PADDING))
-                            .py(px(TABLE_CELL_PADDING_Y))
+                        inner_cell
                             .child(flat_text_element(flat, table_cell_ix(ix, r, c), opts, theme)),
                     );
             } else {
@@ -1231,7 +1244,13 @@ pub fn flatten_runs(
         // Links stay monochrome: foreground with a muted underline. The
         // accent is kept for code and list markers.
         let is_link = run.style.link.is_some();
-        let color = if code { theme.code_text } else { theme.text };
+        let color = if code {
+            theme.code_text
+        } else if run.style.strikethrough {
+            theme.text_muted
+        } else {
+            theme.text
+        };
         if code {
             match code_ranges.last_mut() {
                 Some(range) if range.end == start => range.end = text.len(),
@@ -1270,7 +1289,7 @@ pub fn flatten_runs(
             }),
             strikethrough: run.style.strikethrough.then_some(gpui_kit::StrikethroughStyle {
                 thickness: px(1.0),
-                color: Some(theme.text_muted),
+                color: Some(theme.text_muted.opacity(0.6)),
             }),
         });
     }
@@ -1336,6 +1355,7 @@ pub(super) fn flat_text_element(
         .map_or_else(|| flat.text.clone(), |original| original.text.clone());
     let offsets = flat.original.as_ref().map(|original| original.offsets.clone());
     let wash = theme.code_wash;
+    let code_border = theme.ink(0.09);
     let sel_wash = theme.selection;
     let surface = opts.surface;
     let underlay = canvas(
@@ -1347,8 +1367,8 @@ pub(super) fn flat_text_element(
                         rect,
                         px(INLINE_CODE_RADIUS),
                         wash,
-                        px(0.0),
-                        gpui_kit::transparent_black(),
+                        gpui_kit::Edges::all(px(1.0)),
+                        code_border,
                         BorderStyle::default(),
                     ));
                 }
@@ -1913,9 +1933,12 @@ fn code_copy_button(
         let key = id.clone();
         div()
             .id(id)
-            .h(px(22.0))
+            .h(px(20.0))
             .px(px(8.0))
             .rounded(px(crate::theme::RADIUS_PILL))
+            .bg(theme.ink(0.04))
+            .border_1()
+            .border_color(theme.border.opacity(0.45))
             .flex()
             .flex_row()
             .items_center()

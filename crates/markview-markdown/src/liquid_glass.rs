@@ -108,9 +108,6 @@ impl Element for LiquidGlassPopoverSurface {
         let max_depth = min_half * 0.98;
         let k = (max_depth / 26.0).min(1.0);
         let inner_height = 26.0 * k;
-        let inner_amount = 34.0 * k.max(0.35);
-        let outer_amount = 4.0 * k;
-        let outer_height = 5.0 * k;
         let shadow_radius = 24.0_f32;
         let shadow_y = 8.0_f32;
         let grow = shadow_radius * 2.5 + shadow_y.abs() + 3.0;
@@ -196,9 +193,17 @@ impl Element for LiquidGlassPopoverSurface {
 /// (`white @ 0.45` light / `white @ 0.14` dark) so text remains ultra-readable
 /// over dense Markdown.
 pub fn glass_popover_backdrop(radius: f32, dark: bool) -> AnyElement {
+    let rim = if dark {
+        hsla(0., 0., 1., 0.14)
+    } else {
+        hsla(0., 0., 1., 0.45)
+    };
     div()
         .absolute()
         .inset_0()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(rim)
         .child(LiquidGlassPopoverSurface::new(radius, dark))
         .into_any_element()
 }

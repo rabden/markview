@@ -30,7 +30,7 @@ pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 16.0;
 const PANEL_WIDTH: f32 = 240.0;
 /// One heading's row in that list, and the list's inner padding.
 const ENTRY_HEIGHT: f32 = 32.0;
-const PANEL_PADDING: f32 = 8.0;
+const PANEL_PADDING: f32 = 10.0;
 /// How long typing has to pause before the outline catches up with it.
 const OUTLINE_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -274,7 +274,7 @@ impl Workspace {
         let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
         let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
         let hover = if p.dark { hsla(0.0, 0.0, 1.0, 0.08) } else { hsla(0.0, 0.0, 0.0, 0.07) };
-        let active_glass = if p.dark { hsla(0.0, 0.0, 1.0, 0.12) } else { hsla(0.0, 0.0, 0.0, 0.09) };
+        let active_glass = p.accent.opacity(if p.dark { 0.16 } else { 0.12 });
         let rows: Vec<_> = self
             .outline
             .iter()
@@ -302,7 +302,7 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(font_size))
                     .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
-                    .text_color(p.text)
+                    .text_color(if current { p.text } else { p.text_muted })
                     .when(current, |this| this.bg(active_glass))
                     .when(!current, |this| this.hover(move |s| s.bg(hover)))
                     .child(div().truncate().child(entry.text.clone()))

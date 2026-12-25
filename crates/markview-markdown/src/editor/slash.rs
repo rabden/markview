@@ -34,6 +34,7 @@ pub struct SuggestionMenu {
 pub enum SuggestionItem {
     Block {
         title: &'static str,
+        subtext: &'static str,
         group: &'static str,
         icon: &'static str,
         run: fn(&mut NotionEditor, &mut Window, &mut Context<NotionEditor>),
@@ -48,6 +49,13 @@ impl SuggestionItem {
             Self::Block { title, .. } => SharedString::from(*title),
             Self::Emoji(emoji) => SharedString::from(emoji.name),
             Self::Mention(mention) => mention.name.clone(),
+        }
+    }
+
+    pub fn subtext(&self) -> Option<&'static str> {
+        match self {
+            Self::Block { subtext, .. } if !subtext.is_empty() => Some(*subtext),
+            _ => None,
         }
     }
 
@@ -233,6 +241,7 @@ impl NotionEditor {
                     .filter(|item| matches(&query, item.title, item.keywords))
                     .map(|item| SuggestionItem::Block {
                         title: item.title,
+                        subtext: item.subtext,
                         group: item.group,
                         icon: item.icon,
                         run: item.run,
@@ -552,22 +561,39 @@ impl NotionEditor {
             // Build the row without `ui::menu_row`'s separate `.hover(bg)` fill:
             // pointer movement moves the single active selection plate instead,
             // so keyboard and hover never show two competing bright pills.
+            let subtext = item.subtext();
+            let title_color = mix(p.text_muted, p.text, on);
+            let label = div()
+                .flex()
+                .flex_col()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .text_size(theme.ui_text_size)
+                        .text_color(title_color)
+                        .child(item.title()),
+                )
+                .children(subtext.map(|text| {
+                    div()
+                        .text_size(theme.ui_small_text_size)
+                        .text_color(p.text_faint)
+                        .child(text)
+                }));
             rows.push(
                 div()
                     .relative()
                     .id(("suggestion", index))
                     .flex_none()
-                    .h(theme.rems(2.))
+                    .min_h(theme.rems(2.))
+                    .py(px(4.))
                     .px(theme.rems(0.5))
                     .flex()
                     .items_center()
                     .gap(theme.rems(0.5))
                     .rounded(px(crate::theme::RADIUS_PILL))
                     .cursor_pointer()
-                    .text_size(theme.ui_text_size)
-                    .text_color(p.text)
                     .child(leading)
-                    .child(item.title())
+                    .child(label)
                     .child(measure)
                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                         let changed = if let Some(menu) = &mut this.suggestion {

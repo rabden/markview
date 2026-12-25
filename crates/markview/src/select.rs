@@ -428,8 +428,7 @@ impl Select {
             self.picked = None;
             return None;
         }
-        let plate_y = self.plate.step(self.row_top(self.highlight), reduced);
-        if self.reveal.moving() || self.plate.moving() || self.picked.is_some() || closing {
+        if self.reveal.moving() || self.picked.is_some() || closing {
             window.request_animation_frame();
             cx.notify();
         }
@@ -486,15 +485,6 @@ impl Select {
         let alpha = (reveal * 1.6).clamp(0.0, 1.0);
 
         let hairline = p.floating_border();
-        let shadow = p
-            .elevation_popover()
-            .into_iter()
-            .map(|mut s| {
-                s.color = s.color.opacity(s.color.a * alpha);
-                s
-            })
-            .collect::<Vec<_>>();
-        let _ = plate_y;
         let glass_hover = if p.dark {
             hsla(0.0, 0.0, 1.0, 0.13)
         } else {
@@ -624,7 +614,6 @@ impl Select {
             .when(scrolls, |el| el.h(px(scroll_viewport_h)).overflow_y_scroll().track_scroll(&self.scroll))
             .children(rows);
 
-        let _ = shadow;
         let panel = div()
             .id(SharedString::from(format!("{}-panel", self.id)))
             .relative()

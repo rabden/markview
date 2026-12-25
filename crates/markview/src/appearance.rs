@@ -1035,10 +1035,10 @@ impl SettingsDialog {
         // 2px border + 8px padding on each side = 20px inset; fixed 5:3 (0.60) aspect ratio.
         let preview_h = ((card_w - 20.0) * 0.60).clamp(76.0, 144.0);
 
-        let idle_border = p.ink(if p.dark { 0.08 } else { 0.065 });
+        let idle_border = p.ink(if p.dark { 0.08 } else { 0.11 });
         let border_col = crate::select::mix(idle_border, p.accent.opacity(0.92), t);
-        let hover_overlay = p.ink(if p.dark { 0.055 } else { 0.032 });
-        let badge_idle_bg = p.ink(if p.dark { 0.09 } else { 0.055 });
+        let hover_overlay = p.ink(if p.dark { 0.055 } else { 0.055 });
+        let badge_idle_bg = p.ink(if p.dark { 0.09 } else { 0.085 });
         let badge_bg = crate::select::mix(badge_idle_bg, p.primary_container, t);
         let badge_fg = crate::select::mix(p.text_muted, p.on_primary_container, t);
         let label_col = crate::select::mix(p.text.opacity(0.88), p.text, t);
@@ -2148,7 +2148,7 @@ impl Render for SettingsDialog {
         // arrow key and the like brings them back (see `_keystrokes`). A click that leaves focus
         // on a gpui-kit control (which draws its own ring) hands focus to
         // the page, so nothing stays ringed after the pointer.
-        let mine: Vec<FocusHandle> = self
+        let mut mine: Vec<FocusHandle> = self
             .nav_focus
             .iter()
             .chain(&self.scheme_focus)
@@ -2165,6 +2165,11 @@ impl Render for SettingsDialog {
                 self.shortcut_input.read(cx).focus_handle(cx),
             ])
             .collect();
+        #[cfg(target_os = "linux")]
+        {
+            mine.extend(self.win_pos_focus.iter().cloned());
+            mine.extend(self.win_style_focus.iter().cloned());
+        }
         let root = self.root_focus.clone();
         // Focus goes back to the section's entry, so Tab carries on from there.
         let page = self.nav_focus[self.section.index()].clone();
@@ -2220,18 +2225,53 @@ impl Render for SettingsDialog {
                     // ProgressiveBlur.tsx's exact 8-stop eased curve so scrolling under
                     // the top edge and Liquid Glass close button feels seamless.
                     .child(
-                        div()
+                        v_flex()
                             .absolute()
                             .top_0()
                             .left_0()
                             .right_0()
                             .h(px(56.0))
-                            .rounded_tr(px(RADIUS_DIALOG - 1.0))
-                            .bg(gpui_kit::linear_gradient(
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(8.0))
+                                    .rounded_tr(px(RADIUS_DIALOG - 1.0))
+                                    .bg(gpui_kit::linear_gradient(
+                                        180.0,
+                                        gpui_kit::linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                        gpui_kit::linear_color_stop(p.bg.opacity(0.95), 1.0),
+                                    )),
+                            )
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
                                 180.0,
-                                gpui_kit::linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.95), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 1.0),
+                            )))
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.82), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 1.0),
+                            )))
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.62), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 1.0),
+                            )))
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.38), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 1.0),
+                            )))
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.16), 0.0),
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 1.0),
+                            )))
+                            .child(div().w_full().h(px(8.0)).bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(p.bg.opacity(0.04), 0.0),
                                 gpui_kit::linear_color_stop(p.bg.opacity(0.0), 1.0),
-                            )),
+                            ))),
                     )
                     .when(content_focused, |el| {
                         el.child(

@@ -716,7 +716,14 @@ fn grid_cell(
 ) -> AnyElement {
     let id = ctx.id;
     let group: SharedString = format!("image-grid-{}-{at}", id.0).into();
+    let p = crate::theme::Palette::current(cx);
+    let tile_rim = if p.dark {
+        hsla(0., 0., 1., 0.10)
+    } else {
+        hsla(0., 0., 0., 0.08)
+    };
     let image_content = div()
+        .relative()
         .w_full()
         .when(is_drag_source, |this| this.opacity(0.32))
         // markview: drawn like every other document image (one loader, and
@@ -724,6 +731,14 @@ fn grid_cell(
         .child(
             crate::render::image::doc_image(source.clone(), Some(crate::parse::parser::Length::Px(f32::from(width))), None)
                 .radius(ctx.theme.radius),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(ctx.theme.radius)
+                .border_1()
+                .border_color(tile_rim),
         );
     let cell = div()
         .id(SharedString::from(format!("image-grid-{}-cell-{at}", id.0)))
@@ -742,11 +757,13 @@ fn grid_cell(
             ctx.editor.clone(),
         );
     }
-    let (replace, remove) = (ctx.editor.clone(), ctx.editor.clone());
+    let (expand, replace, remove) = (ctx.editor.clone(), ctx.editor.clone(), ctx.editor.clone());
     let reveal = ctx.reveal_controls;
     let bounds_state = drag_state.clone();
     let down_state = drag_state.clone();
+    let expand_state = drag_state.clone();
     let source_for_drag = source.clone();
+    let source_for_expand = source;
     cell.when(!is_dragging, |this| this.cursor_grab())
         .when(is_dragging, |this| this.cursor_grabbing())
         .child(
@@ -805,7 +822,6 @@ fn grid_cell(
         })
         .when(!is_dragging, |this| {
             this.child({
-                let p = crate::theme::Palette::current(cx);
                 div()
                     .absolute()
                     .bottom(ctx.theme.rems(0.375))
@@ -819,6 +835,17 @@ fn grid_cell(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
                     .when(!reveal, |this| this.invisible().group_hover(group, |this| this.visible()))
+                    .child(overlay_button(
+                        SharedString::from(format!("image-grid-{}-expand-{at}", id.0)),
+                        "maximize-2",
+                        ctx,
+                        cx,
+                        move |_, cx| {
+                            let from = expand_state.borrow().cell_bounds.get(at).copied().unwrap_or_default();
+                            let source = source_for_expand.clone();
+                            let _ = expand.update(cx, |editor, cx| editor.open_lightbox(source, None, from, cx));
+                        },
+                    ))
                     .child(overlay_button(
                         SharedString::from(format!("image-grid-{}-replace-{at}", id.0)),
                         "image-up",
@@ -952,64 +979,78 @@ fn columns_control(
                     })
             })
     };
+    let rim = if p.dark {
+        hsla(0., 0., 1., 0.18)
+    } else {
+        hsla(0., 0., 1., 0.55)
+    };
     div()
         .absolute()
         .top(ctx.theme.rems(0.375))
-        .left(ctx.theme.rems(0.375))
-        .h(px(30.))
-        .px(px(3.))
+        .left_0()
+        .right_0()
         .flex()
-        .items_center()
-        .gap(px(2.))
-        .rounded_full()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
-        .text_size(ctx.theme.ui_small_text_size)
-        .text_color(p.text)
+        .justify_center()
         .when(!ctx.reveal_controls, |this| this.invisible().group_hover(group, |this| this.visible()))
-        .child(step(
-            SharedString::from(format!("image-grid-{}-fewer", id.0)),
-            "minus",
-            count > 1,
-            Box::new(move |cx| {
-                let _ = less.update(cx, |editor, cx| editor.set_grid_columns(id, count - 1, cx));
-            }),
-        ))
         .child(
             div()
-                .px(px(6.))
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .child(format!("{count} per row")),
-        )
-        .child(step(
-            SharedString::from(format!("image-grid-{}-more", id.0)),
-            "plus",
-            count < MAX_COLUMNS,
-            Box::new(move |cx| {
-                let _ = more.update(cx, |editor, cx| editor.set_grid_columns(id, count + 1, cx));
-            }),
-        ))
-        .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(sep_bg))
-        .child(
-            div()
-                .id(SharedString::from(format!("image-grid-{}-add-more", id.0)))
-                .h(px(24.))
-                .px(px(8.))
-                .rounded_full()
+                .h(px(30.))
+                .px(px(3.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover_bg))
-                .whitespace_nowrap()
-                .child(crate::editor::ui::icon("image-plus", ctx.theme.rems(0.8125), p.text.opacity(0.92)))
-                .child("Add")
+                .gap(px(2.))
+                .rounded_full()
+                .border_1()
+                .border_color(rim)
+                .shadow_md()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let _ = editor.update(cx, |editor, cx| editor.pick_grid_images(id, None, window, cx));
-                }),
+                .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
+                .text_size(ctx.theme.ui_small_text_size)
+                .text_color(p.text)
+                .child(step(
+                    SharedString::from(format!("image-grid-{}-fewer", id.0)),
+                    "minus",
+                    count > 1,
+                    Box::new(move |cx| {
+                        let _ = less.update(cx, |editor, cx| editor.set_grid_columns(id, count - 1, cx));
+                    }),
+                ))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .child(format!("{count} per row")),
+                )
+                .child(step(
+                    SharedString::from(format!("image-grid-{}-more", id.0)),
+                    "plus",
+                    count < MAX_COLUMNS,
+                    Box::new(move |cx| {
+                        let _ = more.update(cx, |editor, cx| editor.set_grid_columns(id, count + 1, cx));
+                    }),
+                ))
+                .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(sep_bg))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("image-grid-{}-add-more", id.0)))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .hover(move |this| this.bg(hover_bg))
+                        .whitespace_nowrap()
+                        .child(crate::editor::ui::icon("image-plus", ctx.theme.rems(0.8125), p.text.opacity(0.92)))
+                        .child("Add")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = editor.update(cx, |editor, cx| editor.pick_grid_images(id, None, window, cx));
+                        }),
+                ),
         )
         .into_any_element()
 }

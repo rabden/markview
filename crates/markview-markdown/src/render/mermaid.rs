@@ -59,17 +59,17 @@ impl Palette {
             // keeps labels inside the boxes it sizes.
             font: theme.font_mono.to_string(),
             canvas: color(canvas, theme.bg),
-            edge_label_bg: color(theme.bg, theme.bg),
+            edge_label_bg: color(canvas, theme.bg),
             node: color(node, canvas),
             group: color(theme.ink(0.03), canvas),
             text: color(theme.text, node),
             label: color(theme.text_muted, canvas),
-            line: color(theme.text_faint, canvas),
+            line: color(theme.text_muted.opacity(if dark { 0.80 } else { 0.75 }), canvas),
             border: color(theme.border_strong, canvas),
             node_border: color(theme.border_strong.blend(theme.accent.opacity(0.18)), canvas),
             grid: color(theme.border, canvas),
-            accent_line: color(theme.accent.opacity(0.6), canvas),
-            accent_wash: color(theme.accent.opacity(0.12), node),
+            accent_line: color(theme.accent.opacity(if dark { 0.78 } else { 0.6 }), canvas),
+            accent_wash: color(theme.accent.opacity(if dark { 0.18 } else { 0.12 }), node),
         }
     }
 

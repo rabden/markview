@@ -582,7 +582,10 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
-            .children(sidebar_left_controls)
+            .child(match sidebar_left_controls {
+                Some(controls) => controls,
+                None => div().flex_1().into_any_element(),
+            })
             .child(hide_btn);
 
         let new_hover = crate::select::mix(p.primary_container, p.on_primary_container, 0.08);
@@ -643,7 +646,10 @@ impl Workspace {
                             .justify_center()
                             .rounded_l(px(6.))
                             .rounded_r(px(18.))
-                            .bg(p.ink(if p.dark { 0.06 } else { 0.05 }))
+                            .bg(p.ink(if p.dark { 0.06 } else { 0.075 }))
+                            .when(!p.dark, |el| {
+                                el.border_1().border_color(p.border.opacity(0.45))
+                            })
                             .text_color(p.text)
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
@@ -675,7 +681,14 @@ impl Workspace {
                             .gap(px(9.))
                             .items_center()
                             .rounded(px(RADIUS_PILL))
-                            .child(crate::liquid_glass::glass_input_backdrop(16.0, p.dark, false))
+                            .when(self.palette_open, |el| {
+                                el.border_1().border_color(p.accent.opacity(0.45))
+                            })
+                            .child(crate::liquid_glass::glass_input_backdrop(
+                                16.0,
+                                p.dark,
+                                self.palette_open,
+                            ))
                             .text_size(px(13.))
                             .text_color(p.text_faint)
                             .cursor_pointer()
@@ -689,8 +702,13 @@ impl Workspace {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(11.0))
-                                    .text_color(p.text_faint)
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(5.))
+                                    .bg(p.ink(0.06))
+                                    .font_family(p.font_mono.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_muted)
                                     .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
@@ -824,7 +842,7 @@ impl Workspace {
                 .when(reveal < 0.99, |el| el.overflow_hidden())
                 .bg(p.shell_bg)
                 .border_r_1()
-                .border_color(p.border.opacity(0.45 * border_alpha))
+                .border_color(p.border.opacity((if p.dark { 0.45 } else { 0.65 }) * border_alpha))
                 .child(
                     div()
                         .absolute()

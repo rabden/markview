@@ -35,7 +35,7 @@ use crate::spring::Spring as SpringValue;
 use crate::theme::{Palette, RADIUS_CARD};
 
 /// The widest a toast gets, and the width of an opened one.
-const MAX_WIDTH: f32 = 400.0;
+const MAX_WIDTH: f32 = 540.0;
 /// Space between the stack and the bottom of the window.
 const BOTTOM_MARGIN: f32 = 22.0;
 const TEXT_SIZE: f32 = 13.0;
@@ -155,8 +155,9 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .ceil()
                 + 1.0;
             let cut = BESIDE * 2.0 + text_w > MAX_WIDTH;
+            let chevron_w = if cut { 16.0 } else { 0.0 };
             let closed_w = (BESIDE * 2.0 + text_w).min(MAX_WIDTH);
-            let line_w = closed_w - BESIDE * 2.0;
+            let line_w = closed_w - BESIDE * 2.0 - chevron_w;
 
             // Opened: the full message wrapped across the card.
             let open_text_w = MAX_WIDTH - OPEN_PAD_X * 2.0;
@@ -267,6 +268,22 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                             .w(px(open_text_w))
                             .opacity(((fade - 0.2) / 0.8).clamp(0.0, 1.0))
                             .child(message.clone()),
+                    )
+                })
+                // Subtle expand chevron when the one-line message is truncated.
+                .when(cut && fade < 1.0, |el| {
+                    el.child(
+                        layer(div(), card_w - INSET - ICON_DISC_SIZE - 14.0, (HEIGHT - 12.0) / 2.0, 12.0)
+                            .w(px(12.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity((1.0 - fade * 1.8).clamp(0.0, 1.0))
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(11.0))
+                                    .text_color(p.text_muted.opacity(0.8)),
+                            ),
                     )
                 })
                 // Close, `INSET` from the top and the right.

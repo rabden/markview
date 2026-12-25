@@ -106,7 +106,7 @@ impl NotionEditor {
             .h(controls_height)
             .flex()
             .items_center()
-            .gap(theme.rems(0.125));
+            .gap(px(3.));
         let menu = self
             .block_menu
             .as_ref()
@@ -118,7 +118,7 @@ impl NotionEditor {
             // the block (slightly stronger for centered multiline source
             // blocks), and full strength once it reaches them, so a page
             // read with the mouse resting on it is not dotted with handles.
-            let hover_opacity = if caps.multiline && !caps.marks { 0.78 } else { 0.5 };
+            let hover_opacity = if caps.multiline && !caps.marks { 0.78 } else { 0.72 };
             controls = controls
                 .invisible()
                 .group_hover(group_name(id), move |this| this.visible().opacity(hover_opacity))
@@ -130,6 +130,7 @@ impl NotionEditor {
             .child(
                 div()
                     .rounded(px(crate::theme::RADIUS_PILL))
+                    .text_color(p.text.opacity(0.9))
                     .hover(move |this| {
                         this.bg(p.secondary_container)
                             .text_color(p.on_secondary_container)
@@ -138,7 +139,7 @@ impl NotionEditor {
                         Button::new(("insert", id.0 as usize))
                             .ghost()
                             .xsmall()
-                            .icon(Lucide("plus"))
+                            .child(super::ui::icon("plus", px(14.), p.text.opacity(0.9)))
                             .tooltip("Insert block")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.insert_block_below(id, window, cx)

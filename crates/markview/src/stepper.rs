@@ -195,7 +195,7 @@ impl Stepper {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.55) })
+            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.62) })
             .when(!enabled, |el| el.cursor_default())
             .when(enabled, |el| el.cursor_pointer())
             // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
@@ -333,6 +333,8 @@ impl Render for Stepper {
                     .px(px(INSET))
                     .rounded(px(RADIUS))
                     .bg(p.ink(0.06))
+                    .border_1()
+                    .border_color(p.ink(if p.dark { 0.10 } else { 0.08 }))
                     .child(self.button(-1, &p, cx))
                     .child(rolling)
                     .child(self.button(1, &p, cx)),

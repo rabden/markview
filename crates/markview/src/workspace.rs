@@ -562,6 +562,7 @@ pub struct Workspace {
     palette_selected: usize,
     palette_query: String,
     palette_focus: FocusHandle,
+    palette_scroll: ScrollHandle,
     /// Cached reading metadata for the open document.
     word_count: usize,
     reading_mins: usize,
@@ -639,12 +640,11 @@ pub fn open_window(opening: Opening, cx: &mut App) {
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
                 });
-                if let Some(backup) = crate::settings::take_recovered() {
+                if let Some(_backup) = crate::settings::take_recovered() {
                     window.push_notification(
-                        markview_markdown::toast::warning(format!(
-                            "Your settings file couldn't be read, so markview started with the defaults. The old file is kept as {}",
-                            backup.display()
-                        )),
+                        markview_markdown::toast::warning(
+                            "Settings couldn't be read — using defaults (backup saved).",
+                        ),
                         cx,
                     );
                 }
@@ -757,6 +757,7 @@ impl Workspace {
             palette_selected: 0,
             palette_query: String::new(),
             palette_focus: cx.focus_handle(),
+            palette_scroll: ScrollHandle::new(),
             word_count: 0,
             reading_mins: 0,
             external_drag_over: false,
@@ -1826,18 +1827,7 @@ impl Workspace {
                 .track_scroll(&self.sidebar_scroll)
                 .px(px(12.))
                 .pb(px(8.))
-                .when(!show_headers, |el| {
-                    el.child(
-                        div()
-                            .px(px(12.))
-                            .pt(px(14.))
-                            .pb(px(5.))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_muted)
-                            .child("Library"),
-                    )
-                })
+                .when(!show_headers, |el| el.child(library_section("Library", &p)))
                 .children(elements)
                 .into_any_element()
         }
@@ -3116,6 +3106,9 @@ impl Workspace {
                                     .size(px(64.))
                                     .rounded(px(20.))
                                     .bg(p.primary_container)
+                                    .border_1()
+                                    .border_color(p.accent.opacity(0.22))
+                                    .shadow(p.elevation_popover())
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -3140,6 +3133,39 @@ impl Workspace {
                                             .text_color(p.text_muted)
                                             .text_center()
                                             .child("Read Markdown cleanly. Edit it like a Notion page."),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .pt(px(8.))
+                                            .gap(px(12.))
+                                            .flex_wrap()
+                                            .justify_center()
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .text_color(p.text_faint)
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" }, &p))
+                                                    .child("New"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" }, &p))
+                                                    .child("Open"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }, &p))
+                                                    .child("Search"),
+                                            )
+                                            .child(div().text_color(p.text_faint).child("·"))
+                                            .child("Drop a .md file anywhere"),
                                     ),
                             ),
                     )
@@ -3543,6 +3569,7 @@ impl Workspace {
         }
         if self.palette_selected > 0 {
             self.palette_selected -= 1;
+            self.palette_scroll.scroll_to_item(self.palette_selected);
             cx.notify();
         }
     }
@@ -3554,6 +3581,7 @@ impl Workspace {
         let count = self.palette_items(cx).len();
         if count > 0 && self.palette_selected + 1 < count {
             self.palette_selected += 1;
+            self.palette_scroll.scroll_to_item(self.palette_selected);
             cx.notify();
         }
     }
@@ -3774,6 +3802,7 @@ impl Workspace {
         let selected = self.palette_selected.min(items.len().saturating_sub(1));
         self.palette_selected = selected;
 
+        let active_path = self.doc.as_ref().and_then(|d| d.path.as_deref());
         let mut last_group: Option<&'static str> = None;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, item) in items.iter().enumerate() {
@@ -3792,8 +3821,12 @@ impl Workspace {
                 );
             }
             let is_selected = ix == selected;
+            let is_open_doc = match &item.target {
+                PaletteTarget::File(path) => active_path == Some(path.as_path()),
+                _ => false,
+            };
             let hover_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.07) } else { hsla(0.0, 0.0, 0.0, 0.055) };
-            let selected_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.11) } else { hsla(0.0, 0.0, 0.0, 0.09) };
+            let selected_bg = p.secondary_container;
             let base_color = p.text;
             let base_weight = if is_selected { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             let label_el = highlighted_label(&item.label, &item.highlights, base_color, base_weight, &p);
@@ -3825,6 +3858,20 @@ impl Workspace {
                             .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM))
                             .child(label_el),
                     )
+                    .when(is_open_doc, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(7.))
+                                .py(px(1.5))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.ink(if p.dark { 0.08 } else { 0.06 }))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_muted)
+                                .child("Open"),
+                        )
+                    })
                     .children(item.detail.clone().map(|detail| {
                         if is_action {
                             kbd_chip(detail, &p).into_any_element()
@@ -3917,19 +3964,66 @@ impl Workspace {
                                                 .min_w_0()
                                                 .child(Input::new(&input).appearance(false).text_size(px(15.))),
                                         )
-                                        .child(kbd_chip("Esc", &p)),
+                                        .child(
+                                            div()
+                                                .id("palette-esc")
+                                                .flex_none()
+                                                .cursor_pointer()
+                                                .rounded(px(5.0))
+                                                .hover({
+                                                    let hover = p.element_hover;
+                                                    move |style| style.bg(hover)
+                                                })
+                                                .active(|style| style.opacity(0.8))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_palette(window, cx);
+                                                }))
+                                                .child(kbd_chip("Esc", &p)),
+                                        ),
                                 )
                                 .child(
                                     v_flex()
                                         .id("command-palette-list")
+                                        .track_scroll(&self.palette_scroll)
                                         .flex_1()
                                         .min_h_0()
-                                        .max_h(px(404.))
+                                        .max_h(px(370.))
                                         .overflow_y_scroll()
                                         .p(px(8.))
                                         .pb(px(12.))
                                         .gap(px(1.))
                                         .children(rows),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .h(px(34.))
+                                        .px(px(14.))
+                                        .gap(px(14.))
+                                        .items_center()
+                                        .border_t_1()
+                                        .border_color(p.border.opacity(0.45))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .child(kbd_chip("↑↓", &p))
+                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Navigate")),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .child(kbd_chip("↵", &p))
+                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Open")),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .child(kbd_chip("Esc", &p))
+                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Close")),
+                                        ),
                                 ),
                         ),
                 )
@@ -4646,7 +4740,7 @@ impl Render for Workspace {
             // comes from here, where it is clipped to the real content.
             .when(scrim.is_mounted(), |this| {
                 let open = window.has_active_dialog(cx);
-                this.relative().child(
+                this.child(
                     div()
                         .id("dialog-scrim")
                         .absolute()
@@ -4660,7 +4754,7 @@ impl Render for Workspace {
                             0.0,
                             0.0,
                             0.0,
-                            if p.dark { 0.55 } else { 0.25 },
+                            if p.dark { 0.45 } else { 0.25 },
                         ))
                         // While it fades out, clicks go through.
                         .when(open, |scrim| {
