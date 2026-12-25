@@ -187,8 +187,8 @@ impl WgpuAtlasTextures {
         kind: AtlasTextureKind,
     ) -> &mut WgpuAtlasTexture {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
+            width: DevicePixels(512),
+            height: DevicePixels(512),
         };
         let max_texture_size = self.max_texture_size as i32;
         let max_atlas_size = Size {

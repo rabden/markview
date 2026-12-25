@@ -51,8 +51,14 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Italic.ttf"),
 ];
 
+/// Core UI faces (Geist + Geist Mono, ~1.4 MB) loaded eagerly at startup
+/// and used for SVG diagram rendering without paging in all 16 MB of fonts.
+pub fn core_ui_fonts() -> impl Iterator<Item = &'static [u8]> {
+    FONTS.iter().copied()
+}
+
 /// The bundled faces, Geist first, then the document fonts from
-/// [`crate::fonts`], for the text system and for SVG rendering.
+/// [`crate::fonts`], for tests and full-catalog checks.
 pub fn bundled_fonts() -> impl Iterator<Item = &'static [u8]> {
     FONTS.iter().chain(crate::fonts::FILES).copied().chain(std::iter::once(EMOJI))
 }
@@ -69,12 +75,49 @@ pub fn font(family: impl Into<SharedString>) -> gpui_kit::Font {
     gpui_kit::Font { fallbacks: Some(font_fallbacks()), ..gpui_kit::font(family) }
 }
 
-/// Register the bundled faces with the text system. Call once, before any
-/// window opens.
+/// Register only the core UI faces (Geist + Geist Mono) at startup.
+/// Document reading fonts and the 10.8 MB color emoji font load lazily on demand.
 pub fn load_fonts(cx: &mut App) {
-    let fonts = bundled_fonts().map(Cow::Borrowed).collect();
+    let fonts = core_ui_fonts().map(Cow::Borrowed).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
-        eprintln!("markview: could not load the bundled fonts: {error}");
+        eprintln!("markview: could not load the core bundled fonts: {error}");
+    }
+}
+
+/// Lazily register a bundled document font family the first time it is selected.
+pub fn ensure_font_family(family: &str, cx: &mut App) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static LOADED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let files = crate::fonts::files_for_family(family);
+    if files.is_empty() {
+        return;
+    }
+    let set = LOADED.get_or_init(|| Mutex::new(HashSet::new()));
+    let newly_inserted = set.lock().map(|mut g| g.insert(family.to_string())).unwrap_or(false);
+    if newly_inserted {
+        let fonts = files.iter().copied().map(Cow::Borrowed).collect();
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("markview: could not load font family {family}: {error}");
+        }
+    }
+}
+
+/// Lazily register the bundled 10.8 MB bitmap color emoji font on first emoji encounter.
+pub fn ensure_emoji_font(cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOADED: AtomicBool = AtomicBool::new(false);
+    if !LOADED.swap(true, Ordering::AcqRel) {
+        if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(EMOJI)]) {
+            eprintln!("markview: could not load the emoji font: {error}");
+        }
+    }
+}
+
+/// Scan text for likely emoji / pictograph codepoints and lazily register the emoji font if present.
+pub fn ensure_emoji_font_for_text(text: &str, cx: &mut App) {
+    if text.chars().any(|c| matches!(c as u32, 0x2300..=0x27BF | 0x1F000..=0x1FAFF)) {
+        ensure_emoji_font(cx);
     }
 }
 
@@ -545,6 +588,9 @@ impl Palette {
 /// Switch to the appearance (dark or light, with its accent and typography)
 /// and push the palette into gpui-kit's theme.
 pub fn apply(a: &Appearance, cx: &mut App) {
+    ensure_font_family(a.heading_font.as_ref(), cx);
+    ensure_font_family(a.body_font.as_ref(), cx);
+    ensure_font_family(a.code_font.as_ref(), cx);
     let palette = if a.dark { Palette::dark(a) } else { Palette::light(a) };
     Theme::change(
         if a.dark { ThemeMode::Dark } else { ThemeMode::Light },

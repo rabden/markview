@@ -354,8 +354,9 @@ impl NotionEditor {
         }
         // The block the drag started in is shown whole, like the rest.
         let len = self.blocks[from].text.len();
-        let state = self.blocks[from].state.clone();
-        state.update(cx, |state, cx| state.set_selected_range(0..len, cx));
+        if let Some(state) = self.blocks[from].state.clone() {
+            state.update(cx, |state, cx| state.set_selected_range(0..len, cx));
+        }
     }
 
     pub(crate) fn on_page_mouse_up(
@@ -414,7 +415,11 @@ impl NotionEditor {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.active_index() else { return };
-        let selection = self.blocks[ix].state.read(cx).selected_range();
+        let Some(selection) = self.blocks[ix].state.as_ref().map(|s| s.read(cx).selected_range()) else {
+            self.select_all_blocks(window, cx);
+            cx.stop_propagation();
+            return;
+        };
         let whole_block = !self.blocks[ix].text.is_empty()
             && selection.start == 0
             && selection.end == self.blocks[ix].text.len();

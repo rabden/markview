@@ -536,7 +536,9 @@ impl SettingsDialog {
         let mut settings = Settings::load();
         edit(&mut settings);
         self.settings = settings;
-        self.system_dark = theme::detect_system_dark(cx);
+        if self.settings.dark.is_none() {
+            self.system_dark = theme::detect_system_dark(cx);
+        }
         theme::apply_settings(&self.settings, self.system_dark, self.system_reduced_motion, cx);
         self.settings.save();
         cx.refresh_windows();

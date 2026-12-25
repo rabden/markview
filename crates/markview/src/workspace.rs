@@ -94,7 +94,7 @@ fn zoom(step: Option<isize>, cx: &mut App) {
         None => DEFAULT_MD_FONT_SIZE,
     };
     settings.save();
-    let system_dark = crate::theme::detect_system_dark(cx);
+    let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
     crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
     cx.refresh_windows();
 }
@@ -738,7 +738,7 @@ impl Workspace {
             .observe_window_appearance(|window, cx| {
                 let settings = Settings::load();
                 if settings.dark.is_none() {
-                    let system_dark = crate::theme::detect_system_dark(cx);
+                    let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
                     crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
                     window.refresh();
                 }
@@ -1021,8 +1021,23 @@ impl Workspace {
 
     /// Build the open document's view, in the current mode.
     fn load_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Release previous document's editor, images, and diagrams before allocating the new view.
+        self.editor = None;
+        self._editor_subscription = None;
+        self._scroll_observers.clear();
+        markview_markdown::render::clear_image_cache(Some(window), cx);
+        markview_markdown::render::mermaid::clear_mermaid_cache();
+        markview_markdown::render::clear_diagram_cache(Some(window), cx);
+        crate::trim_process_memory();
+        window.on_next_frame(|window, _| {
+            crate::trim_process_memory();
+            window.on_next_frame(|_, _| {
+                crate::trim_process_memory();
+            });
+        });
         self.refresh_reading_stats();
         let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        markview_markdown::theme::ensure_emoji_font_for_text(&text, cx);
         let base = self.base_dir();
         let editable = self.mode == Mode::Edit;
         let editor = cx.new(|cx| MarkdownEditor::new(&text, base.as_deref(), editable, window, cx));
@@ -2104,7 +2119,7 @@ impl Workspace {
         let mut settings = Settings::load();
         settings.dark = Some(dark);
         settings.save();
-        let system_dark = crate::theme::detect_system_dark(cx);
+        let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
         crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
         window.refresh();
     }

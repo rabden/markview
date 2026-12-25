@@ -8,16 +8,6 @@ use gpui_kit::{AssetSource, Result, SharedString};
 #[path = "custom_icons.rs"]
 mod custom_icons;
 
-gpui_kit::assets::icon_assets!(
-    ExtraIcons,
-    [
-        BookOpenText, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, Copy, Eye, FileCode, FilePen, FilePlus, FileText,
-        FolderOpen, GripVertical, Hash, Library, Minus, RotateCcw, PanelTop, PanelLeftClose, PanelLeftOpen, Pin, Plus, Info, Keyboard, Palette, Sparkles, SpellCheck, Type, Undo2, Search, Heading1, Heading2, Heading3, List, ListOrdered,
-        ListTodo, ListTree, Moon, PanelLeft, Pencil, Pilcrow, Play, Save, Settings, SquareCode,
-        Sun, SunMoon, Table, TextQuote, TriangleAlert, Video, X,
-    ]
-);
-
 /// The full Lucide catalog; a name renders once it is listed above.
 pub use gpui_kit::assets::IconName as Icons;
 
@@ -40,16 +30,12 @@ impl AssetSource for AppAssets {
         if let Some(bytes) = custom_icons::load(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(bytes) = ExtraIcons.load(path)? {
-            return Ok(Some(bytes));
-        }
         // The editor names its icons by file, so serve the fallback set if unmapped.
         gpui_kit::assets::AllAssets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::AllAssets.list(path)?;
-        paths.extend(ExtraIcons.list(path)?);
         for &p in custom_icons::ALL_ICON_PATHS {
             if p.starts_with(path) {
                 paths.push(SharedString::from(p));

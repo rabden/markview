@@ -43,8 +43,24 @@ impl Animator {
     /// targets do not restart; changed ones interrupt from the current
     /// presentation, springs keeping their velocity.
     pub fn sample(&mut self, motion: Motion, reduced_motion: bool) -> Frame {
-        self.state.sample(motion, self.epoch.elapsed(), reduced_motion)
+        if reduced_motion {
+            return self.state.sample(motion, self.epoch.elapsed(), true);
+        }
+        self.state.sample(motion, self.epoch.elapsed(), false)
     }
+
+    /// Snap straight to `target` in 1 frame with zero transition/delay so no
+    /// animation frame loop is scheduled under `reduce_motion`.
+    pub fn snap(&mut self, target: Target) -> Frame {
+        self.state = MotionState::default();
+        self.epoch = Instant::now();
+        self.state.sample(Motion::new(target), Duration::ZERO, true)
+    }
+}
+
+/// Returns `true` only when `frame` is still moving and `reduced_motion` is off.
+pub fn is_animating(frame: Frame, reduced_motion: bool) -> bool {
+    !reduced_motion && frame.is_animating()
 }
 
 /// The resolved reduced-motion preference, from the palette (settings, with

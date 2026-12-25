@@ -346,7 +346,12 @@ impl NotionEditor {
         // block that had the caret still has it, or the focus is nowhere in
         // the editor. Only a move inside it walks the blocks.
         let still = self.focused.filter(|id| {
-            self.block(*id).is_some_and(|block| block.state.focus_handle(cx).is_focused(window))
+            self.block(*id).is_some_and(|block| {
+                block
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.focus_handle(cx).is_focused(window))
+            })
         });
         let focused = if still.is_some() {
             still
@@ -355,7 +360,12 @@ impl NotionEditor {
         } else {
             self.blocks
                 .iter()
-                .find(|block| block.state.focus_handle(cx).is_focused(window))
+                .find(|block| {
+                    block
+                        .state
+                        .as_ref()
+                        .is_some_and(|s| s.focus_handle(cx).is_focused(window))
+                })
                 .map(|block| block.id)
         };
         if focused == self.focused {
@@ -394,17 +404,32 @@ impl NotionEditor {
         use gpui_kit::Focusable as _;
         self.focus_handle.contains_focused(window, cx)
             && !self.focus_handle.is_focused(window)
-            && !self.blocks.iter().any(|block| block.state.focus_handle(cx).is_focused(window))
+            && !self.blocks.iter().any(|block| {
+                block
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.focus_handle(cx).is_focused(window))
+            })
             && !self.cell_has_focus(window, cx)
     }
 
     /// Whether a table cell holds the focus.
     fn cell_has_focus(&self, window: &Window, cx: &App) -> bool {
         use gpui_kit::Focusable as _;
+        if let Some((block, at)) = self.focused_cell
+            && self
+                .grids
+                .get(&block)
+                .and_then(|grid| grid.cell(at))
+                .and_then(|cell| cell.state())
+                .is_some_and(|state| state.focus_handle(cx).is_focused(window))
+        {
+            return true;
+        }
         self.grids.values().any(|grid| {
             grid.positions()
                 .filter_map(|at| grid.cell(at))
-                .any(|cell| cell.state().focus_handle(cx).is_focused(window))
+                .any(|cell| cell.state().is_some_and(|state| state.focus_handle(cx).is_focused(window)))
         })
     }
 
@@ -418,6 +443,7 @@ impl NotionEditor {
             .blocks
             .iter()
             .enumerate()
+            .filter(|(_, block)| block.state.is_some())
             .map(|(ix, block)| {
                 let spec = registry.get(&block.ty);
                 let show = self.editable
@@ -432,8 +458,10 @@ impl NotionEditor {
             .collect();
 
         for (ix, text) in wanted {
-            let state = self.blocks[ix].state.clone();
-            state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+            let Some(state) = self.blocks[ix].state.clone() else { continue };
+            if state.read(cx).presentation().placeholder() != &text {
+                state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+            }
         }
     }
 
@@ -468,10 +496,10 @@ impl NotionEditor {
         let states: Vec<Entity<EditorState>> = self
             .blocks
             .iter()
-            .map(|block| block.state.clone())
+            .filter_map(|block| block.state.clone())
             .chain(self.grids.values().flat_map(|grid| {
                 grid.positions()
-                    .filter_map(|at| grid.cell(at).map(|cell| cell.state().clone()))
+                    .filter_map(|at| grid.cell(at).and_then(|cell| cell.state().cloned()))
                     .collect::<Vec<_>>()
             }))
             .collect();
@@ -479,6 +507,8 @@ impl NotionEditor {
             state.update(cx, |state, cx| state.set_readonly(!editable, cx));
         }
         if !editable {
+            self.release_all_block_states(cx);
+            self.focused = None;
             self.close_suggestion_menu(cx);
             self.link_editor = None;
             self.block_menu = None;
@@ -504,7 +534,9 @@ impl NotionEditor {
         let Some(block) = self.focused.and_then(|id| self.block(id)) else {
             return;
         };
-        let state = block.state.read(cx);
+        let Some(state) = block.state.as_ref().map(|s| s.read(cx)) else {
+            return;
+        };
         let range = state.selected_range();
         if !range.is_empty() {
             return;
@@ -546,9 +578,11 @@ impl NotionEditor {
         let Some(block) = self.blocks.get(ix) else {
             return;
         };
-        let (id, state) = (block.id, block.state.clone());
+        let id = block.id;
         self.focus_block(id, Caret::At(range.start), window, cx);
-        state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        if let Some(state) = self.blocks.get(ix).and_then(|b| b.state.clone()) {
+            state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        }
         cx.notify();
     }
 
@@ -571,7 +605,7 @@ impl NotionEditor {
     /// How far a block's input has scrolled inside itself. A block sized to
     /// its own text should never scroll; this is what proves it.
     pub fn block_scroll_offset(&self, id: BlockId, cx: &App) -> Option<gpui_kit::Point<Pixels>> {
-        Some(self.block(id)?.state.read(cx).scroll_offset())
+        Some(self.block(id)?.state.as_ref()?.read(cx).scroll_offset())
     }
 
     /// Forget a drop target, however the drag ended.
@@ -597,8 +631,8 @@ impl NotionEditor {
         let layout = self.layout_at(ix, cx);
         self.blocks[ix]
             .state
-            .read(cx)
-            .line_height()
+            .as_ref()
+            .and_then(|s| s.read(cx).line_height())
             .unwrap_or_else(|| layout.line_height_px())
     }
 
@@ -609,7 +643,7 @@ impl NotionEditor {
     /// selection toolbar, a comment popover — asks the input where the text
     /// is rather than working it out from the block's box.
     pub fn block_text_origin(&self, id: BlockId, cx: &App) -> Option<gpui_kit::Point<Pixels>> {
-        let state = self.block(id)?.state.read(cx);
+        let state = self.block(id)?.state.as_ref()?.read(cx);
         state
             .range_to_bounds(&(0..0))
             .map(|bounds| bounds.origin)
@@ -619,11 +653,11 @@ impl NotionEditor {
     /// Review aid: the input's own box and where it puts the first glyph.
     /// The hint a block's input shows while it is empty.
     pub fn placeholder_of(&self, id: BlockId, cx: &App) -> Option<SharedString> {
-        Some(self.block(id)?.state.read(cx).presentation().placeholder().clone())
+        Some(self.block(id)?.state.as_ref()?.read(cx).presentation().placeholder().clone())
     }
 
     pub fn input_geometry(&self, id: BlockId, cx: &App) -> Option<(f32, f32, f32, f32, f32, f32)> {
-        let state = self.block(id)?.state.read(cx);
+        let state = self.block(id)?.state.as_ref()?.read(cx);
         let area = state.text_bounds()?;
         let glyph = state.range_to_bounds(&(0..0))?.origin;
         Some((
@@ -645,10 +679,12 @@ impl NotionEditor {
         let Some(ix) = self.index_of(id) else {
             return true;
         };
+        let Some(state) = self.blocks[ix].state.as_ref() else {
+            return true;
+        };
         let layout = self.layout_at(ix, cx);
         let needed = self.block_text_height(ix, &layout, cx);
-        let area = self.blocks[ix]
-            .state
+        let area = state
             .read(cx)
             .text_bounds()
             .map(|bounds| bounds.size.height);
@@ -657,7 +693,7 @@ impl NotionEditor {
 
     /// Caret offset inside a block, in bytes.
     pub fn caret_offset(&self, id: BlockId, cx: &App) -> Option<usize> {
-        Some(self.block(id)?.state.read(cx).cursor())
+        Some(self.block(id)?.state.as_ref()?.read(cx).cursor())
     }
 
     /// Id of the block at `ix`, for tests and hosts.
@@ -668,7 +704,7 @@ impl NotionEditor {
     /// Focus handle of the block at `ix`, for tests and hosts.
     pub fn block_focus_handle(&self, ix: usize, cx: &App) -> Option<FocusHandle> {
         use gpui_kit::Focusable as _;
-        Some(self.blocks.get(ix)?.state.focus_handle(cx))
+        Some(self.blocks.get(ix)?.state.as_ref()?.focus_handle(cx))
     }
 
     /// The block whose input holds focus, if any.
@@ -684,7 +720,7 @@ impl NotionEditor {
     pub fn selection(&self, cx: &App) -> Option<(BlockId, Range<usize>)> {
         let id = self.active_id()?;
         let block = self.block(id)?;
-        Some((id, block.state.read(cx).selected_range()))
+        Some((id, block.state.as_ref()?.read(cx).selected_range()))
     }
 
     pub fn content(&self) -> Vec<BlockContent> {
@@ -758,6 +794,55 @@ impl NotionEditor {
         )]
     }
 
+    /// Lazily mount an `EditorState` for the block at `ix` when it needs editing/focus.
+    pub(crate) fn ensure_block_state(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        if let Some(existing) = self.blocks[ix].state.clone() {
+            return existing;
+        }
+        let id = self.blocks[ix].id;
+        let ty = self.blocks[ix].ty.clone();
+        let attrs = self.blocks[ix].attrs.clone();
+        let text = self.blocks[ix].text.clone();
+        let state = self.make_state(&ty, &attrs, &text, window, cx);
+        super::atoms::present(&state, Some((cx.entity().downgrade(), id)), self.atom_base.clone(), cx);
+        let subscriptions = self.subscribe_to_block(id, &state, window, cx);
+        self.blocks[ix].state = Some(state.clone());
+        self.blocks[ix].subscriptions = subscriptions;
+        self.blocks[ix].decorations = None;
+        self.apply_decorations(id, cx);
+        state
+    }
+
+    /// Unmount a block's `EditorState` after syncing its latest text back to `block.text`.
+    pub(crate) fn release_block_state(&mut self, ix: usize, cx: &App) {
+        let Some(state) = self.blocks[ix].state.take() else {
+            return;
+        };
+        let value = state.read(cx).value().to_string();
+        if value != self.blocks[ix].text {
+            self.blocks[ix].text = value;
+        }
+        let id = self.blocks[ix].id;
+        self.blocks[ix].decorations = None;
+        self.blocks[ix].subscriptions.clear();
+        self.highlighting_deferred.remove(&id);
+        self.spell.collections.remove(&id);
+    }
+
+    /// Unmount every block's `EditorState` (e.g. when switching from Edit to Preview).
+    pub(crate) fn release_all_block_states(&mut self, cx: &App) {
+        for ix in 0..self.blocks.len() {
+            if self.blocks[ix].state.is_some() {
+                self.release_block_state(ix, cx);
+            }
+        }
+    }
+
     /// Insert a block at `ix` and return its id.
     pub fn insert_block(
         &mut self,
@@ -767,10 +852,6 @@ impl NotionEditor {
         cx: &mut Context<Self>,
     ) -> BlockId {
         let id = self.new_id();
-        let state = self.make_state(&content.ty, &content.attrs, &content.text, window, cx);
-        super::atoms::present(&state, Some((cx.entity().downgrade(), id)), self.atom_base.clone(), cx);
-        let subscriptions = self.subscribe_to_block(id, &state, window, cx);
-
         let mut block = Block {
             id,
             ty: content.ty,
@@ -778,13 +859,13 @@ impl NotionEditor {
             text: content.text,
             marks: content.marks,
             stored_marks: None,
-            state,
+            state: None,
             decorations: None,
             links: Vec::new(),
             indent: content.indent,
             rows: 1,
             fit: super::fit::InputFit::new(cx.editor_theme()),
-            subscriptions,
+            subscriptions: Vec::new(),
         };
         block.marks.clamp(block.text.len());
 
@@ -858,14 +939,15 @@ impl NotionEditor {
         let deepest = self.deepest_indent(ix, cx);
         self.blocks[ix].indent = self.blocks[ix].indent.min(deepest);
 
-        // A code block edits differently from prose, so it needs a fresh state.
-        if was_multiline != caps.multiline {
+        // A code block edits differently from prose, so it needs a fresh state
+        // if this block currently has a mounted input.
+        if was_multiline != caps.multiline && self.blocks[ix].state.is_some() {
             let text = self.blocks[ix].text.clone();
             let attrs = self.blocks[ix].attrs.clone();
             let state = self.make_state(&ty, &attrs, &text, window, cx);
             super::atoms::present(&state, Some((cx.entity().downgrade(), id)), self.atom_base.clone(), cx);
             let subscriptions = self.subscribe_to_block(id, &state, window, cx);
-            self.blocks[ix].state = state;
+            self.blocks[ix].state = Some(state);
             self.blocks[ix].subscriptions = subscriptions;
             self.blocks[ix].decorations = None;
         }
@@ -882,7 +964,8 @@ impl NotionEditor {
     /// Keep the block's mirror, marks and decorations in step with its input.
     fn on_block_changed(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
-        let new_text = self.blocks[ix].state.read(cx).value().to_string();
+        let Some(state) = self.blocks[ix].state.as_ref() else { return };
+        let new_text = state.read(cx).value().to_string();
         if new_text == self.blocks[ix].text {
             return;
         }
@@ -1069,10 +1152,12 @@ impl NotionEditor {
             })
             .collect();
 
+        let Some(state) = self.blocks[ix].state.clone() else {
+            return;
+        };
         let collection = match self.blocks[ix].decorations.clone() {
             Some(collection) => collection,
             None => {
-                let state = self.blocks[ix].state.clone();
                 let collection = state.update(cx, |state, cx| {
                     state.create_decorations_collection(Vec::new(), cx)
                 });
@@ -1275,9 +1360,17 @@ impl NotionEditor {
             Caret::End => len,
             Caret::At(offset) => offset.min(len),
         };
+        let prev = self.focused;
+        if let Some(prev_id) = prev
+            && prev_id != id
+            && let Some(prev_ix) = self.index_of(prev_id)
+        {
+            self.release_block_state(prev_ix, cx);
+        }
         self.focused = Some(id);
         self.selected.clear();
-        self.blocks[ix].state.update(cx, |state, cx| {
+        let state = self.ensure_block_state(ix, window, cx);
+        state.update(cx, |state, cx| {
             state.focus(window, cx);
             state.set_selected_range(offset..offset, cx);
         });
@@ -1400,8 +1493,8 @@ impl NotionEditor {
         let lead = block.fit.lead().x;
         let wrap_width = block
             .state
-            .read(cx)
-            .text_bounds()
+            .as_ref()
+            .and_then(|s| s.read(cx).text_bounds())
             .map(|bounds| bounds.size.width - lead * 2. + self.width_change_since_layout(block.id))
             .filter(|width| *width > px(1.))
             .unwrap_or_else(|| {
@@ -1447,16 +1540,19 @@ impl NotionEditor {
 
     /// Height the text inside a block needs, before the input's own inset.
     fn block_text_height(&self, ix: usize, layout: &BlockLayout, cx: &App) -> Pixels {
-        let state = self.blocks[ix].state.read(cx);
-        let line_height = state.line_height().unwrap_or(layout.line_height_px());
-        let estimate = line_height * self.blocks[ix].rows.max(1) as f32;
+        let block = &self.blocks[ix];
+        let state = block.state.as_ref().map(|s| s.read(cx));
+        let line_height = state
+            .and_then(|s| s.line_height())
+            .unwrap_or(layout.line_height_px());
+        let estimate = line_height * block.rows.max(1) as f32;
 
         // markview: the laid-out text only counts at the width it was laid
         // out at; after the column widened it is still the old, taller
         // wrap, and taking it would leave a gap under the block.
         // Laid out at this width with this text, what it drew is exact: the
         // row count is a guess that can run a row long near a wrap point.
-        let block = &self.blocks[ix];
+        let Some(state) = state else { return estimate };
         let Some(&(width, key)) = self.laid_at.get(&block.id) else { return estimate };
         if (self.wrap_width - width).abs() > px(0.5) {
             return estimate;
@@ -1488,18 +1584,19 @@ impl NotionEditor {
             if self.placeheld.contains(&self.blocks[ix].id) {
                 continue;
             }
+            let Some(state) = self.blocks[ix].state.clone() else {
+                continue;
+            };
             let layout = self.layout_at(ix, cx);
             let needed = self.block_text_height(ix, &layout, cx);
-            let area = self.blocks[ix]
-                .state
+            let area = state
                 .read(cx)
                 .text_bounds()
                 .map(|bounds| bounds.size.height);
             if let Some(area) = area {
                 self.blocks[ix].fit.observe(needed, area, &theme);
             }
-            let glyph = self.blocks[ix]
-                .state
+            let glyph = state
                 .read(cx)
                 .range_to_bounds(&(0..0))
                 .map(|bounds| bounds.origin);
@@ -1511,7 +1608,6 @@ impl NotionEditor {
                 self.fit_hints.insert(self.blocks[ix].ty.clone(), self.blocks[ix].fit);
             }
 
-            let state = self.blocks[ix].state.clone();
             super::fit::reset_scroll_when_text_fits(&state, needed, cx);
         }
         self.sync_cell_insets(cx);
@@ -1524,8 +1620,6 @@ impl NotionEditor {
     /// the text system will, reconciled with what the last layout produced,
     /// and widened by the inset the input keeps for itself.
     pub(crate) fn block_height(&self, ix: usize, layout: &BlockLayout, cx: &App) -> Pixels {
-        let state = self.blocks[ix].state.read(cx);
-        let _ = state;
         self.blocks[ix]
             .fit
             .height(self.block_text_height(ix, layout, cx))
@@ -1564,14 +1658,18 @@ impl NotionEditor {
 
     fn render_text(&self, ix: usize, layout: &BlockLayout, cx: &mut Context<Self>) -> AnyElement {
         let block = &self.blocks[ix];
-        let height = self.block_height(ix, layout, cx);
         let family = layout.family(cx.editor_theme(), cx.theme());
         let mut color = cx.theme().foreground;
         color.a *= layout.text_opacity;
 
+        let Some(state) = block.state.clone() else {
+            return self.render_static_text(ix, layout, family, color, cx);
+        };
+
+        let height = self.block_height(ix, layout, cx);
         let p = crate::theme::Palette::current(cx);
         let inline_sel_bounds = if p.dark && self.focused == Some(block.id) {
-            let state = block.state.read(cx);
+            let state = state.read(cx);
             let range = state.selected_range();
             let line_h = state.line_height().unwrap_or_else(|| layout.line_height_px());
             (!range.is_empty())
@@ -1613,7 +1711,7 @@ impl NotionEditor {
                         )
                     })
                     .child(
-                        Editor::new(&block.state)
+                        Editor::new(&state)
                             // markview: the element sets the state's mode
                             // each frame; reading, it is read-only.
                             .readonly(!self.editable)
@@ -1629,6 +1727,131 @@ impl NotionEditor {
                             .text_color(color),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// Lightweight static text rendering for blocks without a mounted `EditorState`.
+    /// Visually matches the mounted `Editor` (font, size, weight, line height, color,
+    /// inline marks, and placeholder), and lazily mounts + focuses on click in Edit mode.
+    fn render_static_text(
+        &self,
+        ix: usize,
+        layout: &BlockLayout,
+        family: SharedString,
+        color: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block = &self.blocks[ix];
+        let id = block.id;
+        let line_height_px = layout.line_height_px();
+        let min_h = (line_height_px * block.rows.max(1) as f32).max(line_height_px);
+        let editor = cx.entity().downgrade();
+        let editable = self.editable;
+
+        let text_el: AnyElement = if block.text.is_empty() {
+            let spec = self.spec_at(ix, cx);
+            let show_placeholder = editable && spec.placeholder_always();
+            if show_placeholder {
+                div()
+                    .w_full()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(spec.placeholder(&block.attrs))
+                    .into_any_element()
+            } else {
+                div().w_full().h(line_height_px).into_any_element()
+            }
+        } else {
+            let text_len = block.text.len();
+            let mut runs_meta = if block.links.is_empty() {
+                block.marks.runs()
+            } else {
+                let mut marks = block.marks.clone();
+                for (range, url) in &block.links {
+                    marks.add(MarkKind::Link(url.clone()), range.clone());
+                }
+                marks.runs()
+            };
+            if layout.strikethrough {
+                runs_meta = vec![(0..text_len, vec![MarkKind::Strike])];
+            }
+
+            let base_font = {
+                let mut font = crate::theme::font(family.clone());
+                font.weight = layout.font_weight;
+                font
+            };
+            let mono_font = crate::theme::font(cx.theme().mono_font_family.clone());
+
+            let make_run = |len: usize, kinds: &[MarkKind]| -> gpui_kit::TextRun {
+                let style = highlight_style(kinds, cx);
+                let mut font = if kinds.contains(&MarkKind::Code) {
+                    mono_font.clone()
+                } else {
+                    base_font.clone()
+                };
+                if let Some(weight) = style.font_weight {
+                    font.weight = weight;
+                }
+                if let Some(fs) = style.font_style
+                    && fs != FontStyle::Oblique
+                {
+                    font.style = fs;
+                }
+                gpui_kit::TextRun {
+                    len,
+                    font,
+                    color: style.color.unwrap_or(color),
+                    background_color: style.background_color,
+                    underline: style.underline,
+                    strikethrough: style.strikethrough,
+                }
+            };
+
+            let mut text_runs: Vec<gpui_kit::TextRun> = Vec::with_capacity(runs_meta.len() * 2 + 1);
+            let mut cursor = 0usize;
+            for (range, kinds) in &runs_meta {
+                let start = range.start.min(text_len);
+                let end = range.end.min(text_len);
+                if start > cursor {
+                    text_runs.push(make_run(start - cursor, &[]));
+                }
+                if end > start {
+                    text_runs.push(make_run(end - start, kinds));
+                }
+                cursor = cursor.max(end);
+            }
+            if cursor < text_len {
+                text_runs.push(make_run(text_len - cursor, &[]));
+            }
+            if text_runs.is_empty() {
+                text_runs.push(make_run(text_len, &[]));
+            }
+
+            let text = SharedString::from(block.text.clone());
+            gpui_kit::StyledText::new(text)
+                .with_runs(text_runs)
+                .into_any_element()
+        };
+
+        div()
+            .w_full()
+            .min_h(min_h)
+            .font_family(family)
+            .text_size(layout.text_size)
+            .font_weight(layout.font_weight)
+            .line_height(relative(layout.line_height))
+            .text_color(color)
+            .when(editable, |this| {
+                this.cursor_text().on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    move |_, window, cx| {
+                        let _ = editor.update(cx, |this, cx| {
+                            this.focus_block(id, Caret::End, window, cx);
+                        });
+                    },
+                )
+            })
+            .child(text_el)
             .into_any_element()
     }
 
@@ -1867,7 +2090,11 @@ impl NotionEditor {
     /// markview: block `ix`'s text height from its counted rows at the
     /// current width, without laying it out.
     fn text_estimate(&self, ix: usize, layout: &BlockLayout, cx: &App) -> Pixels {
-        let line_height = self.blocks[ix].state.read(cx).line_height().unwrap_or_else(|| layout.line_height_px());
+        let line_height = self.blocks[ix]
+            .state
+            .as_ref()
+            .and_then(|s| s.read(cx).line_height())
+            .unwrap_or_else(|| layout.line_height_px());
         line_height * self.blocks[ix].rows.max(1) as f32
     }
 
@@ -2388,7 +2615,9 @@ impl Render for NotionEditor {
                 } else {
                     self.highlighting_deferred.remove(&id);
                 }
-                self.blocks[ix].state.update(cx, |state, _| state.set_highlighting_deferred(defer));
+                if let Some(state) = self.blocks[ix].state.clone() {
+                    state.update(cx, |state, _| state.set_highlighting_deferred(defer));
+                }
             }
             if !matches!(row, Row::StandIn(_)) {
                 if !self.blocks[ix].fit.learned()

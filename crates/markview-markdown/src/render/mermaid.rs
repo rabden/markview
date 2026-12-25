@@ -4,12 +4,127 @@
 //! (c) 2026 Wing); diagrams drawn by rusty-mermaid (MIT, base58ed).
 use crate::theme::Palette as Theme;
 use rusty_mermaid::{Color, Primitive, Scene};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
 pub const MAX_SOURCE_BYTES: usize = 16 * 1024;
+/// Bounded raster targets for diagram PNG decoding (used by `render/mod.rs`).
+pub const MAX_RASTER_WIDTH: u32 = 1024;
+pub const MAX_RASTER_HEIGHT: u32 = 1024;
+pub const MAX_RASTER_SCALE: f32 = 1.0;
+/// Maximum cached Mermaid SVG entries and total byte budget (12 entries / 16 MB).
+const MAX_CACHE_ENTRIES: usize = 12;
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 // This backend has no cooperative cancellation. Bound inputs and serialize its
 // CPU work across previews; UI owners discard results from superseded revisions.
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
+static SVG_CACHE: Mutex<Option<MermaidCache>> = Mutex::new(None);
+
+struct MermaidCache {
+    entries: HashMap<u64, String>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+
+impl MermaidCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, key: u64) -> Option<String> {
+        let svg = self.entries.get(&key)?.clone();
+        if let Some(pos) = self.order.iter().position(|&k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        Some(svg)
+    }
+
+    fn insert(&mut self, key: u64, svg: String) {
+        let entry_bytes = svg.len();
+        if entry_bytes > MAX_CACHE_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.len());
+            if let Some(pos) = self.order.iter().position(|&k| k == key) {
+                self.order.remove(pos);
+            }
+        }
+        while self.entries.len() >= MAX_CACHE_ENTRIES
+            || self.bytes.saturating_add(entry_bytes) > MAX_CACHE_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        self.bytes += entry_bytes;
+        self.order.push_back(key);
+        self.entries.insert(key, svg);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
+
+/// Clear the bounded Mermaid SVG cache and release its heap capacity.
+pub fn clear_mermaid_cache() {
+    let mut guard = SVG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cache) = guard.as_mut() {
+        cache.clear();
+    }
+}
+
+/// Compute a clamped `(scale, width_px, height_px)` keeping diagram rasters
+/// within `MAX_RASTER_WIDTH x MAX_RASTER_HEIGHT` and `MAX_RASTER_SCALE`.
+#[allow(dead_code)]
+pub fn bounded_raster_size(width: f32, height: f32) -> (f32, u32, u32) {
+    let safe_w = width.max(1.0);
+    let safe_h = height.max(1.0);
+    let scale = MAX_RASTER_SCALE
+        .min(MAX_RASTER_WIDTH as f32 / safe_w)
+        .min(MAX_RASTER_HEIGHT as f32 / safe_h);
+    let w = (safe_w * scale).ceil().clamp(1.0, MAX_RASTER_WIDTH as f32) as u32;
+    let h = (safe_h * scale).ceil().clamp(1.0, MAX_RASTER_HEIGHT as f32) as u32;
+    (scale, w, h)
+}
+
+fn cache_key(source: &str, palette: &Palette) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    palette.dark.hash(&mut hasher);
+    palette.font.hash(&mut hasher);
+    source.hash(&mut hasher);
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        palette.canvas,
+        palette.edge_label_bg,
+        palette.node,
+        palette.group,
+        palette.text,
+        palette.label,
+        palette.line,
+        palette.border,
+        palette.node_border,
+        palette.grid,
+        palette.accent_line,
+        palette.accent_wash,
+    )
+    .hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Zeron's diagram style. The canvas is left transparent so the diagram sits
 /// on its fence body; `canvas` is that body's opaque approximation, used where
@@ -127,18 +242,34 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
     {
         return Err("Diagram exceeds preview complexity limit".into());
     }
+    let key = cache_key(source, palette);
+    {
+        let mut guard = SVG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(svg) = guard.as_mut().and_then(|c| c.get(key)) {
+            return Ok(svg);
+        }
+    }
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::panic::catch_unwind(|| {
+    let result = std::panic::catch_unwind(|| {
         let theme = palette.engine_theme();
-        let scene = rusty_mermaid::render(source, &theme).map_err(|e| e.to_string())?;
-        let scene = restyle(&scene, palette);
+        let raw_scene = rusty_mermaid::render(source, &theme).map_err(|e| e.to_string())?;
+        let scene = restyle(&raw_scene, palette);
+        // Release the unstyled scene immediately before building SVG output.
+        drop(raw_scene);
         let svg = rusty_mermaid::svg::SvgRenderer::with_theme(&theme).render_themed(&scene, &theme);
+        drop(scene);
+        drop(theme);
         if svg.len() > 2 * 1024 * 1024 {
             return Err("Diagram output exceeds preview size limit".into());
         }
         Ok(svg)
     })
-    .unwrap_or_else(|_| Err("Diagram could not be rendered".into()))
+    .unwrap_or_else(|_| Err("Diagram could not be rendered".into()));
+    if let Ok(ref svg) = result {
+        let mut guard = SVG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get_or_insert_with(MermaidCache::new).insert(key, svg.clone());
+    }
+    result
 }
 
 /// Finishing touches the engine's theme cannot express: the reading font,

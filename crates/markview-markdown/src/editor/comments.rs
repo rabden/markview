@@ -336,7 +336,7 @@ impl NotionEditor {
     pub fn thread_at_caret(&self, cx: &App) -> Option<ThreadId> {
         let id = self.focused_id()?;
         let ix = self.index_of(id)?;
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = self.blocks[ix].state.as_ref()?.read(cx).cursor();
         self.blocks[ix]
             .marks
             .active(&(caret..caret))
@@ -390,7 +390,7 @@ impl NotionEditor {
     /// The thread covering a block's caret, which is where a click just put it.
     fn thread_at_offset(&self, block: BlockId, cx: &App) -> Option<ThreadId> {
         let ix = self.index_of(block)?;
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = self.blocks[ix].state.as_ref()?.read(cx).cursor();
         self.blocks[ix]
             .marks
             .active(&(caret..caret))
@@ -524,7 +524,8 @@ impl NotionEditor {
             .map(|mark| mark.range.clone());
 
         if let Some(range) = range
-            && let Some(bounds) = self.blocks[ix].state.read(cx).range_to_bounds(&range)
+            && let Some(state) = self.blocks[ix].state.as_ref()
+            && let Some(bounds) = state.read(cx).range_to_bounds(&range)
         {
             return Some(
                 bounds.origin

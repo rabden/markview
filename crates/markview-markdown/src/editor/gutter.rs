@@ -89,7 +89,7 @@ impl NotionEditor {
         } else {
             None
         }
-        .or_else(|| block.state.read(cx).line_height())
+        .or_else(|| block.state.as_ref().and_then(|s| s.read(cx).line_height()))
         .unwrap_or_else(|| layout.line_height_px());
         // The controls are as tall as a marker slot and centred on the first
         // line of text, whatever size that line turned out to be.
@@ -222,8 +222,10 @@ impl NotionEditor {
         let new_id = self.insert_block(ix + 1, super::block::BlockContent::paragraph(""), window, cx);
         self.focus_block(new_id, Caret::Start, window, cx);
         self.open_slash_menu(window, cx);
-        if let Some(new_ix) = self.index_of(new_id) {
-            let handle = self.blocks[new_ix].state.focus_handle(cx);
+        if let Some(new_ix) = self.index_of(new_id)
+            && let Some(state) = self.blocks[new_ix].state.as_ref()
+        {
+            let handle = state.focus_handle(cx);
             window.focus(&handle, cx);
         }
     }

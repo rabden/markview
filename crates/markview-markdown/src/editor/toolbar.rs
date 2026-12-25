@@ -217,15 +217,15 @@ impl super::view::NotionEditor {
                 .or_else(|| self.block_bounds(id).map(|bounds| bounds.origin))?;
             let line_h = self.blocks[ix]
                 .state
-                .read(cx)
-                .line_height()
+                .as_ref()
+                .and_then(|s| s.read(cx).line_height())
                 .unwrap_or_else(|| self.layout_at(ix, cx).line_height_px());
             let width = self.block_bounds(id).map(|b| b.size.width).unwrap_or(px(0.));
             return Some(gpui_kit::Bounds::new(origin, gpui_kit::size(width, line_h)));
         }
         let (id, range) = self.selection(cx)?;
         let ix = self.index_of(id)?;
-        self.blocks[ix].state.read(cx).range_to_bounds(&range)
+        self.blocks[ix].state.as_ref()?.read(cx).range_to_bounds(&range)
     }
 
     /// Where the toolbar hangs: over the selected text, or over the first
@@ -311,9 +311,10 @@ impl super::view::NotionEditor {
                 // all, so the toolbar is there for the next change.
                 if !*open
                     && let Some(ix) = this.focused.and_then(|id| this.index_of(id))
+                    && let Some(state) = this.blocks[ix].state.as_ref()
                 {
                     use gpui_kit::Focusable as _;
-                    let handle = this.blocks[ix].state.focus_handle(cx);
+                    let handle = state.focus_handle(cx);
                     window.focus(&handle, cx);
                 }
                 cx.notify();
@@ -530,6 +531,7 @@ impl super::view::NotionEditor {
         let ix = self.index_of(editor.block)?;
         let bounds = self.blocks[ix]
             .state
+            .as_ref()?
             .read(cx)
             .range_to_bounds(&editor.range)?;
         let theme = cx.editor_theme().clone();

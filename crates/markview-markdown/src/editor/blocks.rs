@@ -1125,9 +1125,13 @@ impl BlockSpec for Table {
             .collect();
 
         let inset = ctx.theme.table_cell_inset * 2.;
-        let row_controls: Vec<AnyElement> = (0..grid.rows())
-            .map(|row| row_control(ctx, row, grid.row_height(row) + inset, cx))
-            .collect();
+        let row_controls: Vec<AnyElement> = if ctx.editable {
+            (0..grid.rows())
+                .map(|row| row_control(ctx, row, grid.row_height(row) + inset, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // markview: a table whose columns want more than the text column
         // keeps the column's left edge and grows to the right, into the page
@@ -1227,30 +1231,32 @@ fn column_widths(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<(Pixels, Pixels)> {
-    // The cell's padding, both sides, as the preview's (12px each).
-    let room = px(24.);
-    (0..grid.columns())
-        .map(|column| {
-            let mut widest = px(0.);
-            let mut longest_word = px(0.);
-            for row in 0..grid.rows() {
-                let Some(cell) = grid.cell(super::grid::CellPosition::new(row, column)) else {
-                    continue;
-                };
-                let (width, word) = cell_text_width(ctx, cell, row, window, cx);
-                widest = widest.max(width);
-                longest_word = longest_word.max(word);
-            }
-            // The preview's measures: content at least 48px wide; a column
-            // holds its longest word (with a little slack) and wraps long
-            // text no narrower than is comfortable, past which the table
-            // scrolls.
-            let natural = widest.max(px(48.)) + room;
-            let minimum = (longest_word + room + px(14.))
-                .max(natural.min(ctx.theme.table_comfortable_column));
-            (natural, minimum)
-        })
-        .collect()
+    grid.cached_column_widths(ctx.theme.table_text_size, ctx.theme.table_framed, || {
+        // The cell's padding, both sides, as the preview's (12px each).
+        let room = px(24.);
+        (0..grid.columns())
+            .map(|column| {
+                let mut widest = px(0.);
+                let mut longest_word = px(0.);
+                for row in 0..grid.rows() {
+                    let Some(cell) = grid.cell(super::grid::CellPosition::new(row, column)) else {
+                        continue;
+                    };
+                    let (width, word) = cell_text_width(ctx, cell, row, window, cx);
+                    widest = widest.max(width);
+                    longest_word = longest_word.max(word);
+                }
+                // The preview's measures: content at least 48px wide; a column
+                // holds its longest word (with a little slack) and wraps long
+                // text no narrower than is comfortable, past which the table
+                // scrolls.
+                let natural = widest.max(px(48.)) + room;
+                let minimum = (longest_word + room + px(14.))
+                    .max(natural.min(ctx.theme.table_comfortable_column));
+                (natural, minimum)
+            })
+            .collect()
+    })
 }
 
 /// How wide a cell's text is set on one line, and its longest word.
@@ -1441,22 +1447,28 @@ fn render_row(
     let text_height = grid.row_text_height(row);
     let row_height = grid.row_height(row);
     let aligns = column_aligns(ctx, columns);
+    let family = BlockLayout::new(&ctx.theme).family(&ctx.theme, cx.theme());
+    let fallback_line_height = ctx.theme.table_text_size * ctx.theme.table_line_height;
     let cells: Vec<AnyElement> = (0..columns)
         .filter_map(|column| {
             let cell = grid.cell(super::grid::CellPosition::new(row, column))?;
-            // markview: a centered or right-aligned column sets each cell's
-            // input as wide as its text (plus the caret's room), and places
-            // it; text that wraps fills the column as before.
+            let mounted = cell.state();
+            // markview: a centered or right-aligned column sets each active
+            // cell's input as wide as its text (plus the caret's room), and
+            // places it; static cells align with flex directly without
+            // re-shaping text every frame.
             let align = aligns[column];
-            let fitted = (align != ColumnAlign::Start && !cell.text().contains('\n'))
-                .then(|| cell_text_width(ctx, cell, row, _window, cx).0.ceil() + px(8.))
-                .filter(|width| *width + px(24.) < widths[column].1);
+            let fitted = (mounted.is_some()
+                && align != ColumnAlign::Start
+                && !cell.text().contains('\n'))
+            .then(|| cell_text_width(ctx, cell, row, _window, cx).0.ceil() + px(8.))
+            .filter(|width| *width + px(24.) < widths[column].1);
             // markview: cells selected by a drag across them wear the
-            // selection colour, and every cell reports where it sits so a
+            // selection colour, and editable cells report where they sit so a
             // pointer can be turned into a cell.
             let at = super::grid::CellPosition::new(row, column);
             let picked = super::cell_selection::cell_is_selected(ctx.cell_range, at);
-            let probe = {
+            let probe = ctx.editable.then(|| {
                 let editor = ctx.editor.clone();
                 let block = ctx.id;
                 gpui_kit::canvas(
@@ -1469,6 +1481,55 @@ fn render_row(
                 )
                 .absolute()
                 .size_full()
+            });
+            let content: AnyElement = if let Some(state) = mounted {
+                Editor::new(state)
+                    .when_some(fitted, |this, width| this.w(width + px(24.)))
+                    .readonly(!ctx.editable)
+                    .appearance(false)
+                    .bordered(false)
+                    .h(cell.height(text_height))
+                    .text_size(ctx.theme.table_text_size)
+                    .line_height(relative(ctx.theme.table_line_height))
+                    .font_family(family.clone())
+                    .text_color(cx.theme().foreground)
+                    .when(header, |this| {
+                        this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                    })
+                    .into_any_element()
+            } else {
+                let text = SharedString::from(cell.text().to_string());
+                let editor = ctx.editor.clone();
+                let block = ctx.id;
+                div()
+                    .w_full()
+                    .min_h(cell.fallback_height(fallback_line_height))
+                    .px(px(12.))
+                    .text_size(ctx.theme.table_text_size)
+                    .line_height(relative(ctx.theme.table_line_height))
+                    .font_family(family.clone())
+                    .text_color(cx.theme().foreground)
+                    .when(header, |this| {
+                        this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                    })
+                    .when(align != ColumnAlign::Start, |this| {
+                        this.flex()
+                            .when(align == ColumnAlign::Center, |this| this.justify_center())
+                            .when(align == ColumnAlign::End, |this| this.justify_end())
+                    })
+                    .when(ctx.editable, |this| {
+                        this.cursor_text().on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = editor.update(cx, |this, cx| {
+                                    this.focus_cell(block, at, window, cx);
+                                });
+                            },
+                        )
+                    })
+                    .child(text)
+                    .into_any_element()
             };
             Some(
                 div()
@@ -1478,7 +1539,7 @@ fn render_row(
                     .flex_basis(px(0.))
                     .min_w(widths[column].1)
                     .py(inset)
-                    .child(probe)
+                    .when_some(probe, |this, probe| this.child(probe))
                     .when(picked, |this| this.bg(cx.theme().selection.opacity(0.55)))
                     .when(framed && column + 1 < columns, |this| {
                         this.border_r_1().border_color(crate::theme::Palette::current(cx).hairline(0.04))
@@ -1487,21 +1548,7 @@ fn render_row(
                         this.flex().when(align == ColumnAlign::Center, |this| this.justify_center())
                             .when(align == ColumnAlign::End, |this| this.justify_end())
                     })
-                    .child(
-                        Editor::new(cell.state())
-                            .when_some(fitted, |this, width| this.w(width + px(24.)))
-                            .readonly(!ctx.editable)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(cell.height(text_height))
-                            .text_size(ctx.theme.table_text_size)
-                            .line_height(relative(ctx.theme.table_line_height))
-                            .font_family(BlockLayout::new(&ctx.theme).family(&ctx.theme, cx.theme()))
-                            .text_color(cx.theme().foreground)
-                            .when(header, |this| {
-                                this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
-                            }),
-                    )
+                    .child(content)
                     .into_any_element(),
             )
         })

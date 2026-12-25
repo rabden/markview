@@ -202,7 +202,10 @@ impl NotionEditor {
         if !self.spec_at(ix, cx).caps().input_rules {
             return false;
         }
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let Some(state) = self.blocks[ix].state.clone() else {
+            return false;
+        };
+        let caret = state.read(cx).cursor();
         let text = self.blocks[ix].text.clone();
         if caret > text.len() || !text.is_char_boundary(caret) {
             return false;
@@ -222,7 +225,10 @@ impl NotionEditor {
             self.last_rule = Some(RuleUndo {
                 block: id,
                 after: self.blocks[ix].text.clone(),
-                caret_after: self.blocks[ix].state.read(cx).cursor(),
+                caret_after: self.blocks[ix]
+                    .state
+                    .as_ref()
+                    .map_or(0, |s| s.read(cx).cursor()),
                 before,
                 caret_before: caret,
             });
@@ -235,7 +241,9 @@ impl NotionEditor {
     pub(crate) fn undo_input_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(undo) = self.last_rule.take() else { return false };
         let Some(ix) = self.index_of(undo.block) else { return false };
-        let selection = self.blocks[ix].state.read(cx).selected_range();
+        let Some(selection) = self.blocks[ix].state.as_ref().map(|s| s.read(cx).selected_range()) else {
+            return false;
+        };
         if self.focused != Some(undo.block)
             || !selection.is_empty()
             || selection.start != undo.caret_after
@@ -288,7 +296,9 @@ impl NotionEditor {
         let id = self.blocks[ix].id;
         self.blocks[ix].marks.add(mark, range.clone());
         self.apply_decorations(id, cx);
-        self.blocks[ix].state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        if let Some(state) = self.blocks[ix].state.clone() {
+            state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        }
         self.document_changed(cx);
         cx.notify();
         true

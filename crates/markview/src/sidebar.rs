@@ -52,7 +52,7 @@ fn topbar_icon_button(
         let (scale, light, moving) = s.btn.step(p.reduce_motion);
         (s.hovered, s.pressed, scale, light, moving)
     });
-    if moving {
+    if moving && !p.reduce_motion {
         window.request_animation_frame();
     }
     let show_glass = hovered || pressed;
@@ -470,17 +470,28 @@ impl Workspace {
         let reduced = motion::reduced_motion(cx);
         let overlay = f32::from(content_width) < SIDEBAR_DOCK_MIN_WIDTH;
         let target = if self.sidebar_open { 1.0 } else { 0.0 };
-        let frame = self.sidebar_motion.sample(
-            Motion::new(MotionTarget::default().x(target)).transition(motion::drawer()),
-            reduced,
-        );
-        let reveal = frame.target().x_px().clamp(0.0, 1.0);
-        let animating = frame.is_animating();
+        let (reveal, animating) = if reduced {
+            let _ = self.sidebar_motion.snap(MotionTarget::default().x(target));
+            (target, false)
+        } else {
+            let frame = self.sidebar_motion.sample(
+                Motion::new(MotionTarget::default().x(target)).transition(motion::drawer()),
+                false,
+            );
+            (
+                frame.target().x_px().clamp(0.0, 1.0),
+                motion::is_animating(frame, false),
+            )
+        };
         if animating {
             window.request_animation_frame();
             cx.notify();
         }
-        let mounted = self.sidebar_open || reveal > 0.002;
+        let mounted = if reduced {
+            self.sidebar_open
+        } else {
+            self.sidebar_open || reveal > 0.002
+        };
         self.sidebar_animating = mounted && animating && !overlay;
         let docked_width = if overlay { 0.0 } else { SIDEBAR_WIDTH * reveal };
         let settled_docked_width = if overlay || !self.sidebar_open { 0.0 } else { SIDEBAR_WIDTH };

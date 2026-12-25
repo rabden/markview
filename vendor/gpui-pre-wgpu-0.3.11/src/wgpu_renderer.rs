@@ -191,8 +191,10 @@ struct WgpuResources {
     globals_bind_group: wgpu::BindGroup,
     path_globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+    instance_bind_group: wgpu::BindGroup,
     path_intermediate_texture: Option<wgpu::Texture>,
     path_intermediate_view: Option<wgpu::TextureView>,
+    path_intermediate_bind_group: Option<wgpu::BindGroup>,
     path_msaa_texture: Option<wgpu::Texture>,
     path_msaa_view: Option<wgpu::TextureView>,
     liquid_glass: Option<crate::liquid_glass::LiquidGlassResources>,
@@ -207,6 +209,7 @@ impl WgpuResources {
     fn invalidate_intermediate_textures(&mut self) {
         self.path_intermediate_texture = None;
         self.path_intermediate_view = None;
+        self.path_intermediate_bind_group = None;
         self.path_msaa_texture = None;
         self.path_msaa_view = None;
         if let Some(liquid_glass) = &mut self.liquid_glass {
@@ -228,6 +231,7 @@ struct WgpuRendererCore {
     is_bgr: bool,
     dual_source_blending: bool,
     adapter_info: wgpu::AdapterInfo,
+    is_software_renderer: bool,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
 }
@@ -307,43 +311,56 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        let make_target = || wgpu::SurfaceTargetUnsafe::RawHandle {
             // Fall back to the display handle already provided via InstanceDescriptor::display.
             raw_display_handle: None,
             raw_window_handle: window_handle.as_raw(),
         };
 
-        // Use the existing context's instance if available, otherwise create a new one.
-        // The surface must be created with the same instance that will be used for
-        // adapter selection, otherwise wgpu will panic.
-        let instance = gpu_context
-            .borrow()
-            .as_ref()
-            .map(|ctx| ctx.instance.clone())
-            .unwrap_or_else(|| WgpuContext::instance(Some(Box::new(window.clone()))));
-
-        // Safety: The caller guarantees that the window handle is valid for the
-        // lifetime of this renderer. In practice, the RawWindow struct is created
-        // from the native window handles and the surface is dropped before the window.
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(target)
-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
-        };
-
         let mut ctx_ref = gpu_context.borrow_mut();
         let surface_configured = ctx_ref.is_none();
-        let context = match ctx_ref.as_mut() {
+        let (context, surface) = match ctx_ref.as_mut() {
             Some(context) => {
+                let surface = unsafe {
+                    context
+                        .instance
+                        .create_surface_unsafe(make_target())
+                        .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
+                };
                 context.check_compatible_with_surface(&surface)?;
-                context
+                (context, surface)
             }
-            None => ctx_ref.insert(WgpuContext::new(
-                instance,
-                &surface,
-                &config,
-                compositor_gpu,
-            )?),
+            None => {
+                let try_backend = |backends: wgpu::Backends, reject_sw: bool| -> anyhow::Result<(WgpuContext, wgpu::Surface<'static>)> {
+                    let instance = WgpuContext::instance_with_backends(
+                        Some(Box::new(window.clone())),
+                        backends,
+                    );
+                    let surface = unsafe {
+                        instance
+                            .create_surface_unsafe(make_target())
+                            .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
+                    };
+                    let ctx = if reject_sw {
+                        WgpuContext::new_rejecting_software(instance, &surface, &config, compositor_gpu)?
+                    } else {
+                        WgpuContext::new(instance, &surface, &config, compositor_gpu)?
+                    };
+                    Ok((ctx, surface))
+                };
+
+                let (created_ctx, surface) = if let Some(env_backends) = wgpu::Backends::from_env() {
+                    try_backend(env_backends, false)?
+                } else {
+                    // Prefer hardware Vulkan first (zero GL/EGL threads); if only software
+                    // rendering is available, prefer OpenGL (llvmpipe) over software Vulkan
+                    // (lavapipe) to avoid Mesa lavapipe's LLVM shader-variant RSS leak.
+                    try_backend(wgpu::Backends::VULKAN, true)
+                        .or_else(|_| try_backend(wgpu::Backends::GL, false))
+                        .or_else(|_| try_backend(wgpu::Backends::VULKAN, false))?
+                };
+                (ctx_ref.insert(created_ctx), surface)
+            }
         };
 
         let atlas = Arc::new(WgpuAtlas::from_context(context));
@@ -1239,6 +1256,7 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        let _ = core.resources.device.poll(wgpu::PollType::Poll);
         true
     }
 }
@@ -1366,7 +1384,15 @@ impl WgpuRendererCore {
                 },
             ],
         });
+        let instance_bind_group = Self::create_instance_bind_group(
+            &device,
+            &bind_group_layouts.instances,
+            &instance_data,
+        );
         let max_texture_size = device.limits().max_texture_dimension_2d;
+
+        let adapter_info = context.adapter.get_info();
+        let is_software_renderer = adapter_info.device_type == wgpu::DeviceType::Cpu;
 
         Self {
             resources: WgpuResources {
@@ -1380,8 +1406,10 @@ impl WgpuRendererCore {
                 globals_bind_group,
                 path_globals_bind_group,
                 instance_data,
+                instance_bind_group,
                 path_intermediate_texture: None,
                 path_intermediate_view: None,
+                path_intermediate_bind_group: None,
                 path_msaa_texture: None,
                 path_msaa_view: None,
                 liquid_glass: None,
@@ -1396,7 +1424,8 @@ impl WgpuRendererCore {
             rendering_params,
             is_bgr: false,
             dual_source_blending,
-            adapter_info: context.adapter.get_info(),
+            adapter_info,
+            is_software_renderer,
             target_format,
             max_texture_size,
         }
@@ -1430,8 +1459,25 @@ impl WgpuRendererCore {
 
         let (texture, view) =
             Self::create_path_intermediate(&resources.device, format, width, height);
+        let bind_group = resources
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("path_intermediate_texture_bind_group"),
+                layout: &resources.bind_group_layouts.texture,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
+                    },
+                ],
+            });
         resources.path_intermediate_texture = Some(texture);
         resources.path_intermediate_view = Some(view);
+        resources.path_intermediate_bind_group = Some(bind_group);
 
         let (path_msaa_texture, path_msaa_view) = Self::create_msaa_if_needed(
             &resources.device,
@@ -1467,7 +1513,9 @@ impl WgpuRendererCore {
         );
 
         self.atlas.before_frame();
-        self.ensure_intermediate_textures(size);
+        if !scene.paths.is_empty() {
+            self.ensure_intermediate_textures(size);
+        }
 
         let gamma_params = GammaParams {
             gamma_ratios: self.rendering_params.gamma_ratios,
@@ -1515,7 +1563,7 @@ impl WgpuRendererCore {
         frame_view: &wgpu::TextureView,
         clear_color: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex> {
-        if !scene.liquid_glass.is_empty() {
+        if !scene.liquid_glass.is_empty() && !self.is_software_renderer {
             let format = self.target_format;
             let width = frame_texture.width();
             let height = frame_texture.height();
@@ -1663,7 +1711,7 @@ impl WgpuRendererCore {
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     PrimitiveBatch::LiquidGlass(range) => {
-                        if range.is_empty() {
+                        if range.is_empty() || self.is_software_renderer {
                             continue;
                         }
                         drop(pass);
@@ -1890,20 +1938,19 @@ impl WgpuRendererCore {
             vec![PathSprite { bounds }]
         };
 
-        let Some(path_intermediate_view) = self.resources().path_intermediate_view.clone() else {
+        if self.resources().path_intermediate_bind_group.is_none() {
             return Ok(());
-        };
+        }
         let instances =
             self.write_instance_binding("path_sprites_bind_group", instance_offset, &sprites)?;
-        let texture = self.create_texture_bind_group(
-            "path_intermediate_texture_bind_group",
-            &path_intermediate_view,
-        );
         let resources = self.resources();
+        let Some(texture) = resources.path_intermediate_bind_group.as_ref() else {
+            return Ok(());
+        };
         pass.set_pipeline(&resources.pipelines.paths);
         pass.set_bind_group(0, &resources.globals_bind_group, &[]);
         pass.set_bind_group(1, &instances.bind_group, &[]);
-        pass.set_bind_group(2, &texture, &[]);
+        pass.set_bind_group(2, texture, &[]);
         pass.draw(
             0..4,
             instances.first_instance..instances.first_instance + sprites.len() as u32,
@@ -1981,29 +2028,40 @@ impl WgpuRendererCore {
         Ok(true)
     }
 
+    fn create_instance_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        instance_data: &InstanceData,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("instance_data_bind_group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: match instance_data {
+                    InstanceData::Storage(buffer) => buffer.as_entire_binding(),
+                    InstanceData::Texture { view, .. } => {
+                        wgpu::BindingResource::TextureView(view)
+                    }
+                },
+            }],
+        })
+    }
+
     fn write_instance_binding<T>(
         &mut self,
-        label: &str,
+        _label: &str,
         instance_offset: &mut u64,
         instances: &[T],
     ) -> Result<InstanceBinding> {
         let data = unsafe { Self::instance_bytes(instances) };
-        // wgpu rejects zero-sized bindings, so empty primitive arrays still
-        // reserve the 16-byte minimum.
         let size = (data.len() as u64).max(16);
         let stride = (std::mem::size_of::<T>() as u64).max(1);
-        let (alignment, allocation_size) = if self.uses_webgl_instance_data {
-            // The texture transport has no binding offset: the shader indexes
-            // the instance texture absolutely, so each allocation must start on
-            // a whole instance (a stride multiple) and a whole texel, and must
-            // end on a texel boundary so the zero padding of its final partial
-            // texel cannot overlap the next allocation.
-            (
-                least_common_multiple(self.instance_data_alignment, stride),
-                size.next_multiple_of(INSTANCE_TEXTURE_TEXEL_SIZE),
-            )
+        let alignment = least_common_multiple(self.instance_data_alignment.max(1), stride);
+        let allocation_size = if self.uses_webgl_instance_data {
+            size.next_multiple_of(INSTANCE_TEXTURE_TEXEL_SIZE)
         } else {
-            (self.instance_data_alignment.max(1), size)
+            size
         };
         let mut offset = (*instance_offset).next_multiple_of(alignment);
         if offset + allocation_size > self.instance_data_capacity {
@@ -2012,11 +2070,8 @@ impl WgpuRendererCore {
         }
         *instance_offset = offset + allocation_size;
 
-        let first_instance = if self.uses_webgl_instance_data {
-            u32::try_from(offset / stride).context("instance index exceeds u32 range")?
-        } else {
-            0
-        };
+        let first_instance =
+            u32::try_from(offset / stride).context("instance index exceeds u32 range")?;
 
         let resources = self.resources();
         if !data.is_empty() {
@@ -2027,29 +2082,8 @@ impl WgpuRendererCore {
                 }
             }
         }
-        let bind_group = resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &resources.bind_group_layouts.instances,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: match &resources.instance_data {
-                        InstanceData::Storage(buffer) => {
-                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer,
-                                offset,
-                                size: NonZeroU64::new(size),
-                            })
-                        }
-                        InstanceData::Texture { view, .. } => {
-                            wgpu::BindingResource::TextureView(view)
-                        }
-                    },
-                }],
-            });
         Ok(InstanceBinding {
-            bind_group,
+            bind_group: resources.instance_bind_group.clone(),
             first_instance,
         })
     }
@@ -2178,6 +2212,12 @@ impl WgpuRendererCore {
                 }));
             self.instance_data_capacity = capacity;
         }
+        let resources = self.resources_mut();
+        resources.instance_bind_group = Self::create_instance_bind_group(
+            &resources.device,
+            &resources.bind_group_layouts.instances,
+            &resources.instance_data,
+        );
         Ok(())
     }
 }

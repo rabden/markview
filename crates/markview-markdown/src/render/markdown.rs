@@ -2044,6 +2044,11 @@ fn code_block_frame(
         .child(body)
 }
 
+/// Code blocks above these limits render as plain monospace to avoid large
+/// tree-sitter parse trees and highlight span caches on mega fences.
+const MAX_HIGHLIGHT_LINES: usize = 250;
+const MAX_HIGHLIGHT_BYTES: usize = 30 * 1024;
+
 fn render_code_block_source(
     language: Option<&str>,
     code: &str,
@@ -2053,10 +2058,15 @@ fn render_code_block_source(
     mut extra_actions: Vec<AnyElement>,
 ) -> AnyElement {
     let mono = font(theme.font_mono.clone());
-    let highlight = opts
-        .highlight
-        .as_ref()
-        .and_then(|highlight| highlight(language, code));
+    let allow_highlight = code.len() <= MAX_HIGHLIGHT_BYTES
+        && code.bytes().filter(|&b| b == b'\n').count() < MAX_HIGHLIGHT_LINES;
+    let highlight = if allow_highlight {
+        opts.highlight
+            .as_ref()
+            .and_then(|highlight| highlight(language, code))
+    } else {
+        None
+    };
     let mut actions = Vec::new();
     actions.append(&mut extra_actions);
     actions.extend(code_copy_button(code, ix, opts, theme));
@@ -2113,15 +2123,33 @@ fn runs_for_syntax_line(
     mono: &gpui_kit::Font,
     plain_color: Hsla,
 ) -> Vec<TextRun> {
-    let plain = |len: usize| TextRun {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let plain = |len: usize, color: Hsla| TextRun {
         len,
         font: mono.clone(),
-        color: plain_color,
+        color,
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let mut runs = Vec::new();
+    if spans.is_empty() {
+        return vec![plain(line.len(), plain_color)];
+    }
+    let push_coalesced = |runs: &mut Vec<TextRun>, len: usize, color: Hsla| {
+        if len == 0 {
+            return;
+        }
+        if let Some(last) = runs.last_mut()
+            && last.color == color
+        {
+            last.len += len;
+        } else {
+            runs.push(plain(len, color));
+        }
+    };
+    let mut runs = Vec::with_capacity(spans.len().saturating_mul(2).min(64));
     let mut at = 0usize;
     for (range, color) in spans {
         let range = range.start.max(at).min(line.len())..range.end.min(line.len());
@@ -2129,16 +2157,13 @@ fn runs_for_syntax_line(
             continue;
         }
         if range.start > at {
-            runs.push(plain(range.start - at));
+            push_coalesced(&mut runs, range.start - at, plain_color);
         }
-        let mut run = plain(range.len());
-        run.color = *color;
-        runs.push(run);
+        push_coalesced(&mut runs, range.len(), *color);
         at = range.end;
     }
     if at < line.len() {
-        runs.push(plain(line.len() - at));
+        push_coalesced(&mut runs, line.len() - at, plain_color);
     }
-    runs.retain(|run| run.len > 0);
     runs
 }

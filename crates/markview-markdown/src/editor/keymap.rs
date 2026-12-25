@@ -19,7 +19,7 @@ use super::view::{Caret, NotionEditor};
 impl NotionEditor {
     /// Caret row within the block's wrapped text, and the row count.
     pub(crate) fn caret_row(&self, ix: usize, cx: &App) -> Option<(usize, usize)> {
-        let state = self.blocks[ix].state.read(cx);
+        let state = self.blocks[ix].state.as_ref()?.read(cx);
         let (caret, line_height) = state.cursor_layout()?;
         let text_bounds = state.text_bounds()?;
         if line_height <= gpui_kit::px(0.) {
@@ -42,7 +42,10 @@ impl NotionEditor {
         match self.caret_row(ix, cx) {
             Some((row, _)) => row == 0,
             // Before the first layout, fall back to the buffer line.
-            None => self.blocks[ix].state.read(cx).cursor_position().line == 0,
+            None => self.blocks[ix]
+                .state
+                .as_ref()
+                .is_none_or(|s| s.read(cx).cursor_position().line == 0),
         }
     }
 
@@ -54,7 +57,10 @@ impl NotionEditor {
     }
 
     fn caret(&self, ix: usize, cx: &App) -> (usize, usize, bool) {
-        let state = self.blocks[ix].state.read(cx);
+        let Some(state) = self.blocks[ix].state.as_ref() else {
+            return (0, 0, true);
+        };
+        let state = state.read(cx);
         let range = state.selected_range();
         (range.start, range.end, range.is_empty())
     }

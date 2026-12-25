@@ -96,8 +96,9 @@ impl NotionEditor {
         if !self.spec_at(ix, cx).caps().input_rules {
             return;
         }
+        let state = self.ensure_block_state(ix, window, cx);
         let character = trigger.character();
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = state.read(cx).cursor();
         let present = self.blocks[ix].text[..caret].ends_with(character);
         if !present {
             let mut typed = String::new();
@@ -109,7 +110,7 @@ impl NotionEditor {
             let caret_after = caret + typed.len();
             self.edit_block_text(ix, caret..caret, &typed, Some(caret_after), window, cx);
         }
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = state.read(cx).cursor();
         self.reset_suggestion_visuals();
         self.suggestion = Some(SuggestionMenu {
             trigger,
@@ -141,7 +142,12 @@ impl NotionEditor {
             self.suggestion = None;
             return;
         };
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let Some(state) = self.blocks[ix].state.as_ref() else {
+            self.reset_suggestion_visuals();
+            self.suggestion = None;
+            return;
+        };
+        let caret = state.read(cx).cursor();
         let text = self.blocks[ix].text.clone();
         let id = self.blocks[ix].id;
 
@@ -369,7 +375,7 @@ impl NotionEditor {
     ) -> Option<AnyElement> {
         let menu = self.suggestion.as_ref()?;
         let ix = self.index_of(menu.block)?;
-        let state = self.blocks[ix].state.read(cx);
+        let state = self.blocks[ix].state.as_ref()?.read(cx);
         let (caret, line_height) = state.cursor_layout()?;
         let theme = cx.editor_theme().clone();
         let position = caret.origin + Point::new(px(0.), line_height + theme.rems(0.375));
