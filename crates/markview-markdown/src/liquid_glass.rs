@@ -193,18 +193,256 @@ impl Element for LiquidGlassPopoverSurface {
 /// (`white @ 0.45` light / `white @ 0.14` dark) so text remains ultra-readable
 /// over dense Markdown.
 pub fn glass_popover_backdrop(radius: f32, dark: bool) -> AnyElement {
-    let rim = if dark {
-        hsla(0., 0., 1., 0.14)
-    } else {
-        hsla(0., 0., 1., 0.45)
-    };
     div()
         .absolute()
         .inset_0()
-        .rounded(px(radius))
-        .border_1()
-        .border_color(rim)
         .child(LiquidGlassPopoverSurface::new(radius, dark))
+        .into_any_element()
+}
+
+/// Optical Liquid Glass button surface for ghost and primary-filled modal buttons
+/// (e.g., Crop Image modal Reset/Cancel ghost pills and filled-white Done pill).
+pub struct LiquidGlassButtonSurface {
+    radius: f32,
+    dark: bool,
+    primary_white: bool,
+    hovered: bool,
+    pressed: bool,
+}
+
+impl LiquidGlassButtonSurface {
+    pub fn ghost(radius: f32, dark: bool, pressed: bool) -> Self {
+        Self {
+            radius,
+            dark,
+            primary_white: false,
+            hovered: true,
+            pressed,
+        }
+    }
+
+    pub fn primary_white(radius: f32, hovered: bool, pressed: bool) -> Self {
+        Self {
+            radius,
+            dark: false,
+            primary_white: true,
+            hovered,
+            pressed,
+        }
+    }
+}
+
+impl IntoElement for LiquidGlassButtonSurface {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for LiquidGlassButtonSurface {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = Style {
+            size: size(relative(1.0).into(), relative(1.0).into()),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let w = bounds.size.width.as_f32().max(0.0);
+        let h = bounds.size.height.as_f32().max(0.0);
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+
+        let x = bounds.origin.x.as_f32();
+        let y = bounds.origin.y.as_f32();
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let half = [w * 0.5, h * 0.5];
+        let min_half = half[0].min(half[1]);
+        let shorter = w.min(h);
+        let r = self.radius.clamp(0.0, min_half);
+
+        let want = r * 1.35;
+        let room = (min_half - r).max(0.0) / (want - r).max(0.01);
+        let rk = room.clamp(0.0, 1.0);
+        let rr = (r.min(min_half) + (want - r.min(min_half)) * rk).max(0.01);
+        let power = 2.0 + (2.83 - 2.0) * rk;
+
+        let inner_height = (shorter * 0.25).min(18.0).max(2.0);
+        let inner_amount = (inner_height * 1.15).min(16.0);
+
+        let (shadow, shadow_radius, shadow_y) = if self.primary_white {
+            (0.28, 10.0_f32, 3.0_f32)
+        } else if self.dark {
+            (0.10, 6.0_f32, 2.0_f32)
+        } else {
+            (0.04, 5.0_f32, 1.5_f32)
+        };
+        let grow = (shadow_radius * 2.5 + shadow_y.abs() + 6.0).max(16.0);
+
+        let padded_bounds = Bounds {
+            origin: point(px(x - grow), px(y - grow)),
+            size: size(px(w + grow * 2.0), px(h + grow * 2.0)),
+        };
+
+        let (surface_tint, darkness, face_lo, face_hi, rim, rim_width, rim_base, dark_edge, inner_glow, inner_shadow, glow) =
+            if self.primary_white {
+                let alpha = if self.pressed {
+                    0.83
+                } else if self.hovered {
+                    0.95
+                } else {
+                    0.90
+                };
+                (
+                    [0.99, 0.99, 1.0, alpha],
+                    0.0,
+                    0.72,
+                    1.0,
+                    0.50,
+                    1.05,
+                    0.55,
+                    0.38,
+                    0.14,
+                    0.08,
+                    if self.pressed { 0.22 } else if self.hovered { 0.08 } else { 0.0 },
+                )
+            } else if self.dark {
+                let alpha = if self.pressed { 0.56 } else { 0.44 };
+                (
+                    [0.24, 0.24, 0.28, alpha],
+                    1.0,
+                    0.08,
+                    0.52,
+                    if self.pressed { 0.36 } else { 0.28 },
+                    0.85,
+                    0.30,
+                    0.38,
+                    0.08,
+                    0.05,
+                    if self.pressed { 0.18 } else { 0.0 },
+                )
+            } else {
+                let alpha = if self.pressed { 0.64 } else { 0.54 };
+                (
+                    [0.97, 0.97, 0.99, alpha],
+                    0.0,
+                    0.62,
+                    1.0,
+                    0.26,
+                    0.85,
+                    0.30,
+                    0.28,
+                    0.08,
+                    0.04,
+                    if self.pressed { 0.14 } else { 0.0 },
+                )
+            };
+
+        let glass = LiquidGlass {
+            shapes: vec![LiquidGlassShape {
+                center: [cx, cy],
+                half,
+                radius: [rr, rr],
+                power,
+                tint_a: surface_tint[3],
+                tint: surface_tint,
+            }],
+            tint: [0.0, 0.0, darkness, 0.0],
+            fuse: 0.0,
+            inner_amount,
+            inner_height,
+            outer_amount: 0.0,
+            outer_height: 1.0,
+            dispersion: 0.04,
+            blur: 10.0,
+            magnify: if self.pressed { 1.04 } else { 1.0 },
+            opacity: 1.0,
+            face_lo,
+            face_hi,
+            saturation: 1.2,
+            light_bend: 0.0,
+            rim,
+            rim_width,
+            dark_edge,
+            light_spill: 0.08,
+            inner_glow,
+            inner_shadow,
+            brightness: if self.pressed { 0.04 } else { 0.0 },
+            rim_base,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [cx, cy],
+            shadow,
+            shadow_radius,
+            shadow_y,
+            shadow_tint: 0.0,
+            glow_pos: [cx, cy],
+            glow,
+            glow_radius: (w.max(h) * 0.55).clamp(18.0, 56.0),
+            dark: self.dark && !self.primary_white,
+            ..LiquidGlass::default()
+        };
+
+        window.paint_liquid_glass(padded_bounds, glass);
+    }
+}
+
+/// Ghost Liquid Glass button backdrop (shown on hover/press over bare ghost text/icons).
+pub fn glass_ghost_button_backdrop(radius: f32, dark: bool, pressed: bool) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(LiquidGlassButtonSurface::ghost(radius, dark, pressed))
+        .into_any_element()
+}
+
+/// Primary filled-white Liquid Glass button backdrop with subtle translucency and rim depth.
+pub fn glass_primary_white_button_backdrop(radius: f32, hovered: bool, pressed: bool) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(LiquidGlassButtonSurface::primary_white(radius, hovered, pressed))
         .into_any_element()
 }
 

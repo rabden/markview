@@ -979,11 +979,6 @@ fn columns_control(
                     })
             })
     };
-    let rim = if p.dark {
-        hsla(0., 0., 1., 0.18)
-    } else {
-        hsla(0., 0., 1., 0.55)
-    };
     div()
         .absolute()
         .top(ctx.theme.rems(0.375))
@@ -994,15 +989,13 @@ fn columns_control(
         .when(!ctx.reveal_controls, |this| this.invisible().group_hover(group, |this| this.visible()))
         .child(
             div()
+                .relative()
                 .h(px(30.))
                 .px(px(3.))
                 .flex()
                 .items_center()
                 .gap(px(2.))
                 .rounded_full()
-                .border_1()
-                .border_color(rim)
-                .shadow_md()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(crate::liquid_glass::glass_popover_backdrop(15.0, p.dark))
                 .text_size(ctx.theme.ui_small_text_size)

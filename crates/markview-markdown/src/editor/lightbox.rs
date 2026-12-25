@@ -124,10 +124,7 @@ impl NotionEditor {
         let radius = cx.editor_theme().radius * (1.0 - t) + px(crate::theme::RADIUS_CARD) * t;
         let editor = cx.entity().downgrade();
         let close_editor = editor.clone();
-        let caption = match caption_for(&lightbox.source) {
-            Some(name) => format!("{name}  ·  Esc to close"),
-            None => "Click anywhere or press Esc to close".to_string(),
-        };
+        let caption = caption_for(&lightbox.source);
         let picture = crate::render::image::doc_image(
             lightbox.source.clone(),
             Some(Length::Px(f32::from(rect.size.width))),
@@ -194,36 +191,38 @@ impl NotionEditor {
                                         .child(Icon::new(IconName::Close).size(px(16.))),
                                 ),
                         )
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(px(20.))
-                                .left_0()
-                                .right_0()
-                                .flex()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .flex()
-                                        .items_center()
-                                        .h(px(30.))
-                                        .px(px(14.))
-                                        .rounded_full()
-                                        .opacity(t * 0.9)
-                                        .text_size(px(12.0))
-                                        .text_color(gpui_kit::white().opacity(0.88))
-                                        .whitespace_nowrap()
-                                        .child(crate::liquid_glass::glass_popover_backdrop(15.0, true))
-                                        .child(
-                                            div()
-                                                .relative()
-                                                .max_w(px((vw - MARGIN * 2.0).max(160.0)))
-                                                .truncate()
-                                                .child(caption),
-                                        ),
-                                ),
-                        ),
+                        .when_some(caption, |el, caption| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(20.))
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(30.))
+                                            .px(px(14.))
+                                            .rounded_full()
+                                            .opacity(t * 0.9)
+                                            .text_size(px(12.0))
+                                            .text_color(gpui_kit::white().opacity(0.88))
+                                            .whitespace_nowrap()
+                                            .child(crate::liquid_glass::glass_popover_backdrop(15.0, true))
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .max_w(px((vw - MARGIN * 2.0).max(160.0)))
+                                                    .truncate()
+                                                    .child(caption),
+                                            ),
+                                    ),
+                            )
+                        }),
                 ),
             )
             .with_priority(super::toolbar::OVERLAY_PRIORITY + 10)

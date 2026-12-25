@@ -602,11 +602,6 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_hover))
                             .active(move |style| style.bg(new_active).rounded_r(px(12.)))
-                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
-                                Tooltip::new("New Markdown file")
-                                    .action(&NewFile, None)
-                                    .build(window, cx)
-                            })
                             .child(Icon::new(Icons::FilePlus).flex_none().size(px(15.)).text_color(p.on_primary_container))
                             .child(div().truncate().child("New file"))
                             .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
@@ -632,11 +627,6 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |style| style.bg(open_hover))
                             .active(move |style| style.bg(open_active).rounded_l(px(12.)))
-                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
-                                Tooltip::new("Open Markdown file")
-                                    .action(&Open, None)
-                                    .build(window, cx)
-                            })
                             .child(Icon::new(Icons::FolderOpen).flex_none().size(px(15.)).text_color(p.text))
                             .child("Open")
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
@@ -675,18 +665,6 @@ impl Workspace {
                             .active(|style| style.opacity(0.88))
                             .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
                             .child(div().flex_1().min_w_0().truncate().child("Search library…"))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(px(5.))
-                                    .py(px(1.))
-                                    .rounded(px(5.))
-                                    .bg(p.ink(0.06))
-                                    .font_family(p.font_mono.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(p.text_muted)
-                                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
-                            )
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
                     ),
             )

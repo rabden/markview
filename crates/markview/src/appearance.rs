@@ -2117,9 +2117,6 @@ impl Render for SettingsDialog {
             .text_color(p.text.opacity(0.88))
             .cursor_pointer()
             .hover(move |style| style.text_color(p.text))
-            .managed_tooltip_at(Placement::Bottom, |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Close (Esc)").build(window, cx)
-            })
             .child(crate::liquid_glass::glass_button_backdrop_animated(
                 p.dark,
                 close_scale,

@@ -4693,11 +4693,7 @@ impl Render for Workspace {
         let drop_overlay = self.render_drop_overlay(corners, &p);
         let palette = self.render_palette(window, cx);
         let fixed_sidebar_toggle = (p.layout == Layout::Sidebar).then(|| {
-            let tooltip = if self.sidebar_open {
-                "Hide sidebar"
-            } else {
-                "Show sidebar"
-            };
+            let tooltip = "";
             let entity = cx.entity().downgrade();
             let controls_on_left = cfg!(target_os = "linux")
                 && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
