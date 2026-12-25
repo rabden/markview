@@ -35,8 +35,8 @@ impl Render for DragPreview {
         let theme = cx.editor_theme();
         let p = crate::theme::Palette::current(cx);
         div()
-            .px(theme.rems(0.625))
-            .py(theme.rems(0.375))
+            .px(theme.ui_rems(0.625))
+            .py(theme.ui_rems(0.375))
             .rounded(px(crate::theme::RADIUS_CARD))
             .bg(p.surface_overlay)
             .border_1()
@@ -97,6 +97,7 @@ impl NotionEditor {
         let controls_height = theme.marker_width;
         let top = (line_height - controls_height).max(px(0.)) / 2.;
 
+        let p = crate::theme::Palette::current(cx);
         let mut controls = div()
             .absolute()
             // The controls track the block's indentation, so they stay the
@@ -106,7 +107,7 @@ impl NotionEditor {
             .h(controls_height)
             .flex()
             .items_center()
-            .gap(px(3.));
+            .gap(p.ui_px(3.));
         let menu = self
             .block_menu
             .as_ref()
@@ -125,7 +126,9 @@ impl NotionEditor {
                 .hover(|this| this.opacity(1.));
         }
 
-        let p = crate::theme::Palette::current(cx);
+        let menu_dx = p.ui_px(12.);
+        let menu_dy = p.ui_px(14.);
+        let menu_margin = p.ui_px(8.);
         controls
             .child(
                 div()
@@ -139,7 +142,7 @@ impl NotionEditor {
                         Button::new(("insert", id.0 as usize))
                             .ghost()
                             .xsmall()
-                            .child(super::ui::icon("plus", px(14.), p.text.opacity(0.9)))
+                            .child(super::ui::icon("plus", p.ui_px(14.), p.text.opacity(0.9)))
                             .tooltip("Insert block")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.insert_block_below(id, window, cx)
@@ -164,7 +167,7 @@ impl NotionEditor {
                                 // Hang the menu just under the pointer that
                                 // clicked the handle.
                                 let at = event.position();
-                                this.block_menu_at = gpui_kit::point(at.x - px(12.), at.y + px(14.));
+                                this.block_menu_at = gpui_kit::point(at.x - menu_dx, at.y + menu_dy);
                                 let (label, focus) = (label.clone(), focus.clone());
                                 let targets = this.turn_into_targets();
                                 let editor = cx.entity().downgrade();
@@ -183,7 +186,7 @@ impl NotionEditor {
                     .position(self.block_menu_at);
                 deferred(
                     placed
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(menu_margin)
                         .child(super::ui::pop_in(
                             "block-menu-enter",
                             div().occlude().child(menu),
@@ -276,7 +279,7 @@ impl NotionEditor {
         }
 
         let page = event.bounds;
-        let edge = cx.editor_theme().rems(3.);
+        let edge = cx.editor_theme().ui_rems(3.);
         let push = if y < page.top() + edge {
             page.top() + edge - y
         } else if y > page.bottom() - edge {
@@ -346,7 +349,7 @@ impl NotionEditor {
                     |this| this.bottom(px(-1.)),
                     |this| this.top(px(-1.)),
                 )
-                .h(cx.editor_theme().rems(0.125))
+                .h(cx.editor_theme().ui_rems(0.125))
                 .rounded(px(crate::theme::RADIUS_PILL))
                 // markview: luminous accent pill bar.
                 .bg(crate::theme::Palette::current(cx).accent_luminous),

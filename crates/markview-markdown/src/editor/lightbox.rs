@@ -121,6 +121,7 @@ impl NotionEditor {
             point(lerp(from.origin.x, to.origin.x), lerp(from.origin.y, to.origin.y)),
             size(lerp(from.size.width, to.size.width), lerp(from.size.height, to.size.height)),
         );
+        let p = crate::theme::Palette::current(cx);
         let radius = cx.editor_theme().radius * (1.0 - t) + px(crate::theme::RADIUS_CARD) * t;
         let editor = cx.entity().downgrade();
         let close_editor = editor.clone();
@@ -165,10 +166,10 @@ impl NotionEditor {
                             div()
                                 .id("lightbox-close")
                                 .absolute()
-                                .top(px(20.))
-                                .right(px(20.))
-                                .w(px(36.))
-                                .h(px(36.))
+                                .top(p.ui_px(20.))
+                                .right(p.ui_px(20.))
+                                .w(p.ui_px(36.))
+                                .h(p.ui_px(36.))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
@@ -181,21 +182,21 @@ impl NotionEditor {
                                 .on_click(move |_, _, cx| {
                                     _ = close_editor.update(cx, |editor, cx| editor.close_lightbox(cx));
                                 })
-                                .child(crate::liquid_glass::glass_popover_backdrop(18.0, true))
+                                .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(18.0), true))
                                 .child(
                                     div()
                                         .relative()
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(Icon::new(IconName::Close).size(px(16.))),
+                                        .child(Icon::new(IconName::Close).size(p.ui_px(16.))),
                                 ),
                         )
                         .when_some(caption, |el, caption| {
                             el.child(
                                 div()
                                     .absolute()
-                                    .bottom(px(20.))
+                                    .bottom(p.ui_px(20.))
                                     .left_0()
                                     .right_0()
                                     .flex()
@@ -205,14 +206,14 @@ impl NotionEditor {
                                             .relative()
                                             .flex()
                                             .items_center()
-                                            .h(px(30.))
-                                            .px(px(14.))
+                                            .h(p.ui_px(30.))
+                                            .px(p.ui_px(14.))
                                             .rounded_full()
                                             .opacity(t * 0.9)
-                                            .text_size(px(12.0))
+                                            .text_size(p.ui_px(12.0))
                                             .text_color(gpui_kit::white().opacity(0.88))
                                             .whitespace_nowrap()
-                                            .child(crate::liquid_glass::glass_popover_backdrop(15.0, true))
+                                            .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(15.0), true))
                                             .child(
                                                 div()
                                                     .relative()

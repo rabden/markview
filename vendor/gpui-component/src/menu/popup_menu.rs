@@ -1252,7 +1252,8 @@ impl PopupMenu {
         has_icon: bool,
         checked: bool,
         icon: Option<Icon>,
-        _: &mut Window,
+        scale: f32,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         if !has_icon {
@@ -1267,7 +1268,8 @@ impl PopupMenu {
             Icon::empty()
         };
 
-        Some(icon.xsmall())
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
+        Some(icon.with_size(icon_size))
     }
 
     /// markview: the share (0 to 1) of item `ix` the plate covers, times the
@@ -1326,10 +1328,12 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MenuItemElement {
+        let scale = (f32::from(cx.theme().font_size) / 14.0).clamp(0.75, 1.5);
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
         let has_left_icon = options.has_left_icon;
         let is_left_check = options.check_side.is_left() && item.is_checked();
         let right_check_icon = if options.check_side.is_right() && item.is_checked() {
-            Some(Icon::new(IconName::Check).xsmall())
+            Some(Icon::new(IconName::Check).with_size(icon_size))
         } else {
             None
         };
@@ -1344,22 +1348,22 @@ impl PopupMenu {
             gpui::hsla(0., 0., 0., 0.08)
         };
         const EDGE_PADDING: Pixels = px(4.);
-        const INNER_PADDING: Pixels = px(8.);
+        let inner_padding: Pixels = px(8. * scale);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
 
-        // markview: 28px rows and 13px text, rounded to sit inside the
-        // menu's 5px padding.
+        // markview: 28px rows and 13px text (scaled by Interface Size),
+        // rounded to sit inside the menu's 5px padding.
         let (item_height, radius) = match self.size {
-            Size::Small => (px(22.), options.radius.half()),
-            _ => (px(28.), options.radius),
+            Size::Small => (px(22. * scale), options.radius.half()),
+            _ => (px(28. * scale), options.radius),
         };
 
         let this = MenuItemElement::new(ix)
             .relative()
-            .text_size(px(13.))
+            .text_size(px(13. * scale))
             .py_0()
-            .px(INNER_PADDING)
+            .px(inner_padding)
             .rounded(radius)
             .items_center()
             .selected(selected)
@@ -1397,15 +1401,15 @@ impl PopupMenu {
         match item {
             // unzoid/liquid-glass: 0.75px separator at 12% ink opacity.
             PopupMenuItem::Separator => this
-                .h(px(9.))
+                .h(px(9. * scale))
                 .py_0()
-                .px(px(8.))
+                .px(px(8. * scale))
                 .child(div().flex_1().h(px(0.75)).bg(ink.opacity(0.12)))
                 .disabled(true),
             PopupMenuItem::Label(label) => this
                 .disabled(true)
                 .cursor_default()
-                .text_size(px(12.))
+                .text_size(px(12. * scale))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(ink.opacity(0.73))
                 .child(
@@ -1413,7 +1417,7 @@ impl PopupMenu {
                         .cursor_default()
                         .items_center()
                         .gap_x_1()
-                        .children(Self::render_icon(has_left_icon, false, None, window, cx))
+                        .children(Self::render_icon(has_left_icon, false, None, scale, window, cx))
                         .child(div().flex_1().child(label.clone())),
                 ),
             PopupMenuItem::ElementItem {
@@ -1438,6 +1442,7 @@ impl PopupMenu {
                             has_left_icon,
                             is_left_check,
                             icon.clone(),
+                            scale,
                             window,
                             cx,
                         ))
@@ -1459,7 +1464,7 @@ impl PopupMenu {
                 let key = self.render_key_binding(action, window, cx).map(|key| {
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.))
+                        .text_size(px(12. * scale))
                         .text_color(hint)
                         .child(key.appearance(false))
                 });
@@ -1476,6 +1481,7 @@ impl PopupMenu {
                     has_left_icon,
                     is_left_check,
                     icon.clone(),
+                    scale,
                     window,
                     cx,
                 ))
@@ -1496,7 +1502,7 @@ impl PopupMenu {
                                     .child(label.clone())
                                     .child(
                                         Icon::new(IconName::ExternalLink)
-                                            .xsmall()
+                                            .with_size(icon_size)
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
@@ -1531,6 +1537,7 @@ impl PopupMenu {
                             has_left_icon,
                             false,
                             icon.clone(),
+                            scale,
                             window,
                             cx,
                         ))
@@ -1543,7 +1550,7 @@ impl PopupMenu {
                                 .child(label.clone())
                                 .child(
                                     Icon::new(IconName::ChevronRight)
-                                        .xsmall()
+                                        .with_size(icon_size)
                                         .text_color(hint),
                                 ),
                         ),
@@ -1865,19 +1872,22 @@ impl Render for PopupMenu {
                 move |bounds, _, _| list_top.set(bounds.origin.y.as_f32())
             });
 
+        let scale = (f32::from(cx.theme().font_size) / 14.0).clamp(0.75, 1.5);
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
+
         let effective_scrollable = if is_stacked_submenu {
             let row_h = match self.size {
-                Size::Small => 22.0,
-                _ => 28.0,
+                Size::Small => 22.0 * scale,
+                _ => 28.0 * scale,
             };
             let est_items_h: f32 = self
                 .menu_items
                 .iter()
                 .enumerate()
                 .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
-                .map(|(_, item)| if item.is_separator() { 9.0 } else { row_h })
+                .map(|(_, item)| if item.is_separator() { 9.0 * scale } else { row_h })
                 .sum();
-            let header_h = row_h + 6.75;
+            let header_h = row_h + 6.75 * scale;
             let est_h = est_items_h + header_h + MENU_PAD * 2.0;
             self.scrollable || est_h > f32::from(max_height) + 1.0
         } else {
@@ -1954,20 +1964,20 @@ impl Render for PopupMenu {
                             gpui::hsla(0., 0., 0., 0.08)
                         };
                         let back_h = match self.size {
-                            Size::Small => px(22.),
-                            _ => px(28.),
+                            Size::Small => px(22. * scale),
+                            _ => px(28. * scale),
                         };
                         this.child(
                             h_flex()
                                 .id("submenu-stack-back")
                                 .h(back_h)
-                                .px(px(10.))
+                                .px(px(10. * scale))
                                 .rounded(px(MENU_RADIUS - MENU_PAD))
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
                                 .cursor_pointer()
-                                .text_size(px(13.))
+                                .text_size(px(13. * scale))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(ink)
                                 .hover(move |s| s.bg(hover_bg))
@@ -1978,20 +1988,20 @@ impl Render for PopupMenu {
                                     h_flex()
                                         .items_center()
                                         .gap_x_1()
-                                        .when_some(back_icon, |row, icon| row.child(icon.xsmall()))
+                                        .when_some(back_icon, |row, icon| row.child(icon.with_size(icon_size)))
                                         .child(back_label),
                                 )
                                 .child(
                                     Icon::new(IconName::ChevronDown)
-                                        .xsmall()
+                                        .with_size(icon_size)
                                         .text_color(hint),
                                 ),
                         )
                         .child(
                             div()
                                 .w_full()
-                                .px(px(8.))
-                                .py(px(3.))
+                                .px(px(8. * scale))
+                                .py(px(3. * scale))
                                 .child(div().w_full().h(px(0.75)).bg(ink.opacity(0.12))),
                         )
                     })
@@ -2078,8 +2088,8 @@ impl Render for PopupMenu {
                 let (raw_sub_h, sub_measured_w, cur_sub_max_h) = {
                     let sub_ref = menu.read(cx);
                     let row_h = match sub_ref.size {
-                        Size::Small => 22.0,
-                        _ => 28.0,
+                        Size::Small => 22.0 * scale,
+                        _ => 28.0 * scale,
                     };
                     let sub_items_count = sub_ref.menu_items.len();
                     let est_items_h: f32 = sub_ref
@@ -2087,9 +2097,9 @@ impl Render for PopupMenu {
                         .iter()
                         .enumerate()
                         .filter(|(ix, item)| !(*ix + 1 == sub_items_count && item.is_separator()))
-                        .map(|(_, item)| if item.is_separator() { 9.0 } else { row_h })
+                        .map(|(_, item)| if item.is_separator() { 9.0 * scale } else { row_h })
                         .sum();
-                    let header_h = row_h + 6.75;
+                    let header_h = row_h + 6.75 * scale;
                     let est_sub_h = est_items_h + header_h + MENU_PAD * 2.0;
                     let measured_sub_h = f32::from(sub_ref.bounds.size.height);
                     let raw_h = if measured_sub_h > 0.0 && !sub_ref.scrollable {

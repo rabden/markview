@@ -378,7 +378,8 @@ impl NotionEditor {
         let state = self.blocks[ix].state.as_ref()?.read(cx);
         let (caret, line_height) = state.cursor_layout()?;
         let theme = cx.editor_theme().clone();
-        let position = caret.origin + Point::new(px(0.), line_height + theme.rems(0.375));
+        let p = crate::theme::Palette::current(cx);
+        let position = caret.origin + Point::new(px(0.), line_height + theme.ui_rems(0.375));
 
         let items = self.suggestion_items(cx);
         if items.is_empty() {
@@ -407,7 +408,7 @@ impl NotionEditor {
         };
         let (plate_y, plate_h) = {
             let span = self.suggestion_spans.borrow().get(selected_row_guess).copied().flatten();
-            let reduce = crate::theme::Palette::current(cx).reduce_motion;
+            let reduce = p.reduce_motion;
             let mut plate = self.suggestion_plate.borrow_mut();
             match span {
                 Some((top, height)) => {
@@ -428,9 +429,9 @@ impl NotionEditor {
                 // height and estimated preceding header/row heights so the
                 // highlight plate renders immediately on frame 0.
                 None => {
-                    let row_h = f32::from(theme.rems(2.));
-                    let sep_h = 1.0 + f32::from(theme.rems(0.375));
-                    let header_h = f32::from(theme.rems(0.75)) + 2.0 + f32::from(theme.ui_small_text_size) * 1.4;
+                    let row_h = f32::from(theme.ui_rems(2.));
+                    let sep_h = 1.0 + f32::from(theme.ui_rems(0.375));
+                    let header_h = f32::from(theme.ui_rems(0.75)) + p.ui_f32(2.0) + f32::from(theme.ui_small_text_size) * 1.4;
                     let mut est_y = 0.0;
                     let mut g = "";
                     for (index, item) in items.iter().enumerate() {
@@ -466,7 +467,6 @@ impl NotionEditor {
             gpui_kit::Hsla::from(gpui_kit::Rgba { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) })
         };
 
-        let p = crate::theme::Palette::current(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut selected_row = 0;
         let mut group = "";
@@ -477,9 +477,9 @@ impl NotionEditor {
                         div()
                             .flex_none()
                             .h(px(1.))
-                            .mt(theme.rems(0.125))
-                            .mb(theme.rems(0.25))
-                            .mx(theme.rems(0.375))
+                            .mt(theme.ui_rems(0.125))
+                            .mb(theme.ui_rems(0.25))
+                            .mx(theme.ui_rems(0.375))
                             .bg(p.border.opacity(0.35))
                             .into_any_element(),
                     );
@@ -488,9 +488,9 @@ impl NotionEditor {
                 rows.push(
                     div()
                         .flex_none()
-                        .px(theme.rems(0.5))
-                        .pt(theme.rems(0.5))
-                        .pb(theme.rems(0.25) + px(2.))
+                        .px(theme.ui_rems(0.5))
+                        .pt(theme.ui_rems(0.5))
+                        .pb(theme.ui_rems(0.25) + p.ui_px(2.))
                         .text_size(theme.ui_small_text_size)
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(p.text_muted.opacity(0.85))
@@ -508,16 +508,16 @@ impl NotionEditor {
             let leading = match item {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
-                    theme.text_size,
+                    theme.ui_text_size,
                     mix(p.text_muted, p.text, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
-                    .w(theme.text_size)
+                    .w(theme.ui_text_size)
                     .child(emoji.character.to_string())
                     .into_any_element(),
                 SuggestionItem::Mention(mention) => div()
-                    .w(theme.text_size)
+                    .w(theme.ui_text_size)
                     .text_color(mix(p.text_muted, p.text, on))
                     .child(
                         mention
@@ -563,11 +563,11 @@ impl NotionEditor {
                     .relative()
                     .id(("suggestion", index))
                     .flex_none()
-                    .h(theme.rems(2.))
-                    .px(theme.rems(0.5))
+                    .h(theme.ui_rems(2.))
+                    .px(theme.ui_rems(0.5))
                     .flex()
                     .items_center()
-                    .gap(theme.rems(0.5))
+                    .gap(theme.ui_rems(0.5))
                     .rounded(px(crate::theme::RADIUS_PILL))
                     .cursor_pointer()
                     .text_size(theme.ui_text_size)
@@ -620,13 +620,13 @@ impl NotionEditor {
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::TopLeft, position)
-                    .margin(theme.rems(0.5))
+                    .margin(theme.ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in(
                         "suggestion-menu-enter",
                         div()
                             .relative()
-                            .w(theme.rems(20.))
+                            .w(theme.ui_rems(20.))
                             .rounded(px(radius))
                             .text_color(p.text)
                             .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
@@ -635,14 +635,14 @@ impl NotionEditor {
                                     .id("suggestion-menu")
                                     .relative()
                                     .w_full()
-                                    .max_h(theme.rems(22.5))
+                                    .max_h(theme.ui_rems(22.5))
                                     .rounded(px(radius))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.suggestion_scroll)
                                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                                     .flex()
                                     .flex_col()
-                                    .p(px(6.))
+                                    .p(p.ui_px(6.))
                                     // markview: the plate hangs from a
                                     // zero-height first row, so it paints under
                                     // the rows and scrolls with them.

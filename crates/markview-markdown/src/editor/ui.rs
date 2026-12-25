@@ -47,7 +47,7 @@ pub fn popover_surface(cx: &App) -> Div {
         .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
         .text_color(p.text)
         .rounded(px(radius))
-        .p(cx.editor_theme().rems(0.375))
+        .p(cx.editor_theme().ui_rems(0.375))
 }
 
 /// How long a floating surface takes to ease in.
@@ -91,11 +91,11 @@ pub fn menu_row(selected: bool, cx: &App) -> Div {
     };
     let row = div()
         .flex_none()
-        .h(theme.rems(2.))
-        .px(theme.rems(0.5))
+        .h(theme.ui_rems(2.))
+        .px(theme.ui_rems(0.5))
         .flex()
         .items_center()
-        .gap(theme.rems(0.5))
+        .gap(theme.ui_rems(0.5))
         .rounded(px(crate::theme::RADIUS_PILL))
         .cursor_pointer()
         .text_size(theme.ui_text_size);
@@ -111,11 +111,11 @@ pub fn toolbar_button(id: impl Into<gpui_kit::ElementId>, active: bool, cx: &App
     let p = crate::theme::Palette::current(cx);
     let button = div()
         .id(id)
-        .size(px(28.))
+        .size(p.ui_px(28.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded(p.ui_px(7.0))
         .cursor_pointer();
     if active {
         button

@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, BoxShadow, Global, Hsla, SharedString, hsla, px};
+use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, hsla, px};
 use serde::{Deserialize, Serialize};
 
 
@@ -315,6 +315,8 @@ pub struct Palette {
     pub font_body: SharedString,
     pub font_heading: SharedString,
     pub font_mono: SharedString,
+    /// Interface base font size (chrome, menus, dialogs, overlays).
+    pub ui_font_size: f32,
     /// Document body text size in the preview (zeron: 14 px).
     pub md_text_size: f32,
     /// Body line height, kept at zeron's 22/14 ratio to the text size.
@@ -433,6 +435,7 @@ impl Palette {
             font_body: a.body_font.clone(),
             font_heading: a.heading_font.clone(),
             font_mono: a.code_font.clone(),
+            ui_font_size: a.ui_font_size,
             md_text_size: a.md_text_size,
             md_line_height: a.md_text_size * MD_LINE_RATIO,
             code_text_size: a.code_font_size,
@@ -504,6 +507,7 @@ impl Palette {
             font_body: a.body_font.clone(),
             font_heading: a.heading_font.clone(),
             font_mono: a.code_font.clone(),
+            ui_font_size: a.ui_font_size,
             md_text_size: a.md_text_size,
             md_line_height: a.md_text_size * MD_LINE_RATIO,
             code_text_size: a.code_font_size,
@@ -582,6 +586,21 @@ impl Palette {
         } else {
             hsla(0.0, 0.0, 0.0, (alpha * 1.35).min(0.5))
         }
+    }
+
+    #[inline]
+    pub fn ui_scale(&self) -> f32 {
+        (self.ui_font_size / 14.0).clamp(0.75, 1.5)
+    }
+
+    #[inline]
+    pub fn ui_f32(&self, base: f32) -> f32 {
+        base * self.ui_scale()
+    }
+
+    #[inline]
+    pub fn ui_px(&self, base: f32) -> Pixels {
+        px(self.ui_f32(base))
     }
 }
 

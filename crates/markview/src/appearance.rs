@@ -378,6 +378,8 @@ pub struct SettingsDialog {
     /// Brief "Copied" confirmation state for the About settings path button.
     path_copied: Rc<Cell<bool>>,
     copy_epoch: Rc<Cell<u64>>,
+    /// Cached interface scale for ScrollRailHost, refreshed every render.
+    ui_scale: f32,
     _shortcut_sub: Subscription,
     _keystrokes: Subscription,
 }
@@ -503,15 +505,17 @@ impl SettingsDialog {
                 shortcut_query: String::new(),
                 path_copied: Rc::new(Cell::new(false)),
                 copy_epoch: Rc::new(Cell::new(0)),
+                ui_scale: Palette::of(cx).ui_scale(),
                 _shortcut_sub: shortcut_sub,
                 _keystrokes: keystrokes,
             }
         });
 
-        window.open_dialog(cx, move |builder, window, _| {
+        window.open_dialog(cx, move |builder, window, cx| {
             // Centred: the title bar and close button are this view's own,
             // on the same surface as everything else.
-            let (width, height) = dialog_size(window);
+            let p = Palette::of(cx);
+            let (width, height) = dialog_size(window, p);
             let top = ((window_area(window).height - height) / 2.0).max(DIALOG_MARGIN);
             builder
                 .w(px(width))
@@ -628,9 +632,10 @@ impl SettingsDialog {
     }
 
     fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        let p = Palette::of(cx);
         let offset = self.scroll.offset();
         let max = self.scroll.max_offset().y;
-        let y = (offset.y - px(dy)).clamp(-max, px(0.0));
+        let y = (offset.y - p.ui_px(dy)).clamp(-max, px(0.0));
         self.scroll.set_offset(point(offset.x, y));
         self.rail.note_scroll(&self.scroll);
         cx.notify();
@@ -640,6 +645,7 @@ impl SettingsDialog {
     /// card when it fits the page area, else the focused row of it (a short
     /// window can leave a card taller than the area).
     fn follow_focus(&mut self, window: &Window, cx: &App) {
+        let p = Palette::of(cx);
         let card = self.card_focus.iter().position(|h| h.contains_focused(window, cx));
         let row = card.and_then(|c| {
             let row = self.row_focus[c].iter().position(|h| h.contains_focused(window, cx))?;
@@ -655,7 +661,7 @@ impl SettingsDialog {
         let fits = self
             .scroll
             .bounds_for_item(card + 1)
-            .is_some_and(|b| b.size.height <= area.size.height - px(REVEAL_MARGIN * 2.0));
+            .is_some_and(|b| b.size.height <= area.size.height - p.ui_px(REVEAL_MARGIN * 2.0));
         if fits || row.is_none() {
             if card_changed {
                 self.scroll.scroll_to_item(card + 1);
@@ -663,16 +669,16 @@ impl SettingsDialog {
         } else if row_changed && let Some((c, r)) = row {
             let row = self.row_bounds.borrow()[c][r];
             if let Some((top, height)) = row {
-                self.reveal(top, height);
+                self.reveal(top, height, p);
             }
         }
     }
 
     /// Scroll the page just enough to show the span `top..top + height` of
     /// its content, the top first if it cannot all fit.
-    fn reveal(&mut self, top: Pixels, height: Pixels) {
+    fn reveal(&mut self, top: Pixels, height: Pixels, p: &Palette) {
         let view = self.scroll.bounds().size.height;
-        let margin = px(REVEAL_MARGIN);
+        let margin = p.ui_px(REVEAL_MARGIN);
         let offset = self.scroll.offset();
         // The content shown runs from -offset.y to -offset.y + view.
         let mut shown = -offset.y;
@@ -696,23 +702,24 @@ impl SettingsDialog {
     /// `ix` is its place on the page.
     fn card(&self, ix: usize, title: &'static str, rows: Vec<AnyElement>, p: &Palette) -> impl IntoElement {
         let len = rows.len();
+        let pad_top = p.ui_px(PAGE_PAD_TOP);
         v_flex()
             .id(SharedString::from(format!("card-{title}")))
             .track_focus(&self.card_focus[ix])
             .role(Role::Group)
             .aria_label(title)
-            .gap(px(8.0))
+            .gap(p.ui_px(8.0))
             .child(
                 div()
-                    .px(px(4.0))
-                    .text_size(px(11.0))
+                    .px(p.ui_px(4.0))
+                    .text_size(p.ui_px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_faint)
                     .child(title.to_ascii_uppercase()),
             )
             .child(
                 v_flex()
-                    .gap(px(STACK_GAP))
+                    .gap(p.ui_px(STACK_GAP))
                     .children(rows.into_iter().enumerate().map(move |(r, row)| {
                         let tracked = self.row_focus[ix].get(r);
                         let row_bounds = self.row_bounds.clone();
@@ -739,7 +746,7 @@ impl SettingsDialog {
                                     canvas(
                                         move |bounds, _, _| {
                                             // The header comes first on the page, so it was measured.
-                                            let top = bounds.top() - header_top.get() + px(PAGE_PAD_TOP);
+                                            let top = bounds.top() - header_top.get() + pad_top;
                                             row_bounds.borrow_mut()[ix][r] = Some((top, bounds.size.height));
                                         },
                                         |_, _, _, _| {},
@@ -845,14 +852,14 @@ impl SettingsDialog {
 
     fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
-        let compact = is_compact(window);
+        let compact = is_compact(window, &p);
         let _ = &self.nav_plate;
         v_flex()
             .id("settings-sections")
             .role(Role::TabList)
             .aria_label("Settings sections")
             // A narrower list on a small window leaves the page its room.
-            .w(px(if compact {
+            .w(p.ui_px(if compact {
                 NAV_WIDTH_COMPACT
             } else if f32::from(window.viewport_size().width) < 900.0 {
                 184.0
@@ -863,19 +870,19 @@ impl SettingsDialog {
             .h_full()
             .rounded_l(px(RADIUS_DIALOG))
             .bg(p.shell_bg)
-            .px(px(12.0))
-            .when(compact, |el| el.pt(px(18.0)))
+            .px(p.ui_px(12.0))
+            .when(compact, |el| el.pt(p.ui_px(18.0)))
             .when(!compact, |el| {
                 el.child(
                     div()
                         .id("settings-title")
                         .role(Role::Heading)
                         .flex_none()
-                        .h(px(TOP_BAR_HEIGHT))
-                        .px(px(14.0))
+                        .h(p.ui_px(TOP_BAR_HEIGHT))
+                        .px(p.ui_px(14.0))
                         .flex()
                         .items_center()
-                        .text_size(px(15.0))
+                        .text_size(p.ui_px(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .child("Settings"),
@@ -895,14 +902,14 @@ impl SettingsDialog {
                     .aria_position_in_set(ix + 1)
                     .aria_size_of_set(Section::ALL.len())
                     .relative()
-                    .h(px(NAV_ROW))
-                    .when(ix > 0, |el| el.mt(px(NAV_GAP)))
-                    .px(px(14.0))
-                    .gap(px(10.0))
+                    .h(p.ui_px(NAV_ROW))
+                    .when(ix > 0, |el| el.mt(p.ui_px(NAV_GAP)))
+                    .px(p.ui_px(14.0))
+                    .gap(p.ui_px(10.0))
                     .when(compact, |el| el.justify_center().px_0())
                     .rounded(px(RADIUS_PILL))
                     .when(active, |el| el.bg(p.secondary_container))
-                    .text_size(px(13.5))
+                    .text_size(p.ui_px(13.5))
                     .cursor_pointer()
                     .text_color(fg)
                     .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
@@ -912,7 +919,7 @@ impl SettingsDialog {
                     .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
                     .child(
                         Icon::new(section.icon())
-                            .size(px(16.0))
+                            .size(p.ui_px(16.0))
                             .text_color(fg),
                     )
                     .when(!compact, |el| el.child(section.title()))
@@ -955,7 +962,7 @@ impl SettingsDialog {
             title,
             labels,
             selected,
-            1.0,
+            p.ui_scale(),
             &handles,
             self.keyboard_nav,
             CHOICE_CONTEXT,
@@ -1025,23 +1032,23 @@ impl SettingsDialog {
         }
         // Proportional fixed-aspect-ratio card sizing aligned with actual dialog/nav/row
         // chrome so cards scale generously on wider screens without ever over-stretching.
-        let (dlg_w, _) = dialog_size(window);
-        let compact = dlg_w < COMPACT_BELOW;
-        let nav_w = if compact {
+        let (dlg_w, _) = dialog_size(window, &p);
+        let compact = dlg_w < p.ui_f32(COMPACT_BELOW);
+        let nav_w = p.ui_f32(if compact {
             NAV_WIDTH_COMPACT
         } else if f32::from(window.viewport_size().width) < 900.0 {
             184.0
         } else {
             NAV_WIDTH
-        };
+        });
         // Account for page horizontal padding, stacked_row padding, and right scroll gutter
         // so 3-card rows stay cleanly on one line instead of wrapping on float rounding.
-        let h_chrome = if compact { 28.0 + 36.0 + 20.0 } else { 56.0 + 36.0 + 20.0 };
-        let avail_w = (dlg_w - nav_w - h_chrome).max(260.0);
-        let raw_w = ((avail_w - CARD_GAP * (count.saturating_sub(1) as f32)) / (count.max(1) as f32)).floor();
-        let card_w = raw_w.clamp(148.0, 260.0);
+        let h_chrome = p.ui_f32(if compact { 28.0 + 36.0 + 20.0 } else { 56.0 + 36.0 + 20.0 });
+        let avail_w = (dlg_w - nav_w - h_chrome).max(p.ui_f32(260.0));
+        let raw_w = ((avail_w - p.ui_f32(CARD_GAP) * (count.saturating_sub(1) as f32)) / (count.max(1) as f32)).floor();
+        let card_w = raw_w.clamp(p.ui_f32(148.0), p.ui_f32(260.0));
         // 2px border + 8px padding on each side = 20px inset; fixed 5:3 (0.60) aspect ratio.
-        let preview_h = ((card_w - 20.0) * 0.60).clamp(76.0, 144.0);
+        let preview_h = ((card_w - p.ui_f32(20.0)) * 0.60).clamp(p.ui_f32(76.0), p.ui_f32(144.0));
 
         let idle_border = p.ink(if p.dark { 0.08 } else { 0.11 });
         let border_col = crate::select::mix(idle_border, p.accent.opacity(0.92), t);
@@ -1065,10 +1072,10 @@ impl SettingsDialog {
             .relative()
             .flex_none()
             .w(px(card_w))
-            .min_w(px(148.0))
-            .max_w(px(260.0))
-            .p(px(8.0))
-            .gap(px(8.0))
+            .min_w(p.ui_px(148.0))
+            .max_w(p.ui_px(260.0))
+            .p(p.ui_px(8.0))
+            .gap(p.ui_px(8.0))
             .rounded(px(18.0))
             // Keep outer unclipped so Liquid Glass outer drop shadow & rim render cleanly.
             .border_2()
@@ -1106,29 +1113,29 @@ impl SettingsDialog {
             .child(
                 h_flex()
                     .relative()
-                    .px(px(2.0))
-                    .gap(px(7.0))
+                    .px(p.ui_px(2.0))
+                    .gap(p.ui_px(7.0))
                     .items_center()
-                    .text_size(px(13.0))
+                    .text_size(p.ui_px(13.0))
                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .text_color(label_col)
                     .child(
                         div()
-                            .size(px(22.0))
+                            .size(p.ui_px(22.0))
                             .flex_none()
                             .rounded_full()
                             .bg(badge_bg)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(Icon::new(icon).size(px(12.5)).text_color(badge_fg)),
+                            .child(Icon::new(icon).size(p.ui_px(12.5)).text_color(badge_fg)),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(t > 0.01, |el| {
                         el.child(
                             div()
                                 .ml_auto()
-                                .size(px(18.0))
+                                .size(p.ui_px(18.0))
                                 .flex_none()
                                 .rounded_full()
                                 .bg(p.accent.opacity(t))
@@ -1137,7 +1144,7 @@ impl SettingsDialog {
                                 .justify_center()
                                 .child(
                                     Icon::new(Icons::Check)
-                                        .size(px(11.0 * (0.65 + 0.35 * t)))
+                                        .size(p.ui_px(11.0 * (0.65 + 0.35 * t)))
                                         .text_color(p.on_accent),
                                 ),
                         )
@@ -1185,7 +1192,7 @@ impl SettingsDialog {
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Color scheme")
-            .gap(px(CARD_GAP))
+            .gap(p.ui_px(CARD_GAP))
             .children(scheme_cards);
         let scheme_help = match (s.dark, self.system_dark) {
             (None, true) => "Following your desktop, which is dark now.",
@@ -1198,7 +1205,7 @@ impl SettingsDialog {
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Accent color")
-            .gap(px(6.0))
+            .gap(p.ui_px(6.0))
             .children(AccentPreset::ALL.into_iter().enumerate().map(|(ix, preset)| {
                 let selected = preset == s.accent;
                 let handle = &self.accent_focus[ix];
@@ -1215,7 +1222,7 @@ impl SettingsDialog {
                     .aria_size_of_set(AccentPreset::ALL.len())
                     .group(SharedString::from(format!("accent-{ix}")))
                     .relative()
-                    .size(px(30.0))
+                    .size(p.ui_px(30.0))
                     .flex_none()
                     .rounded_full()
                     .border_2()
@@ -1227,12 +1234,12 @@ impl SettingsDialog {
                     .when(focused && self.keyboard_nav, |el| focus_ring_rounded(el, &p, RADIUS_PILL))
                     .child(
                         div()
-                            .size(px(22.0))
+                            .size(p.ui_px(22.0))
                             .rounded_full()
                             .bg(color)
                             .when(!selected, |el| {
                                 el.group_hover(SharedString::from(format!("accent-{ix}")), |style| {
-                                    style.size(px(24.0))
+                                    style.size(p.ui_px(24.0))
                                 })
                             })
                             .flex()
@@ -1241,7 +1248,7 @@ impl SettingsDialog {
                             .when(selected, |el| {
                                 el.child(
                                     div()
-                                        .size(px(7.0))
+                                        .size(p.ui_px(7.0))
                                         .rounded_full()
                                         .bg(p.on_accent),
                                 )
@@ -1275,7 +1282,7 @@ impl SettingsDialog {
             .flex_wrap()
             .role(Role::RadioGroup)
             .aria_label("Layout")
-            .gap(px(CARD_GAP))
+            .gap(p.ui_px(CARD_GAP))
             .children(layout_cards);
         let layout_help = LAYOUTS
             .iter()
@@ -1392,7 +1399,7 @@ impl SettingsDialog {
             false,
             p.accent,
             "Render math",
-            1.0,
+            p.ui_scale(),
             &p,
             window,
             {
@@ -1410,7 +1417,7 @@ impl SettingsDialog {
             false,
             p.accent,
             "Load pictures from the web",
-            1.0,
+            p.ui_scale(),
             &p,
             window,
             {
@@ -1499,7 +1506,7 @@ impl SettingsDialog {
             false,
             p.accent,
             "Check spelling while editing",
-            1.0,
+            p.ui_scale(),
             &p,
             window,
             {
@@ -1516,7 +1523,7 @@ impl SettingsDialog {
             grammar_disabled,
             if grammar_disabled { p.text_faint } else { p.accent },
             "Check grammar and style",
-            1.0,
+            p.ui_scale(),
             &p,
             window,
             {
@@ -1537,34 +1544,34 @@ impl SettingsDialog {
         let words = markview_markdown::spell::dictionary::all();
         let dictionary: AnyElement = if words.is_empty() {
             div()
-                .px(px(16.0))
-                .py(px(14.0))
-                .text_size(px(12.5))
+                .px(p.ui_px(16.0))
+                .py(p.ui_px(14.0))
+                .text_size(p.ui_px(12.5))
                 .text_color(p.text_muted)
                 .child("No words yet. Right-click a flagged word while editing and choose Add to dictionary.")
                 .into_any_element()
         } else {
             let this_clear = this.clone();
             v_flex()
-                .px(px(16.0))
-                .py(px(12.0))
-                .gap(px(10.0))
+                .px(p.ui_px(16.0))
+                .py(p.ui_px(12.0))
+                .gap(p.ui_px(10.0))
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap(px(6.0))
+                        .gap(p.ui_px(6.0))
                         .children(words.iter().enumerate().map(|(ix, word)| {
                             let this = this.clone();
                             let remove = word.clone();
                             h_flex()
                                 .id(SharedString::from(format!("dict-word-{ix}")))
-                                .pl(px(10.0))
-                                .pr(px(2.0))
-                                .h(px(26.0))
-                                .gap(px(2.0))
-                                .rounded(px(13.0))
+                                .pl(p.ui_px(10.0))
+                                .pr(p.ui_px(2.0))
+                                .h(p.ui_px(26.0))
+                                .gap(p.ui_px(2.0))
+                                .rounded(p.ui_px(13.0))
                                 .bg(p.accent_wash)
-                                .text_size(px(12.5))
+                                .text_size(p.ui_px(12.5))
                                 .text_color(p.text)
                                 .child(word.clone())
                                 .child(
@@ -1614,16 +1621,16 @@ impl SettingsDialog {
                     .into_any_element(),
                     h_flex()
                         .flex_wrap()
-                        .px(px(18.0))
-                        .py(px(10.0))
-                        .min_h(px(52.0))
-                        .gap_x(px(20.0))
-                        .gap_y(px(10.0))
+                        .px(p.ui_px(18.0))
+                        .py(p.ui_px(10.0))
+                        .min_h(p.ui_px(52.0))
+                        .gap_x(p.ui_px(20.0))
+                        .gap_y(p.ui_px(10.0))
                         .child(
                             label("Check grammar", grammar_help, &p)
                                 .when(grammar_disabled, |el| el.opacity(0.65))
                                 .flex_1()
-                                .min_w(px(180.0)),
+                                .min_w(p.ui_px(180.0)),
                         )
                         .child(
                             div()
@@ -1634,7 +1641,7 @@ impl SettingsDialog {
                     row(
                         "Language",
                         "English uses the built-in checker. For other languages, install the system's Hunspell dictionary, such as hunspell-fr.",
-                        div().max_w(px(260.0)).child(language_select),
+                        div().max_w(p.ui_px(260.0)).child(language_select),
                         &p,
                     )
                     .into_any_element(),
@@ -1683,21 +1690,21 @@ impl SettingsDialog {
             .id("shortcut-filter-bar")
             .relative()
             .flex_none()
-            .h(px(40.0))
-            .min_h(px(40.0))
-            .px(px(14.0))
-            .gap(px(10.0))
+            .h(p.ui_px(40.0))
+            .min_h(p.ui_px(40.0))
+            .px(p.ui_px(14.0))
+            .gap(p.ui_px(10.0))
             .items_center()
             .rounded_full()
             .child(crate::liquid_glass::glass_input_backdrop(
-                20.0,
+                p.ui_f32(20.0),
                 p.dark,
                 has_query || search_focused,
             ))
             .child(
                 Icon::new(Icons::Search)
                     .flex_none()
-                    .size(px(16.0))
+                    .size(p.ui_px(16.0))
                     .text_color(if has_query || search_focused { p.text } else { p.text_muted }),
             )
             .child(
@@ -1711,7 +1718,7 @@ impl SettingsDialog {
                         Input::new(&self.shortcut_input)
                             .id("shortcut-filter")
                             .appearance(false)
-                            .text_size(px(14.0)),
+                            .text_size(p.ui_px(14.0)),
                     ),
             )
             .when(has_query, |el| {
@@ -1720,7 +1727,7 @@ impl SettingsDialog {
                     div()
                         .flex_none()
                         .font_family(p.font_mono.clone())
-                        .text_size(px(11.0))
+                        .text_size(p.ui_px(11.0))
                         .text_color(p.text_muted)
                         .child(format!("{matched} of {total}")),
                 )
@@ -1748,31 +1755,31 @@ impl SettingsDialog {
                     .id("shortcut-empty")
                     .items_center()
                     .justify_center()
-                    .py(px(40.0))
-                    .px(px(24.0))
-                    .gap(px(10.0))
+                    .py(p.ui_px(40.0))
+                    .px(p.ui_px(24.0))
+                    .gap(p.ui_px(10.0))
                     .rounded(px(STACK_OUTER_RADIUS))
                     .bg(p.surface_card)
                     .child(
                         div()
-                            .size(px(40.0))
+                            .size(p.ui_px(40.0))
                             .rounded_full()
                             .bg(p.surface_raised)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(Icon::new(Icons::Search).size(px(18.0)).text_color(p.text_faint)),
+                            .child(Icon::new(Icons::Search).size(p.ui_px(18.0)).text_color(p.text_faint)),
                     )
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(p.ui_px(14.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
                             .child("No shortcuts match"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(p.ui_px(12.5))
                             .text_color(p.text_muted)
                             .child(format!("Nothing matched “{raw_query}”. Try a key like ctrl or a command name.")),
                     )
@@ -1797,12 +1804,12 @@ impl SettingsDialog {
                 .into_iter()
                 .map(|(label, keys)| {
                     h_flex()
-                        .px(px(18.0))
-                        .h(px(40.0))
-                        .gap(px(12.0))
-                        .child(div().flex_1().text_size(px(13.0)).text_color(p.text).child(label))
+                        .px(p.ui_px(18.0))
+                        .h(p.ui_px(40.0))
+                        .gap(p.ui_px(12.0))
+                        .child(div().flex_1().text_size(p.ui_px(13.0)).text_color(p.text).child(label))
                         .child(
-                            h_flex().flex_none().items_center().gap(px(4.0)).children(
+                            h_flex().flex_none().items_center().gap(p.ui_px(4.0)).children(
                                 keys.split(' ').filter_map(|k| Keystroke::parse(k).ok()).map(|ks| keycap(&ks, &p)),
                             ),
                         )
@@ -1826,29 +1833,29 @@ impl SettingsDialog {
         let copied = self.path_copied.get();
         let line = |label: &'static str, value: String| {
             h_flex()
-                .px(px(18.0))
-                .min_h(px(44.0))
-                .py(px(8.0))
-                .gap(px(16.0))
-                .child(div().w(px(120.0)).flex_none().text_size(px(13.0)).text_color(p.text_muted).child(label))
-                .child(div().flex_1().min_w_0().text_size(px(13.0)).text_color(p.text).child(value))
+                .px(p.ui_px(18.0))
+                .min_h(p.ui_px(44.0))
+                .py(p.ui_px(8.0))
+                .gap(p.ui_px(16.0))
+                .child(div().w(p.ui_px(120.0)).flex_none().text_size(p.ui_px(13.0)).text_color(p.text_muted).child(label))
+                .child(div().flex_1().min_w_0().text_size(p.ui_px(13.0)).text_color(p.text).child(value))
                 .into_any_element()
         };
 
         let copy_row = h_flex()
-            .px(px(18.0))
-            .min_h(px(44.0))
-            .py(px(8.0))
-            .gap(px(12.0))
+            .px(p.ui_px(18.0))
+            .min_h(p.ui_px(44.0))
+            .py(p.ui_px(8.0))
+            .gap(p.ui_px(12.0))
             .items_center()
-            .child(div().w(px(120.0)).flex_none().text_size(px(13.0)).text_color(p.text_muted).child("Settings file"))
+            .child(div().w(p.ui_px(120.0)).flex_none().text_size(p.ui_px(13.0)).text_color(p.text_muted).child("Settings file"))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(p.font_mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(p.ui_px(12.0))
                     .text_color(p.text)
                     .child(config),
             )
@@ -1861,9 +1868,9 @@ impl SettingsDialog {
                         .role(Role::Button)
                         .aria_label("Copy settings file path")
                         .flex_none()
-                        .h(px(26.0))
-                        .px(px(10.0))
-                        .gap(px(5.0))
+                        .h(p.ui_px(26.0))
+                        .px(p.ui_px(10.0))
+                        .gap(p.ui_px(5.0))
                         .items_center()
                         .rounded(px(RADIUS_PILL))
                         .bg(if copied {
@@ -1871,7 +1878,7 @@ impl SettingsDialog {
                         } else {
                             p.surface_raised
                         })
-                        .text_size(px(11.5))
+                        .text_size(p.ui_px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if copied { p.success } else { p.text_muted })
                         .cursor_pointer()
@@ -1880,7 +1887,7 @@ impl SettingsDialog {
                             let hover_fg = p.on_secondary_container;
                             el.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                         })
-                        .child(Icon::new(if copied { Icons::Check } else { Icons::Copy }).size(px(12.5)))
+                        .child(Icon::new(if copied { Icons::Check } else { Icons::Copy }).size(p.ui_px(12.5)))
                         .child(if copied { "Copied" } else { "Copy path" })
                         .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path_to_copy.clone()));
@@ -1912,54 +1919,54 @@ impl SettingsDialog {
 
         let hero_card = h_flex()
             .id("about-hero")
-            .p(px(22.0))
-            .gap(px(16.0))
+            .p(p.ui_px(22.0))
+            .gap(p.ui_px(16.0))
             .items_center()
             .rounded(px(STACK_OUTER_RADIUS))
             .bg(p.surface_card)
             .child(
                 div()
-                    .size(px(54.0))
+                    .size(p.ui_px(54.0))
                     .flex_none()
-                    .rounded(px(15.0))
+                    .rounded(p.ui_px(15.0))
                     .bg(p.secondary_container)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(Icons::BookOpenText).size(px(26.0)).text_color(p.on_secondary_container)),
+                    .child(Icon::new(Icons::BookOpenText).size(p.ui_px(26.0)).text_color(p.on_secondary_container)),
             )
             .child(
                 v_flex()
-                    .gap(px(5.0))
+                    .gap(p.ui_px(5.0))
                     .flex_1()
                     .min_w_0()
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .gap(p.ui_px(8.0))
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(20.0))
+                                    .text_size(p.ui_px(20.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .child("markview"),
                             )
                             .child(
                                 div()
-                                    .px(px(7.0))
-                                    .py(px(1.5))
+                                    .px(p.ui_px(7.0))
+                                    .py(p.ui_px(1.5))
                                     .rounded_full()
                                     .bg(p.surface_raised)
                                     .font_family(p.font_mono.clone())
-                                    .text_size(px(11.0))
+                                    .text_size(p.ui_px(11.0))
                                     .text_color(p.text_muted)
                                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .line_height(px(18.0))
+                            .text_size(p.ui_px(13.0))
+                            .line_height(p.ui_px(18.0))
                             .text_color(p.text_muted)
                             .child("A quiet, native Markdown workspace — read cleanly, edit in place."),
                     ),
@@ -2000,9 +2007,9 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let scroll = self.rail_scroll()?;
         self.rail_bar().note_scroll(&scroll);
         let bounds = scroll.bounds();
-        let viewport =
-            (f32::from(bounds.size.height) - SETTINGS_RAIL_TOP_INSET - SETTINGS_RAIL_BOTTOM_INSET)
-                .max(0.0);
+        let top_inset = SETTINGS_RAIL_TOP_INSET * self.ui_scale;
+        let bottom_inset = SETTINGS_RAIL_BOTTOM_INSET * self.ui_scale;
+        let viewport = (f32::from(bounds.size.height) - top_inset - bottom_inset).max(0.0);
         let max_scroll = f32::from(scroll.max_offset().y).max(0.0);
         let current_scroll = (-f32::from(scroll.offset().y)).clamp(0.0, max_scroll);
         scrollbar::Metrics::from_viewport(viewport, max_scroll, current_scroll)
@@ -2012,7 +2019,7 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let Some(metrics) = self.rail_metrics() else {
             return false;
         };
-        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET);
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET * self.ui_scale);
         self.rail_bar().begin_press(&metrics, track_top, pointer_y);
         self.rail_drag_to(pointer_y)
     }
@@ -2021,7 +2028,7 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
         let Some(metrics) = self.rail_metrics() else {
             return false;
         };
-        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET);
+        let track_top = self.scroll.bounds().top() + px(SETTINGS_RAIL_TOP_INSET * self.ui_scale);
         let Some(fraction) = self.rail_bar().drag_target(&metrics, track_top, pointer_y) else {
             return false;
         };
@@ -2034,6 +2041,7 @@ impl scrollbar::ScrollRailHost for SettingsDialog {
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
+        self.ui_scale = p.ui_scale();
         if self.focus_pending {
             self.focus_pending = false;
             let nav = self.nav_focus[self.section.index()].clone();
@@ -2062,17 +2070,17 @@ impl Render for SettingsDialog {
         let header_top = self.header_top.clone();
         let header = v_flex()
             .relative()
-            .gap(px(4.0))
+            .gap(p.ui_px(4.0))
             .child(
                 div()
                     .id("settings-page-title")
                     .role(Role::Heading)
-                    .text_size(px(19.0))
+                    .text_size(p.ui_px(19.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .child(section.title()),
             )
-            .child(div().text_size(px(13.0)).text_color(p.text_muted).child(section.description()))
+            .child(div().text_size(p.ui_px(13.0)).text_color(p.text_muted).child(section.description()))
             .child(canvas(move |bounds, _, _| header_top.set(bounds.top()), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
         let mut children = vec![header.into_any_element()];
         children.append(&mut body);
@@ -2086,10 +2094,10 @@ impl Render for SettingsDialog {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(if is_compact(window) { 14.0 } else { 28.0 }))
-            .pt(px(PAGE_PAD_TOP))
-            .pb(px(28.0))
-            .gap(px(16.0))
+            .px(p.ui_px(if is_compact(window, &p) { 14.0 } else { 28.0 }))
+            .pt(p.ui_px(PAGE_PAD_TOP))
+            .pb(p.ui_px(28.0))
+            .gap(p.ui_px(16.0))
             .children(children)
             .on_action(cx.listener(|this, _: &ScrollUp, _, cx| this.scroll_by(-SCROLL_STEP, cx)))
             .on_action(cx.listener(|this, _: &ScrollDown, _, cx| this.scroll_by(SCROLL_STEP, cx)))
@@ -2098,7 +2106,7 @@ impl Render for SettingsDialog {
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(-1.0e6, cx)))
             .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| this.scroll_by(1.0e6, cx)));
         let content_focused = scroll_stop && self.keyboard_nav && self.content_focus.is_focused(window);
-        let height = dialog_size(window).1;
+        let height = dialog_size(window, &p).1;
 
         let (close_scale, close_light, close_moving) =
             self.close_btn_state.borrow_mut().step(p.reduce_motion);
@@ -2114,10 +2122,10 @@ impl Render for SettingsDialog {
             .role(Role::Button)
             .aria_label("Close settings")
             .absolute()
-            .top(px(14.0))
-            .right(px(16.0))
-            .w(px(36.0))
-            .h(px(36.0))
+            .top(p.ui_px(14.0))
+            .right(p.ui_px(16.0))
+            .w(p.ui_px(36.0))
+            .h(p.ui_px(36.0))
             .rounded_full()
             .flex()
             .items_center()
@@ -2130,7 +2138,7 @@ impl Render for SettingsDialog {
                 close_scale,
                 close_light,
             ))
-            .child(Icon::new(Icons::X).size(px(17.0)))
+            .child(Icon::new(Icons::X).size(p.ui_px(17.0)))
             .when_some(
                 crate::liquid_glass::glass_button_press_lens(p.dark, close_scale, close_light),
                 |el, lens| el.child(lens),
@@ -2292,9 +2300,9 @@ impl Render for SettingsDialog {
                     .children(scrollbar::rail(self, "settings-scrollbar", &p, cx).map(|rail| {
                         div()
                             .absolute()
-                            .top(px(SETTINGS_RAIL_TOP_INSET))
-                            .bottom(px(SETTINGS_RAIL_BOTTOM_INSET))
-                            .right(px(6.0))
+                            .top(p.ui_px(SETTINGS_RAIL_TOP_INSET))
+                            .bottom(p.ui_px(SETTINGS_RAIL_BOTTOM_INSET))
+                            .right(p.ui_px(6.0))
                             .w(px(scrollbar::HIT_WIDTH))
                             .child(rail)
                     })),
@@ -2318,10 +2326,11 @@ fn window_area(window: &Window) -> Size<f32> {
 /// a thin margin of a smaller window. Never past gpui-kit's own limit, or
 /// gpui-kit would scroll the whole dialog (title bar, section list and all)
 /// inside its surface instead of letting the page scroll.
-fn dialog_size(window: &Window) -> (f32, f32) {
+fn dialog_size(window: &Window, p: &Palette) -> (f32, f32) {
     let area = window_area(window);
-    let width = DIALOG_WIDTH.min(area.width - DIALOG_MARGIN * 2.0);
-    let height = DIALOG_HEIGHT
+    let width = p.ui_f32(DIALOG_WIDTH).min(area.width - DIALOG_MARGIN * 2.0);
+    let height = p
+        .ui_f32(DIALOG_HEIGHT)
         .min(area.height - DIALOG_MARGIN * 2.0)
         .max(DIALOG_MIN_HEIGHT)
         .min(area.height - KIT_MARGIN * 2.0);
@@ -2329,8 +2338,8 @@ fn dialog_size(window: &Window) -> (f32, f32) {
 }
 
 /// A dialog too narrow for the labelled section list.
-fn is_compact(window: &Window) -> bool {
-    dialog_size(window).0 < COMPACT_BELOW
+fn is_compact(window: &Window, p: &Palette) -> bool {
+    dialog_size(window, p).0 < p.ui_f32(COMPACT_BELOW)
 }
 
 // -- Rows and controls -----------------------------------------------------
@@ -2368,31 +2377,31 @@ fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &P
     // squeezing it.
     h_flex()
         .flex_wrap()
-        .px(px(18.0))
-        .py(px(10.0))
-        .min_h(px(52.0))
-        .gap_x(px(20.0))
-        .gap_y(px(10.0))
-        .child(label(title, help, p).flex_1().min_w(px(180.0)))
+        .px(p.ui_px(18.0))
+        .py(p.ui_px(10.0))
+        .min_h(p.ui_px(52.0))
+        .gap_x(p.ui_px(20.0))
+        .gap_y(p.ui_px(10.0))
+        .child(label(title, help, p).flex_1().min_w(p.ui_px(180.0)))
         .child(div().flex_none().child(control))
 }
 
 /// A setting whose control needs the full width, below its title.
 fn stacked_row(title: &'static str, help: &'static str, control: impl IntoElement, p: &Palette) -> impl IntoElement {
     v_flex()
-        .px(px(18.0))
-        .pt(px(10.0))
-        .pb(px(12.0))
-        .gap(px(8.0))
+        .px(p.ui_px(18.0))
+        .pt(p.ui_px(10.0))
+        .pb(p.ui_px(12.0))
+        .gap(p.ui_px(8.0))
         .child(label(title, help, p))
         .child(control)
 }
 
 fn label(title: &'static str, help: &'static str, p: &Palette) -> Div {
     v_flex()
-        .gap(px(3.0))
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title))
-        .child(div().text_size(px(12.5)).line_height(px(17.5)).text_color(p.text_muted).child(help))
+        .gap(p.ui_px(3.0))
+        .child(div().text_size(p.ui_px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title))
+        .child(div().text_size(p.ui_px(12.5)).line_height(p.ui_px(17.5)).text_color(p.text_muted).child(help))
 }
 
 /// A font setting: the picker's id and name, the fonts offered, the
@@ -2494,21 +2503,21 @@ fn keycap(ks: &Keystroke, p: &Palette) -> AnyElement {
     };
     parts.push(("key", key_label));
 
-    let mut row = h_flex().flex_none().items_center().gap(px(4.0));
+    let mut row = h_flex().flex_none().items_center().gap(p.ui_px(4.0));
     for (kind, text) in parts {
         let is_mod = kind == "mod";
         row = row.child(
             div()
-                .h(px(22.0))
-                .min_w(px(22.0))
-                .px(px(7.0))
+                .h(p.ui_px(22.0))
+                .min_w(p.ui_px(22.0))
+                .px(p.ui_px(7.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.0))
+                .rounded(p.ui_px(6.0))
                 .bg(if p.dark { p.ink(0.09) } else { p.surface_raised })
                 .font_family(p.font_mono.clone())
-                .text_size(px(11.0))
+                .text_size(p.ui_px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_mod { p.text_muted } else { p.text })
                 .child(text),

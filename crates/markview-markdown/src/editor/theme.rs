@@ -70,6 +70,8 @@ pub struct EditorTheme {
     /// The base size the rest is a multiple of: the theme's font size, which
     /// is also the window's `rem`.
     pub rem: Pixels,
+    /// The interface base size (theme.font_size before document font override).
+    pub ui_rem: Pixels,
 
     // ------------------------------------------------------------ typography
     /// Body text.
@@ -188,11 +190,14 @@ impl EditorTheme {
     /// Build the editor's tokens from the active `gpui-kit` theme.
     pub fn derive(theme: &Theme) -> Self {
         let rem = theme.font_size;
+        let ui_rem = theme.font_size;
         let dark = theme.mode.is_dark();
         let rems = |n: f32| rem * n;
+        let ui_rems = |n: f32| ui_rem * n;
 
         Self {
             rem,
+            ui_rem,
 
             text_size: rem,
             line_height: 1.6,
@@ -236,8 +241,8 @@ impl EditorTheme {
             table_rule: theme.border,
             list_marker_color: None,
             quote_background: None,
-            ui_text_size: rems(0.875),
-            ui_small_text_size: rems(0.6875),
+            ui_text_size: ui_rems(0.875),
+            ui_small_text_size: ui_rems(0.6875),
 
             page_width: rems(44.25),
             reduce_motion: false,
@@ -300,6 +305,12 @@ impl EditorTheme {
     /// `n` times the base size — the editor's `rem`.
     pub fn rems(&self, n: f32) -> Pixels {
         self.rem * n
+    }
+
+    /// `n` times the interface base size — independent of document reading font size.
+    #[inline]
+    pub fn ui_rems(&self, n: f32) -> Pixels {
+        self.ui_rem * n
     }
 
     /// How a heading of `level` is set. Levels below one and above the table

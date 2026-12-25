@@ -185,12 +185,15 @@ impl Stepper {
         let is_hovered = self.hovered == Some(delta) && enabled;
         let btn_scale = if held { 1.12 } else { 1.0 };
         let btn_light = if held { 1.0 } else { 0.0 };
+        let height = p.ui_f32(HEIGHT);
+        let inset = p.ui_f32(INSET);
+        let button_width = p.ui_f32(BUTTON_WIDTH);
         div()
             .id(SharedString::from(format!("{}-{}", self.id, if delta < 0 { "down" } else { "up" })))
             .relative()
             .flex_none()
-            .w(px(BUTTON_WIDTH))
-            .h(px(HEIGHT - INSET * 2.0))
+            .w(px(button_width))
+            .h(px(height - inset * 2.0))
             .rounded_full()
             .flex()
             .items_center()
@@ -219,7 +222,7 @@ impl Stepper {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0))),
+                    .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(p.ui_px(14.0))),
             )
             .when(is_hovered || held, |el| {
                 el.when_some(
@@ -248,37 +251,42 @@ impl Render for Stepper {
         let ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let value = self.values.get(self.current).copied().unwrap_or_default();
 
+        let height = p.ui_f32(HEIGHT);
+        let inset = p.ui_f32(INSET);
+        let value_width = p.ui_f32(VALUE_WIDTH);
+        let line = p.ui_f32(LINE);
+
         // The roll: the old number leaves one way while the new one arrives
         // from the other; both in flow, each giving its line back.
-        let travel = LINE * 0.9;
+        let travel = line * 0.9;
         let t_clamped = t.clamp(0.0, 1.0);
         let number = |text: SharedString, y: f32, alpha: f32| {
             div()
                 .flex_none()
-                .h(px(LINE))
+                .h(px(line))
                 .mt(px(y))
-                .mb(px(-LINE - y))
+                .mb(px(-line - y))
                 .w_full()
                 .text_center()
                 .opacity(alpha.clamp(0.0, 1.0))
                 .child(text)
         };
         let rolling = h_flex()
-            .w(px(VALUE_WIDTH))
+            .w(px(value_width))
             .h_full()
             .justify_center()
             .items_center()
-            .gap(px(3.0))
+            .gap(p.ui_px(3.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(34.0))
-                    .h(px(LINE))
+                    .w(p.ui_px(34.0))
+                    .h(px(line))
                     .overflow_hidden()
                     .font_family(p.font_mono.clone())
-                    .text_size(px(13.5))
-                    .line_height(px(LINE))
+                    .text_size(p.ui_px(13.5))
+                    .line_height(px(line))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .when(t_clamped < 1.0, |el| {
@@ -296,9 +304,9 @@ impl Render for Stepper {
             )
             .child(
                 div()
-                    .h(px(LINE))
-                    .line_height(px(LINE))
-                    .text_size(px(12.0))
+                    .h(px(line))
+                    .line_height(px(line))
+                    .text_size(p.ui_px(12.0))
                     .text_color(p.text_muted)
                     .child(self.unit.clone()),
             );
@@ -329,8 +337,8 @@ impl Render for Stepper {
                     .on_scroll_wheel(cx.listener(Self::on_wheel))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)))
-                    .h(px(HEIGHT))
-                    .px(px(INSET))
+                    .h(px(height))
+                    .px(px(inset))
                     .rounded(px(RADIUS))
                     .bg(p.ink(0.06))
                     .border_1()

@@ -902,14 +902,15 @@ struct TabBarMetrics {
 
 #[allow(dead_code)]
 impl TabBarMetrics {
-    fn for_count(n: usize, compact: bool) -> Self {
+    fn for_count(n: usize, compact: bool, scale: f32) -> Self {
         let n = n.max(1);
+        let k = scale;
         let (pitch, pill, pad, blob, show_labels) = if compact {
-            (58.0, [66.0, 42.0], 4.0, [82.0, 56.0], false)
+            (58.0 * k, [66.0 * k, 42.0 * k], 4.0 * k, [82.0 * k, 56.0 * k], false)
         } else {
             // Proportioned 1:1 to rust-glass TabBar (pitch 77, pill 86x54, pad 4, blob 112x77)
             // widened slightly so all 5 Settings labels ("Appearance", "Reading", etc.) breathe.
-            (92.0, [100.0, 50.0], 4.0, [122.0, 68.0], true)
+            (92.0 * k, [100.0 * k, 50.0 * k], 4.0 * k, [122.0 * k, 68.0 * k], true)
         };
         let width = pitch * (n - 1) as f32 + pill[0] + pad * 2.0;
         let height = pill[1] + pad * 2.0;
@@ -951,7 +952,8 @@ pub fn liquid_glass_tab_bar(
 ) -> AnyElement {
     let n = tabs.len().max(1);
     let selected = selected.min(n - 1);
-    let m = TabBarMetrics::for_count(n, compact);
+    let k = p.ui_scale();
+    let m = TabBarMetrics::for_count(n, compact, k);
     let darkness = if p.dark { 1.0 } else { 0.0 };
     let accent = if darkness > 0.5 {
         mix_hsla(p.accent, gpui_kit::white(), 0.15)
@@ -1072,8 +1074,8 @@ pub fn liquid_glass_tab_bar(
         };
         material_to_liquid_glass(
             &[shape],
-            Material::REGULAR,
-            12.0,
+            Material::REGULAR.scaled(k),
+            12.0 * k,
             1.0,
             darkness,
             0.03 * press,
@@ -1102,8 +1104,8 @@ pub fn liquid_glass_tab_bar(
             };
             material_to_liquid_glass(
                 &[shape],
-                Material::BLOB,
-                12.0,
+                Material::BLOB.scaled(k),
+                12.0 * k,
                 lift,
                 darkness,
                 0.0,
@@ -1128,8 +1130,8 @@ pub fn liquid_glass_tab_bar(
             };
             material_to_liquid_glass(
                 &[shape],
-                Material::BLOB_LABELS,
-                12.0,
+                Material::BLOB_LABELS.scaled(k),
+                12.0 * k,
                 lift,
                 darkness,
                 0.0,
@@ -1174,7 +1176,7 @@ pub fn liquid_glass_tab_bar(
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(if m.show_labels { 2.0 } else { 0.0 }))
+            .gap(px(if m.show_labels { 2.0 * k } else { 0.0 }))
             .cursor_pointer()
             .text_color(fg)
             .when(focused && keyboard_nav, |el| {
@@ -1182,19 +1184,19 @@ pub fn liquid_glass_tab_bar(
             })
             .child(
                 Icon::new(tab.icon)
-                    .size(px(if m.show_labels { 17.5 } else { 19.0 }))
+                    .size(px(if m.show_labels { 17.5 * k } else { 19.0 * k }))
                     .text_color(fg),
             )
             .when(m.show_labels, |el| {
                 el.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(p.ui_px(10.5))
                         .font_weight(if is_under_lens {
                             FontWeight::SEMIBOLD
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .line_height(px(12.0))
+                        .line_height(p.ui_px(12.0))
                         .text_color(fg)
                         .child(tab.label),
                 )
@@ -1242,12 +1244,12 @@ pub fn liquid_glass_tab_bar(
             let pos_val = st.thumb.pos.value;
             let cx_win = origin_x + m.size[0] * 0.5;
             st.held = true;
-            st.grab.begin(px_x, origin_x, pos_val, 10.0);
+            st.grab.begin(px_x, origin_x, pos_val, 10.0 * k);
             st.glow_at = [
                 (px_x - cx_win).clamp(-m.size[0] * 0.5, m.size[0] * 0.5),
                 (px_y - center_y).clamp(-m.size[1] * 0.5, m.size[1] * 0.5),
             ];
-            st.dragged = Some(st.grab.drag_to(px_x, origin_x, m.at(0), m.at(n - 1), 10.0));
+            st.dragged = Some(st.grab.drag_to(px_x, origin_x, m.at(0), m.at(n - 1), 10.0 * k));
             window.refresh();
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, window, _cx| {
@@ -1260,7 +1262,7 @@ pub fn liquid_glass_tab_bar(
             let origin_x = st.origin_x;
             let center_y = st.center_y;
             let cx_win = origin_x + m.size[0] * 0.5;
-            st.dragged = Some(st.grab.drag_to(px_x, origin_x, m.at(0), m.at(n - 1), 10.0));
+            st.dragged = Some(st.grab.drag_to(px_x, origin_x, m.at(0), m.at(n - 1), 10.0 * k));
             st.glow_at = [
                 (px_x - cx_win).clamp(-m.size[0] * 0.5, m.size[0] * 0.5),
                 (px_y - center_y).clamp(-m.size[1] * 0.5, m.size[1] * 0.5),

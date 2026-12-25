@@ -64,12 +64,13 @@ fn topbar_icon_button(
     let state_up_out = state.clone();
     let state_click = state.clone();
 
+    let btn_size = p.ui_px(34.);
     let button = h_flex()
         .id(id)
         .relative()
         .flex_none()
-        .w(px(34.))
-        .h(px(34.))
+        .w(btn_size)
+        .h(btn_size)
         .items_center()
         .justify_center()
         .rounded_full()
@@ -135,7 +136,7 @@ fn topbar_icon_button(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).size(px(16.5))),
+                .child(Icon::new(icon).size(p.ui_px(16.5))),
         )
         .when(show_glass, |el| {
             el.when_some(
@@ -468,6 +469,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> SidebarFrame {
         let reduced = motion::reduced_motion(cx);
+        let sidebar_width = Palette::of(cx).ui_f32(SIDEBAR_WIDTH);
         let overlay = f32::from(content_width) < SIDEBAR_DOCK_MIN_WIDTH;
         let target = if self.sidebar_open { 1.0 } else { 0.0 };
         let (reveal, animating) = if reduced {
@@ -479,8 +481,8 @@ impl Workspace {
                 false,
             );
             let raw_reveal = frame.target().x_px().clamp(0.0, 1.0);
-            let current_w = SIDEBAR_WIDTH * raw_reveal;
-            let target_w = SIDEBAR_WIDTH * target;
+            let current_w = sidebar_width * raw_reveal;
+            let target_w = sidebar_width * target;
             if (current_w - target_w).abs() < 0.5 {
                 if motion::is_animating(frame, false) {
                     let _ = self.sidebar_motion.snap(MotionTarget::default().x(target));
@@ -500,8 +502,8 @@ impl Workspace {
             self.sidebar_open || reveal > 0.002
         };
         self.sidebar_animating = mounted && animating && !overlay;
-        let docked_width = if overlay { 0.0 } else { SIDEBAR_WIDTH * reveal };
-        let settled_docked_width = if overlay || !self.sidebar_open { 0.0 } else { SIDEBAR_WIDTH };
+        let docked_width = if overlay { 0.0 } else { sidebar_width * reveal };
+        let settled_docked_width = if overlay || !self.sidebar_open { 0.0 } else { sidebar_width };
         let corners = gpui_kit::component::window_inner_corner_radii(window);
         SidebarFrame {
             mounted,
@@ -529,21 +531,23 @@ impl Workspace {
         let reveal = sidebar.reveal;
         let corners = sidebar.corners;
         let p = Palette::of(cx).clone();
+        let sidebar_width = p.ui_f32(SIDEBAR_WIDTH);
+        let header_height = p.ui_px(HEADER_HEIGHT);
 
         let row = |id: SharedString, icon: Icons, label: &'static str| {
             let hover = p.element_hover;
             h_flex()
                 .id(id)
-                .h(px(32.))
+                .h(p.ui_px(32.))
                 .px(px(12.))
                 .gap(px(9.))
                 .rounded(px(RADIUS_PILL))
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(p.ui_px(13.))
                 .text_color(p.text)
                 .hover(move |style| style.bg(hover))
                 .active(|style| style.opacity(0.84))
-                .child(Icon::new(icon).flex_none().size(px(15.)).text_color(p.text_muted))
+                .child(Icon::new(icon).flex_none().size(p.ui_px(15.)).text_color(p.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let library = (!self.library.is_empty() || !self.drafts.is_empty()).then(|| self.library_list(false, cx));
@@ -554,7 +558,7 @@ impl Workspace {
 
         let top = h_flex()
             .id("sidebar-top")
-            .h(px(HEADER_HEIGHT))
+            .h(header_height)
             .flex_none()
             .px(px(12.))
             .items_center()
@@ -585,7 +589,7 @@ impl Workspace {
         let open_hover = p.element_hover;
         let open_active = p.secondary_container.opacity(0.75);
         let content = v_flex()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(sidebar_width))
             .h_full()
             .min_h_0()
             .bg(p.shell_bg)
@@ -606,7 +610,7 @@ impl Workspace {
                             .id("sidebar-new")
                             .flex_1()
                             .min_w_0()
-                            .h(px(36.))
+                            .h(p.ui_px(36.))
                             .px(px(12.))
                             .gap(px(6.))
                             .items_center()
@@ -615,12 +619,12 @@ impl Workspace {
                             .rounded_r(px(6.))
                             .bg(p.primary_container)
                             .text_color(p.on_primary_container)
-                            .text_size(px(13.))
+                            .text_size(p.ui_px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_hover))
                             .active(move |style| style.bg(new_active).rounded_r(px(12.)))
-                            .child(Icon::new(Icons::FilePlus).flex_none().size(px(15.)).text_color(p.on_primary_container))
+                            .child(Icon::new(Icons::FilePlus).flex_none().size(p.ui_px(15.)).text_color(p.on_primary_container))
                             .child(div().truncate().child("New file"))
                             .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                     )
@@ -628,7 +632,7 @@ impl Workspace {
                         h_flex()
                             .id("sidebar-open")
                             .flex_none()
-                            .h(px(36.))
+                            .h(p.ui_px(36.))
                             .px(px(12.))
                             .gap(px(6.))
                             .items_center()
@@ -640,12 +644,12 @@ impl Workspace {
                                 el.border_1().border_color(p.border.opacity(0.45))
                             })
                             .text_color(p.text)
-                            .text_size(px(13.))
+                            .text_size(p.ui_px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(move |style| style.bg(open_hover))
                             .active(move |style| style.bg(open_active).rounded_l(px(12.)))
-                            .child(Icon::new(Icons::FolderOpen).flex_none().size(px(15.)).text_color(p.text))
+                            .child(Icon::new(Icons::FolderOpen).flex_none().size(p.ui_px(15.)).text_color(p.text))
                             .child("Open")
                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                     ),
@@ -660,7 +664,7 @@ impl Workspace {
                             .id("sidebar-search-trigger")
                             .relative()
                             .w_full()
-                            .h(px(32.))
+                            .h(p.ui_px(32.))
                             .px(px(12.))
                             .gap(px(9.))
                             .items_center()
@@ -673,7 +677,7 @@ impl Workspace {
                                 p.dark,
                                 self.palette_open,
                             ))
-                            .text_size(px(13.))
+                            .text_size(p.ui_px(13.))
                             .text_color(p.text_faint)
                             .cursor_pointer()
                             .hover({
@@ -681,7 +685,7 @@ impl Workspace {
                                 move |style| style.bg(hover)
                             })
                             .active(|style| style.opacity(0.88))
-                            .child(Icon::new(Icons::Search).flex_none().size(px(15.)).text_color(p.text_faint))
+                            .child(Icon::new(Icons::Search).flex_none().size(p.ui_px(15.)).text_color(p.text_faint))
                             .child(div().flex_1().min_w_0().truncate().child("Search library…"))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx))),
                     ),
@@ -755,7 +759,7 @@ impl Workspace {
                     .py(px(8.))
                     .child(
                         row("sidebar-settings".into(), Icons::Settings, "Settings")
-                            .h(px(34.))
+                            .h(p.ui_px(34.))
                             .active(|style| style.opacity(0.82))
                             .managed_tooltip_at(Placement::Right, |window, cx| {
                                 Tooltip::new("Settings")
@@ -768,7 +772,7 @@ impl Workspace {
 
         let content_opacity = (0.35 + 0.65 * reveal).clamp(0.0, 1.0);
         let border_alpha = (reveal * 2.0).clamp(0.0, 1.0);
-        let offset_x = -SIDEBAR_WIDTH * (1.0 - reveal);
+        let offset_x = -sidebar_width * (1.0 - reveal);
 
         if sidebar.overlay {
             return Some(
@@ -800,7 +804,7 @@ impl Workspace {
                             .top_0()
                             .bottom_0()
                             .left(px(offset_x))
-                            .w(px(SIDEBAR_WIDTH))
+                            .w(px(sidebar_width))
                             .rounded_tl(corners.top_left)
                             .rounded_bl(corners.bottom_left)
                             .when(reveal < 0.99, |el| el.overflow_hidden())
@@ -821,7 +825,7 @@ impl Workspace {
                 .relative()
                 .h_full()
                 .flex_none()
-                .w(px(SIDEBAR_WIDTH * reveal))
+                .w(px(sidebar_width * reveal))
                 .rounded_tl(corners.top_left)
                 .rounded_bl(corners.bottom_left)
                 .when(reveal < 0.99, |el| el.overflow_hidden())
@@ -834,7 +838,7 @@ impl Workspace {
                         .top_0()
                         .bottom_0()
                         .left(px(offset_x))
-                        .w(px(SIDEBAR_WIDTH))
+                        .w(px(sidebar_width))
                         .opacity(content_opacity)
                         .child(content),
                 )
@@ -943,7 +947,7 @@ impl Workspace {
             .flex_none()
             .w_full()
             .min_w_0()
-            .h(px(HEADER_HEIGHT))
+            .h(p.ui_px(HEADER_HEIGHT))
             .pl(px(pad_left))
             .pr(px(pad_right))
             .gap(px(10.))
@@ -1043,7 +1047,7 @@ impl Workspace {
                                                     })
                                                     .child(
                                                         Icon::new(if copied { Icons::Check } else { Icons::Copy })
-                                                            .size(px(12.))
+                                                            .size(p.ui_px(12.))
                                                             .text_color(if copied { p.success } else { p.text_faint }),
                                                     ),
                                             )
@@ -1075,7 +1079,7 @@ impl Workspace {
                                                 .py(px(1.5))
                                                 .rounded(px(RADIUS_PILL))
                                                 .bg(p.ink(0.06))
-                                                .text_size(px(10.5))
+                                                .text_size(p.ui_px(10.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.text_muted)
                                                 .child("Draft"),
@@ -1104,7 +1108,7 @@ impl Workspace {
                                         .id("sidebar-reading-stats")
                                         .flex_none()
                                         .items_center()
-                                        .text_size(px(12.0))
+                                        .text_size(p.ui_px(12.0))
                                         .text_color(p.text_muted)
                                         .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                             Tooltip::new(stats_tip.clone()).build(window, cx)
@@ -1117,11 +1121,12 @@ impl Workspace {
                                 this.child(self.mode_tabs(roomy, window, cx))
                             })
                             .when_some(settings_btn, |this, btn| {
+                                let btn_size = p.ui_f32(34.0);
                                 this.child(
                                     h_flex()
                                         .flex_none()
-                                        .w(px(34.0 * show_toggle_t))
-                                        .h(px(34.))
+                                        .w(px(btn_size * show_toggle_t))
+                                        .h(px(btn_size))
                                         .items_center()
                                         .justify_center()
                                         .when(show_toggle_t < 0.99, |el| el.overflow_hidden())

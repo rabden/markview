@@ -256,9 +256,13 @@ pub fn style(cx: &mut App) {
         theme.colors.selection = sel_wash;
     });
     EditorTheme::customize(cx, move |tokens, kit| {
+        let ui_rem = kit.font_size;
         let mut base = kit.clone();
         base.font_size = px(p.md_text_size);
         *tokens = EditorTheme::derive(&base);
+        tokens.ui_rem = ui_rem;
+        tokens.ui_text_size = ui_rem * 0.875;
+        tokens.ui_small_text_size = ui_rem * 0.6875;
         // Reading width is the text column, in the editor as in Preview.
         tokens.page_width = px(p.content_width) + tokens.page_padding * 2.;
         // The preview's rhythm: one gap between any two blocks, lists and

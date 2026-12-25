@@ -1,5 +1,5 @@
-//! Long lists whose hover does not rebuild the window: the library (card
-//! and sidebar) and the outline list.
+//! Long lists whose hover does not rebuild the window: the library list (card
+//! and sidebar).
 //!
 //! GPUI redraws a hover by notifying the view that built the hovered
 //! element, and every view around it is built again with it. The library

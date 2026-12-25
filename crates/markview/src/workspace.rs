@@ -386,7 +386,7 @@ pub(super) fn render_doc_filename(name: &str, p: &Palette) -> AnyElement {
     h_flex()
         .min_w_0()
         .items_center()
-        .text_size(px(13.5))
+        .text_size(p.ui_px(13.5))
         .font_weight(FontWeight::SEMIBOLD)
         .child(
             div()
@@ -415,7 +415,7 @@ pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> St
         .id(id)
         .relative()
         .flex_none()
-        .h(px(34.0))
+        .h(p.ui_px(34.0))
         .px(px(12.0))
         .gap(px(9.0))
         .rounded(px(RADIUS_PILL))
@@ -435,7 +435,7 @@ fn library_section(label: &'static str, p: &Palette) -> Div {
         .items_center()
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(p.ui_px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_muted)
                 .child(label),
@@ -446,7 +446,7 @@ fn library_section(label: &'static str, p: &Palette) -> Div {
 fn kbd_chip(label: impl Into<SharedString>, p: &Palette) -> Div {
     div()
         .flex_none()
-        .h(px(20.0))
+        .h(p.ui_px(20.0))
         .px(px(5.0))
         .flex()
         .items_center()
@@ -454,7 +454,7 @@ fn kbd_chip(label: impl Into<SharedString>, p: &Palette) -> Div {
         .rounded(px(5.0))
         .bg(p.ink(0.06))
         .font_family(p.font_mono.clone())
-        .text_size(px(10.5))
+        .text_size(p.ui_px(10.5))
         .text_color(p.text_muted)
         .child(label.into())
 }
@@ -577,11 +577,11 @@ pub struct Workspace {
     /// file again on every key was most of a keystroke's work.
     outline_held: bool,
     outline_hold: Task<()>,
-    /// The pointer is over the outline rail, which shows its list.
-    outline_hover: bool,
-    /// The outline list's entrance: spatial geometry (slide/width) and effects (opacity).
-    outline_spatial: Animator,
-    outline_effects: Animator,
+    /// Bumped whenever `outline` changes so `outline_rail` only clones on edits.
+    outline_rev: u64,
+    last_synced_outline_rev: u64,
+    /// Standalone GPUI view for the outline rail and hover popover.
+    outline_rail: Entity<outline::OutlineRail>,
     /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
     /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
     mode_seg_state: std::rc::Rc<std::cell::RefCell<crate::liquid_glass::LiquidGlassSegmentedState>>,
@@ -755,6 +755,7 @@ impl Workspace {
             })
             .detach();
         let settings = Settings::load();
+        let weak_ws = cx.entity().downgrade();
         Self {
             doc: None,
             mode: Mode::Preview,
@@ -790,9 +791,9 @@ impl Workspace {
             last_editor_dirty: false,
             outline_held: false,
             outline_hold: Task::ready(()),
-            outline_hover: false,
-            outline_spatial: Animator::new(),
-            outline_effects: Animator::new(),
+            outline_rev: 0,
+            last_synced_outline_rev: 0,
+            outline_rail: cx.new(|_| outline::OutlineRail::new(weak_ws)),
             mode_seg_state: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::liquid_glass::LiquidGlassSegmentedState::default(),
             )),
@@ -1074,8 +1075,11 @@ impl Workspace {
         self._scroll_observers = vec![cx.observe(&editor, |this, _, cx| {
             let active = this.active_outline_entry(cx);
             let dirty = this.doc.as_ref().is_some_and(Doc::is_dirty);
-            if active != this.last_outline_active || dirty != this.last_editor_dirty {
+            if active != this.last_outline_active {
                 this.last_outline_active = active;
+                this.outline_rail.update(cx, |rail, cx| rail.set_active(active, cx));
+            }
+            if dirty != this.last_editor_dirty {
                 this.last_editor_dirty = dirty;
                 cx.notify();
             }
@@ -1956,7 +1960,7 @@ impl Workspace {
             .child(
                 Icon::new(if pinned { Icons::Pin } else { Icons::FileText })
                     .flex_none()
-                    .size(px(15.0))
+                    .size(p.ui_px(15.0))
                     .text_color(if current {
                         p.on_secondary_container
                     } else {
@@ -1968,7 +1972,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(p.ui_px(13.0))
                     .text_color(if current { p.on_secondary_container } else { p.text })
                     .when(current, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .child(name.clone()),
@@ -1977,7 +1981,7 @@ impl Workspace {
                 div()
                     .id(("library-pin-btn", ix))
                     .flex_none()
-                    .size(px(22.))
+                    .size(p.ui_px(22.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2272,13 +2276,14 @@ impl Workspace {
         // A press on the button stays with it: the title bar under it would
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
+        let btn_size = p.ui_px(34.);
         let button = div()
             .id(id)
             .relative()
             .flex()
             .flex_none()
-            .w(px(34.))
-            .h(px(34.))
+            .w(btn_size)
+            .h(btn_size)
             .items_center()
             .justify_center()
             .rounded_full()
@@ -2311,7 +2316,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icon).size(px(16.5))),
+                    .child(Icon::new(icon).size(p.ui_px(16.5))),
             )
             .when(show_glass, |el| {
                 el.when_some(
@@ -2395,7 +2400,7 @@ impl Workspace {
             &tabs,
             selected,
             labeled,
-            1.0,
+            p.ui_scale(),
             &p,
             window,
             move |ix, window, cx| {
@@ -2686,7 +2691,7 @@ impl Workspace {
             .id("title-bar")
             .flex_none()
             .w_full()
-            .h(px(HEADER_HEIGHT))
+            .h(p.ui_px(HEADER_HEIGHT))
             .occlude()
             .pl(left_pad)
             .pr(right_pad)
@@ -2829,7 +2834,7 @@ impl Workspace {
                                                         })
                                                         .child(
                                                             Icon::new(if copied { Icons::Check } else { Icons::Copy })
-                                                                .size(px(12.))
+                                                                .size(p.ui_px(12.))
                                                                 .text_color(if copied { p.success } else { p.text_faint }),
                                                         ),
                                                 )
@@ -2858,7 +2863,7 @@ impl Workspace {
                                                     .py(px(1.5))
                                                     .rounded(px(RADIUS_PILL))
                                                     .bg(p.ink(0.06))
-                                                    .text_size(px(10.5))
+                                                    .text_size(p.ui_px(10.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(p.text_muted)
                                                     .child("Draft"),
@@ -2912,7 +2917,7 @@ impl Workspace {
                                                     .id("header-reading-stats")
                                                     .flex_none()
                                                     .items_center()
-                                                    .text_size(px(12.0))
+                                                    .text_size(p.ui_px(12.0))
                                                     .text_color(p.text_muted)
                                                     .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                         Tooltip::new(stats_tip.clone()).build(window, cx)
@@ -3060,10 +3065,10 @@ impl Workspace {
         let card = div()
             .id("recents-card")
             .absolute()
-            .top(px(RECENTS_TOP_OFFSET + dy))
+            .top(px(p.ui_f32(HEADER_HEIGHT) + 8.0 + dy))
             .right(px(RECENTS_CARD_INSET - dx))
             .bottom(px(RECENTS_CARD_INSET))
-            .w(px(RECENTS_CARD_WIDTH))
+            .w(p.ui_px(RECENTS_CARD_WIDTH))
             .rounded(px(RADIUS_SHEET))
             .occlude()
             // Over the document it is a popup: a press elsewhere dismisses
@@ -3089,7 +3094,7 @@ impl Workspace {
                     .child(
                         h_flex()
                             .flex_none()
-                            .h(px(52.0))
+                            .h(p.ui_px(52.0))
                             // Balanced concentric inset inside RADIUS_SHEET matching Settings modal.
                             .pl(px(18.))
                             .pr(px(10.))
@@ -3098,7 +3103,7 @@ impl Workspace {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(p.ui_px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .child("Library"),
@@ -3189,8 +3194,8 @@ impl Workspace {
                             .gap(px(16.))
                             .child(
                                 div()
-                                    .size(px(64.))
-                                    .rounded(px(20.))
+                                    .size(p.ui_px(64.))
+                                    .rounded(p.ui_px(20.))
                                     .bg(p.primary_container)
                                     .border_1()
                                     .border_color(p.accent.opacity(0.22))
@@ -3199,7 +3204,7 @@ impl Workspace {
                                     .items_center()
                                     .justify_center()
                                     .flex_none()
-                                    .child(Icon::new(Icons::BookOpenText).size(px(28.)).text_color(p.on_primary_container)),
+                                    .child(Icon::new(Icons::BookOpenText).size(p.ui_px(28.)).text_color(p.on_primary_container)),
                             )
                             .child(
                                 v_flex()
@@ -3207,15 +3212,15 @@ impl Workspace {
                                     .gap(px(8.))
                                     .child(
                                         div()
-                                            .text_size(px(36.))
-                                            .line_height(px(40.))
+                                            .text_size(p.ui_px(36.))
+                                            .line_height(p.ui_px(40.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(p.text)
                                             .child("markview"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(14.5))
+                                            .text_size(p.ui_px(14.5))
                                             .text_color(p.text_muted)
                                             .text_center()
                                             .child("Read Markdown cleanly. Edit it like a Notion page."),
@@ -3227,7 +3232,7 @@ impl Workspace {
                                             .flex_wrap()
                                             .justify_center()
                                             .items_center()
-                                            .text_size(px(12.))
+                                            .text_size(p.ui_px(12.))
                                             .text_color(p.text_faint)
                                             .child(
                                                 h_flex()
@@ -3267,7 +3272,7 @@ impl Workspace {
                                     this.child(
                                         h_flex()
                                             .id("welcome-open")
-                                            .h(px(40.))
+                                            .h(p.ui_px(40.))
                                             .px(px(18.))
                                             .gap(px(8.))
                                             .items_center()
@@ -3275,19 +3280,19 @@ impl Workspace {
                                             .rounded(px(RADIUS_PILL))
                                             .bg(p.accent)
                                             .text_color(p.on_accent)
-                                            .text_size(px(13.5))
+                                            .text_size(p.ui_px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor_pointer()
                                             .hover(|style| style.opacity(0.92))
                                             .active(|style| style.opacity(0.84))
-                                            .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.on_accent))
+                                            .child(Icon::new(Icons::FolderOpen).size(p.ui_px(16.)).text_color(p.on_accent))
                                             .child("Open Markdown file")
                                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                                     )
                                     .child(
                                         h_flex()
                                             .id("welcome-new")
-                                            .h(px(40.))
+                                            .h(p.ui_px(40.))
                                             .px(px(18.))
                                             .gap(px(8.))
                                             .items_center()
@@ -3295,12 +3300,12 @@ impl Workspace {
                                             .rounded(px(RADIUS_PILL))
                                             .bg(p.primary_container)
                                             .text_color(p.on_primary_container)
-                                            .text_size(px(13.5))
+                                            .text_size(p.ui_px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor_pointer()
                                             .hover(|style| style.opacity(0.92))
                                             .active(|style| style.opacity(0.84))
-                                            .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
+                                            .child(Icon::new(Icons::FilePlus).size(p.ui_px(16.)).text_color(p.on_primary_container))
                                             .child("New file")
                                             .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                                     )
@@ -3309,7 +3314,7 @@ impl Workspace {
                                     this.child(
                                         h_flex()
                                             .id("welcome-new")
-                                            .h(px(40.))
+                                            .h(p.ui_px(40.))
                                             .px(px(18.))
                                             .gap(px(8.))
                                             .items_center()
@@ -3317,19 +3322,19 @@ impl Workspace {
                                             .rounded(px(RADIUS_PILL))
                                             .bg(p.primary_container)
                                             .text_color(p.on_primary_container)
-                                            .text_size(px(13.5))
+                                            .text_size(p.ui_px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor_pointer()
                                             .hover(|style| style.opacity(0.92))
                                             .active(|style| style.opacity(0.84))
-                                            .child(Icon::new(Icons::FilePlus).size(px(16.)).text_color(p.on_primary_container))
+                                            .child(Icon::new(Icons::FilePlus).size(p.ui_px(16.)).text_color(p.on_primary_container))
                                             .child("New file")
                                             .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                                     )
                                     .child(
                                         h_flex()
                                             .id("welcome-open")
-                                            .h(px(40.))
+                                            .h(p.ui_px(40.))
                                             .px(px(18.))
                                             .gap(px(8.))
                                             .items_center()
@@ -3337,12 +3342,12 @@ impl Workspace {
                                             .rounded(px(RADIUS_PILL))
                                             .bg(p.surface_raised)
                                             .text_color(p.text)
-                                            .text_size(px(13.5))
+                                            .text_size(p.ui_px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor_pointer()
                                             .hover(|style| style.opacity(0.92))
                                             .active(|style| style.opacity(0.84))
-                                            .child(Icon::new(Icons::FolderOpen).size(px(16.)).text_color(p.text))
+                                            .child(Icon::new(Icons::FolderOpen).size(p.ui_px(16.)).text_color(p.text))
                                             .child("Open")
                                             .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                                     )
@@ -3372,7 +3377,7 @@ impl Workspace {
                             let pcount = pinned_paths.len();
                             this.child(
                                 v_flex()
-                                    .w(px(460.))
+                                    .w(p.ui_px(460.))
                                     .max_w_full()
                                     .gap(px(3.))
                                     .child(
@@ -3381,10 +3386,10 @@ impl Workspace {
                                             .pb(px(5.))
                                             .gap(px(6.))
                                             .items_center()
-                                            .child(Icon::new(Icons::Pin).size(px(11.5)).text_color(p.accent))
+                                            .child(Icon::new(Icons::Pin).size(p.ui_px(11.5)).text_color(p.accent))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(p.ui_px(12.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.text_faint)
                                                     .child("Pinned"),
@@ -3400,7 +3405,7 @@ impl Workspace {
                                         h_flex()
                                             .id(("welcome-pinned", i))
                                             .group(group.clone())
-                                            .h(px(42.))
+                                            .h(p.ui_px(42.))
                                             .px(px(16.))
                                             .gap(px(12.))
                                             .when(single, |el| el.rounded(px(20.)))
@@ -3416,13 +3421,13 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .child(Icon::new(Icons::Pin).size(px(14.)).text_color(p.accent))
+                                            .child(Icon::new(Icons::Pin).size(p.ui_px(14.)).text_color(p.accent))
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(px(13.5))
+                                                    .text_size(p.ui_px(13.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(p.text)
                                                     .child(name),
@@ -3430,7 +3435,7 @@ impl Workspace {
                                             .children(rel.map(|ts| {
                                                 div()
                                                     .flex_none()
-                                                    .text_size(px(11.))
+                                                    .text_size(p.ui_px(11.))
                                                     .text_color(p.text_faint)
                                                     .child(ts)
                                             }))
@@ -3439,7 +3444,7 @@ impl Workspace {
                                                     .flex_none()
                                                     .opacity(0.)
                                                     .group_hover(group, |style| style.opacity(1.))
-                                                    .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                                    .child(Icon::new(Icons::ChevronRight).size(p.ui_px(14.)).text_color(p.text_faint)),
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_recent(path.clone(), window, cx)
@@ -3450,7 +3455,7 @@ impl Workspace {
                         .when(!visible.is_empty(), |this| {
                             this.child(
                                 v_flex()
-                                    .w(px(460.))
+                                    .w(p.ui_px(460.))
                                     .max_w_full()
                                     .gap(px(3.))
                                     .child(
@@ -3463,7 +3468,7 @@ impl Workspace {
                                             .child(
                                                 div()
                                                     .flex_none()
-                                                    .text_size(px(12.))
+                                                    .text_size(p.ui_px(12.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.text_faint)
                                                     .child("Library"),
@@ -3480,7 +3485,7 @@ impl Workspace {
                                         h_flex()
                                             .id(("recent", i))
                                             .group(group.clone())
-                                            .h(px(42.))
+                                            .h(p.ui_px(42.))
                                             .px(px(16.))
                                             .gap(px(12.))
                                             .when(single, |el| el.rounded(px(20.)))
@@ -3496,13 +3501,13 @@ impl Workspace {
                                             .bg(p.surface_card)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
-                                            .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
+                                            .child(Icon::new(Icons::FileText).size(p.ui_px(15.)).text_color(p.text_muted))
                                             .child(
                                                 div()
                                                     .when(show_row_dir, |el| el.flex_none().max_w(px(200.)))
                                                     .when(!show_row_dir, |el| el.flex_1().min_w_0())
                                                     .truncate()
-                                                    .text_size(px(13.5))
+                                                    .text_size(p.ui_px(13.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(p.text)
                                                     .child(name),
@@ -3514,7 +3519,7 @@ impl Workspace {
                                                         .min_w_0()
                                                         .truncate()
                                                         .text_right()
-                                                        .text_size(px(12.))
+                                                        .text_size(p.ui_px(12.))
                                                         .text_color(p.text_faint)
                                                         .child(dir),
                                                 )
@@ -3522,7 +3527,7 @@ impl Workspace {
                                             .children(rel.map(|ts| {
                                                 div()
                                                     .flex_none()
-                                                    .text_size(px(11.))
+                                                    .text_size(p.ui_px(11.))
                                                     .text_color(p.text_faint)
                                                     .child(ts)
                                             }))
@@ -3531,7 +3536,7 @@ impl Workspace {
                                                     .flex_none()
                                                     .opacity(0.)
                                                     .group_hover(group, |style| style.opacity(1.))
-                                                    .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
+                                                    .child(Icon::new(Icons::ChevronRight).size(p.ui_px(14.)).text_color(p.text_faint)),
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_recent(path.clone(), window, cx)
@@ -3549,11 +3554,11 @@ impl Workspace {
                                                 .items_center()
                                                 .self_start()
                                                 .rounded(px(RADIUS_PILL))
-                                                .text_size(px(12.))
+                                                .text_size(p.ui_px(12.))
                                                 .text_color(p.text_faint)
                                                 .cursor_pointer()
                                                 .hover(move |style| style.bg(hover_more).text_color(p.text))
-                                                .child(Icon::new(Icons::Search).size(px(12.)).text_color(p.text_faint))
+                                                .child(Icon::new(Icons::Search).size(p.ui_px(12.)).text_color(p.text_faint))
                                                 .child(format!("+{overflow} more"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.toggle_palette(window, cx)
@@ -3922,7 +3927,7 @@ impl Workspace {
                         .px(px(12.))
                         .pt(px(if ix == 0 { 4. } else { 10. }))
                         .pb(px(3.))
-                        .text_size(px(11.))
+                        .text_size(p.ui_px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_faint)
                         .child(item.group)
@@ -3944,7 +3949,7 @@ impl Workspace {
                 h_flex()
                     .id(("palette-item", ix))
                     .flex_none()
-                    .h(px(38.))
+                    .h(p.ui_px(38.))
                     .px(px(12.))
                     .gap(px(10.))
                     .items_center()
@@ -3955,7 +3960,7 @@ impl Workspace {
                     .child(
                         Icon::new(item.icon)
                             .flex_none()
-                            .size(px(15.))
+                            .size(p.ui_px(15.))
                             .text_color(if is_selected { p.text } else { p.text_muted }),
                     )
                     .child(
@@ -3963,7 +3968,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(p.ui_px(13.))
                             .text_color(base_color)
                             .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM))
                             .child(label_el),
@@ -3976,7 +3981,7 @@ impl Workspace {
                                 .py(px(1.5))
                                 .rounded(px(RADIUS_PILL))
                                 .bg(p.ink(if p.dark { 0.08 } else { 0.06 }))
-                                .text_size(px(10.5))
+                                .text_size(p.ui_px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text_muted)
                                 .child("Open"),
@@ -3988,7 +3993,7 @@ impl Workspace {
                         } else {
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(p.ui_px(11.))
                                 .text_color(p.text_faint)
                                 .child(detail)
                                 .into_any_element()
@@ -4010,7 +4015,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_size(p.ui_px(13.))
                     .text_color(p.text_faint)
                     .child("No matching files, headings, or actions")
                     .into_any_element(),
@@ -4046,8 +4051,8 @@ impl Workspace {
                     div()
                         .id("command-palette")
                         .relative()
-                        .w(px(560.))
-                        .max_h(px(460.))
+                        .w(p.ui_px(560.))
+                        .max_h(p.ui_px(460.))
                         .max_w_full()
                         .rounded(px(RADIUS_DIALOG))
                         .occlude()
@@ -4056,24 +4061,24 @@ impl Workspace {
                         .child(
                             v_flex()
                                 .size_full()
-                                .max_h(px(460.))
+                                .max_h(p.ui_px(460.))
                                 .overflow_hidden()
                                 .rounded(px(RADIUS_DIALOG))
                                 .child(
                                     h_flex()
                                         .flex_none()
-                                        .h(px(56.))
+                                        .h(p.ui_px(56.))
                                         .px(px(16.))
                                         .gap(px(10.))
                                         .items_center()
                                         .border_b_1()
                                         .border_color(p.ink(if p.dark { 0.10 } else { 0.10 }))
-                                        .child(Icon::new(Icons::Search).flex_none().size(px(17.)).text_color(p.text_muted))
+                                        .child(Icon::new(Icons::Search).flex_none().size(p.ui_px(17.)).text_color(p.text_muted))
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .child(Input::new(&input).appearance(false).text_size(px(15.))),
+                                                .child(Input::new(&input).appearance(false).text_size(p.ui_px(15.))),
                                         )
                                         .child(
                                             div()
@@ -4099,7 +4104,7 @@ impl Workspace {
                                         .relative()
                                         .flex_1()
                                         .min_h_0()
-                                        .max_h(px(404.))
+                                        .max_h(p.ui_px(404.))
                                         .overflow_hidden()
                                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                             if this.palette_rail.set_list_hovered(*hovered) {
@@ -4709,16 +4714,32 @@ impl Render for Workspace {
         } else {
             body
         };
-        let rail = self.render_outline_rail(body_width, reserve, window, cx);
+        self.refresh_outline();
+        let margin = (f32::from(body_width) - reserve - p.content_width) / 2.0;
+        let rail_visible = self.doc.is_some()
+            && !self.outline.is_empty()
+            && margin >= outline::RAIL_ROOM + outline::RAIL_INSET;
+        let active = if rail_visible { self.active_outline_entry(cx) } else { None };
+        let entries_changed = self.outline_rev != self.last_synced_outline_rev;
+        let entries_snapshot = entries_changed.then(|| self.outline.clone());
+        if entries_changed {
+            self.last_synced_outline_rev = self.outline_rev;
+        }
+        let rail_entity = self.outline_rail.clone();
+        let outline_slice = entries_snapshot.as_deref().unwrap_or(&[]);
+        let _ = rail_entity.update(cx, |rail, cx| {
+            rail.sync(outline_slice, entries_changed, active, rail_visible, cx);
+        });
+        let rail = rail_visible.then(|| self.outline_rail.clone());
         // What covers the body's right edge, which wide tables stay clear
         // of: the outline rail in the sidebar layout, or the docked recents
         // card where it reaches past the body's reserve. A card on its way
         // out no longer counts: its spring takes a second or more to come
         // to rest after it has faded, and the tables would wait for that.
         let obstacle = if sidebar_layout {
-            if rail.is_some() { outline::RAIL_RIGHT_EXTENT } else { 0.0 }
+            if rail_visible { outline::RAIL_RIGHT_EXTENT } else { 0.0 }
         } else if recents.is_some() && self.recents_fits && self.recents_shown {
-            (RECENTS_CARD_WIDTH + RECENTS_CARD_INSET + RECENTS_CARD_GAP - reserve).max(0.0)
+            (p.ui_f32(RECENTS_CARD_WIDTH) + RECENTS_CARD_INSET + RECENTS_CARD_GAP - reserve).max(0.0)
         } else {
             0.0
         };
@@ -4785,7 +4806,7 @@ impl Render for Workspace {
                 .absolute()
                 .top_0()
                 .left(cluster_left)
-                .h(px(HEADER_HEIGHT))
+                .h(p.ui_px(HEADER_HEIGHT))
                 .items_center()
                 .gap(px(10.0))
                 .occlude()

@@ -123,7 +123,7 @@ impl Workspace {
                     .child(
                         Icon::new(Icons::FilePen)
                             .flex_none()
-                            .size(px(15.0))
+                            .size(p.ui_px(15.0))
                             .text_color(if is_current { p.on_secondary_container } else { p.text_muted }),
                     )
                     .child(
@@ -131,12 +131,12 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.0))
+                            .text_size(p.ui_px(13.0))
                             .text_color(if is_current { p.on_secondary_container } else { p.text })
                             .when(is_current, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .child(d.title.clone()),
                     )
-                    .child(div().flex_none().w(px(22.0)))
+                    .child(div().flex_none().w(p.ui_px(22.0)))
                     .managed_tooltip_at(Placement::Right, {
                         let modified = super::relative_time(d.modified);
                         move |window, cx| Tooltip::new(format!("Draft · {modified}")).build(window, cx)

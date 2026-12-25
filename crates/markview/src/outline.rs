@@ -15,14 +15,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::Workspace;
-use crate::motion::{self, MotionTarget};
+use crate::motion::{self, Animator, MotionTarget};
 use crate::settings::Layout;
 use crate::theme::{Palette, RADIUS_PILL, RADIUS_SHEET};
 
 /// Margin, beside the reading column, the rail needs before it shows.
-const RAIL_ROOM: f32 = 64.0;
+pub(super) const RAIL_ROOM: f32 = 64.0;
 /// The rail's distance from the body's edge.
-const RAIL_INSET: f32 = 20.0;
+pub(super) const RAIL_INSET: f32 = 20.0;
 /// How far into the body, from its right edge, the rail reaches when it
 /// sits there (its inset, padding and longest dash).
 pub(super) const RAIL_RIGHT_EXTENT: f32 = RAIL_INSET + 8.0 * 2.0 + 16.0;
@@ -74,6 +74,7 @@ impl Workspace {
                 }
                 self.outline = headings;
                 self.outline_source = text.to_string();
+                self.outline_rev = self.outline_rev.wrapping_add(1);
             }
             self.outline_source_meta = Some(meta);
         }
@@ -99,7 +100,7 @@ impl Workspace {
     }
 
     /// Jump to the `nth` heading.
-    fn reveal_outline_entry(&mut self, nth: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reveal_outline_entry(&mut self, nth: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.outline.get(nth).map(|entry| entry.start) else { return };
         if let Some(editor) = self.editor.clone() {
             let text = self.doc.as_ref().map(|doc| doc.text.clone()).unwrap_or_default();
@@ -107,39 +108,143 @@ impl Workspace {
         }
         cx.notify();
     }
+}
 
-    /// The rail, for a body `body_width` wide whose right `reserve` pixels
-    /// are taken by the recent files card. `None` with no headings, or when
-    /// the margin is too narrow.
-    pub(super) fn render_outline_rail(
+/// Standalone GPUI view for the outline rail and its hover popover.
+/// Isolating hover, row hover, and open/close animation frames here ensures
+/// interacting with the outline never re-renders `Workspace`.
+pub(super) struct OutlineRail {
+    entries: Vec<OutlineEntry>,
+    active: Option<usize>,
+    visible: bool,
+    hover: bool,
+    spatial: Animator,
+    effects: Animator,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl OutlineRail {
+    pub(super) fn new(workspace: WeakEntity<Workspace>) -> Self {
+        Self {
+            entries: Vec::new(),
+            active: None,
+            visible: false,
+            hover: false,
+            spatial: Animator::new(),
+            effects: Animator::new(),
+            workspace,
+        }
+    }
+
+    pub(super) fn sync(
         &mut self,
-        body_width: Pixels,
-        reserve: f32,
-        window: &Window,
+        entries: &[OutlineEntry],
+        entries_changed: bool,
+        active: Option<usize>,
+        visible: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.refresh_outline();
-        if self.doc.is_none() || self.outline.is_empty() {
-            return None;
+    ) {
+        let dirty = entries_changed || self.active != active || self.visible != visible;
+        if entries_changed {
+            self.entries = entries.to_vec();
+        }
+        self.active = active;
+        self.visible = visible;
+        if !visible {
+            self.hover = false;
+        }
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_active(&mut self, active: Option<usize>, cx: &mut Context<Self>) {
+        if self.active != active {
+            self.active = active;
+            cx.notify();
+        }
+    }
+
+    /// The outline list's rows, built inside `OutlineRail` so native `.hover(...)`
+    /// only notifies this entity.
+    fn outline_rows(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let entry_height = p.ui_px(ENTRY_HEIGHT);
+        let panel_padding = p.ui_px(PANEL_PADDING);
+        let min_level = self.entries.iter().map(|entry| entry.level).min().unwrap_or(1);
+        let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
+        let hover = if p.dark { hsla(0.0, 0.0, 1.0, 0.08) } else { hsla(0.0, 0.0, 0.0, 0.07) };
+        let active_glass = p.accent.opacity(if p.dark { 0.16 } else { 0.12 });
+        let active = self.active;
+        let rows: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(nth, entry)| {
+                let current = Some(nth) == active;
+                let d = depth(entry);
+                let (font_size, weight) = if d < 0.5 {
+                    (13.0, FontWeight::SEMIBOLD)
+                } else if d < 1.5 {
+                    (12.5, FontWeight::MEDIUM)
+                } else {
+                    (12.0, FontWeight::NORMAL)
+                };
+                let workspace = self.workspace.clone();
+                div()
+                    .id(("outline-entry", nth))
+                    .relative()
+                    .flex_none()
+                    .h(entry_height)
+                    .flex()
+                    .items_center()
+                    .pl(p.ui_px(10. + d * 12.))
+                    .pr(p.ui_px(10.))
+                    .rounded(px(RADIUS_PILL))
+                    .cursor_pointer()
+                    .text_size(p.ui_px(font_size))
+                    .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
+                    .text_color(if current { p.text } else { p.text_muted })
+                    .when(current, |this| this.bg(active_glass))
+                    .when(!current, |this| this.hover(move |s| s.bg(hover)))
+                    .child(div().truncate().child(entry.text.clone()))
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.reveal_outline_entry(nth, window, cx);
+                        });
+                    })
+            })
+            .collect();
+        v_flex()
+            .id("outline-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            // The list takes the wheel for itself: the document under it
+            // stays where it is. (Its own scrolling runs first.)
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .p(panel_padding)
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl Render for OutlineRail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.visible || self.entries.is_empty() {
+            return div().into_any_element();
         }
         let p = Palette::of(cx).clone();
-        let margin = (f32::from(body_width) - reserve - p.content_width) / 2.0;
-        if margin < RAIL_ROOM + RAIL_INSET {
-            self.outline_hover = false;
-            return None;
-        }
         let on_right = p.layout == Layout::Sidebar;
-        let active = self.active_outline_entry(cx);
+        let active = self.active;
         let reduced = motion::reduced_motion(cx);
-        let target = if self.outline_hover { 1.0 } else { 0.0 };
+        let target = if self.hover { 1.0 } else { 0.0 };
         // Separate spatial (slide/width, bouncy) and effects (opacity, critically damped) motion.
-        let spatial_frame = self.outline_spatial.sample(
+        let spatial_frame = self.spatial.sample(
             Motion::new(MotionTarget::default().x(target))
                 .initial(MotionTarget::default().x(0.0))
                 .transition(motion::spatial()),
             reduced,
         );
-        let effects_frame = self.outline_effects.sample(
+        let effects_frame = self.effects.sample(
             Motion::new(MotionTarget::default().opacity(target))
                 .initial(MotionTarget::default().opacity(0.0))
                 .transition(motion::effects()),
@@ -151,7 +256,7 @@ impl Workspace {
         let effects_settled = (raw_alpha - target).abs() <= 0.01;
         let reveal_spatial = if spatial_settled {
             if motion::is_animating(spatial_frame, reduced) {
-                let _ = self.outline_spatial.snap(MotionTarget::default().x(target));
+                let _ = self.spatial.snap(MotionTarget::default().x(target));
             }
             target
         } else {
@@ -159,7 +264,7 @@ impl Workspace {
         };
         let reveal_alpha = if effects_settled {
             if motion::is_animating(effects_frame, reduced) {
-                let _ = self.outline_effects.snap(MotionTarget::default().opacity(target));
+                let _ = self.effects.snap(MotionTarget::default().opacity(target));
             }
             target
         } else {
@@ -173,21 +278,24 @@ impl Workspace {
         }
 
         // The list stays up while it fades out, then the dashes return.
-        let panel_shown = self.outline_hover || reveal_alpha > 0.06;
+        let panel_shown = self.hover || reveal_alpha > 0.06;
+        let panel_width = p.ui_px(PANEL_WIDTH);
+        let entry_height = p.ui_f32(ENTRY_HEIGHT);
+        let panel_padding = p.ui_f32(PANEL_PADDING);
         let content = if panel_shown {
             // Render outline rows directly (without `HoverList`'s cached
             // `FrozenRows`) so native GPUI `.hover(...)` stays live immediately
             // after clicking a heading and teleporting, with zero cache desync.
             let max_h = window.viewport_size().height * 0.7;
-            let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING).min(max_h);
-            let rows = self.outline_rows(active, cx);
+            let rows_h = px(self.entries.len() as f32 * entry_height + 2. * panel_padding).min(max_h);
+            let rows = self.outline_rows(&p, cx);
             let shift = (1.0 - reveal_spatial) * 6.0;
             div()
                 .id("outline-panel")
                 .relative()
                 .opacity(reveal_alpha)
                 .map(|this| if on_right { this.mr(px(-shift)) } else { this.ml(px(-shift)) })
-                .w(px(PANEL_WIDTH))
+                .w(panel_width)
                 .h(rows_h)
                 .rounded(px(RADIUS_SHEET))
                 .child(crate::liquid_glass::glass_menu_backdrop(RADIUS_SHEET, p.dark, reveal_alpha))
@@ -207,18 +315,18 @@ impl Workspace {
             // elements, the run (up to ~100) was laid out and painted again
             // with every frame the window drew.
             let room = f32::from(window.viewport_size().height) * 0.7 - 16.;
-            let count = self.outline.len() as f32;
+            let count = self.entries.len() as f32;
             let gap = ((room - count * 2.) / count.max(1.)).clamp(3., 9.);
             let fits = (room / (2. + gap)).floor().max(1.) as usize;
-            let shown = if self.outline.len() > fits {
+            let shown = if self.entries.len() > fits {
                 let centre = active.unwrap_or(0);
-                let start = centre.saturating_sub(fits / 2).min(self.outline.len() - fits);
+                let start = centre.saturating_sub(fits / 2).min(self.entries.len() - fits);
                 start..start + fits
             } else {
-                0..self.outline.len()
+                0..self.entries.len()
             };
-            let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
-            let dashes: Vec<(f32, Hsla)> = self.outline[shown.clone()]
+            let min_level = self.entries.iter().map(|entry| entry.level).min().unwrap_or(1);
+            let dashes: Vec<(f32, Hsla)> = self.entries[shown.clone()]
                 .iter()
                 .enumerate()
                 .map(|(i, entry)| {
@@ -251,93 +359,39 @@ impl Workspace {
             .into_any_element()
         };
 
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .map(|this| if on_right { this.right_0() } else { this.left_0() })
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .id("outline-rail")
-                        .occlude()
-                        .min_w(px(56.0))
-                        .min_h(px(140.0))
-                        .py(px(28.0))
-                        .flex()
-                        .items_center()
-                        .map(|this| {
-                            if on_right {
-                                this.justify_end().pr(px(RAIL_INSET)).pl(px(12.0))
-                            } else {
-                                this.justify_start().pl(px(RAIL_INSET)).pr(px(12.0))
-                            }
-                        })
-                        .when(!panel_shown, |this| this.cursor_pointer())
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if this.outline_hover != *hovered {
-                                this.outline_hover = *hovered;
-                                cx.notify();
-                            }
-                        }))
-                        .child(content),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The outline list's rows, built inside its hover-cheap list.
-    fn outline_rows(&mut self, active: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(cx).clone();
-        let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
-        let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
-        let hover = if p.dark { hsla(0.0, 0.0, 1.0, 0.08) } else { hsla(0.0, 0.0, 0.0, 0.07) };
-        let active_glass = p.accent.opacity(if p.dark { 0.16 } else { 0.12 });
-        let rows: Vec<_> = self
-            .outline
-            .iter()
-            .enumerate()
-            .map(|(nth, entry)| {
-                let current = Some(nth) == active;
-                let d = depth(entry);
-                let (font_size, weight) = if d < 0.5 {
-                    (13.0, FontWeight::SEMIBOLD)
-                } else if d < 1.5 {
-                    (12.5, FontWeight::MEDIUM)
-                } else {
-                    (12.0, FontWeight::NORMAL)
-                };
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .map(|this| if on_right { this.right_0() } else { this.left_0() })
+            .flex()
+            .items_center()
+            .child(
                 div()
-                    .id(("outline-entry", nth))
-                    .relative()
-                    .flex_none()
-                    .h(px(ENTRY_HEIGHT))
+                    .id("outline-rail")
+                    .occlude()
+                    .min_w(px(56.0))
+                    .min_h(px(140.0))
+                    .py(px(28.0))
                     .flex()
                     .items_center()
-                    .pl(px(10. + d * 12.))
-                    .pr(px(10.))
-                    .rounded(px(RADIUS_PILL))
-                    .cursor_pointer()
-                    .text_size(px(font_size))
-                    .font_weight(if current { FontWeight::SEMIBOLD } else { weight })
-                    .text_color(if current { p.text } else { p.text_muted })
-                    .when(current, |this| this.bg(active_glass))
-                    .when(!current, |this| this.hover(move |s| s.bg(hover)))
-                    .child(div().truncate().child(entry.text.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))
-            })
-            .collect();
-        v_flex()
-            .id("outline-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            // The list takes the wheel for itself: the document under it
-            // stays where it is. (Its own scrolling runs first.)
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .p(px(PANEL_PADDING))
-            .children(rows)
+                    .map(|this| {
+                        if on_right {
+                            this.justify_end().pr(px(RAIL_INSET)).pl(px(12.0))
+                        } else {
+                            this.justify_start().pl(px(RAIL_INSET)).pr(px(12.0))
+                        }
+                    })
+                    .when(!panel_shown, |this| this.cursor_pointer())
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.hover != *hovered {
+                            this.hover = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .child(content),
+            )
             .into_any_element()
     }
 }

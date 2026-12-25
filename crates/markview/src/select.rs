@@ -189,34 +189,34 @@ impl Select {
 
     // -- Geometry -------------------------------------------------------------
 
-    fn entry_height(entry: &Entry) -> f32 {
+    fn entry_height(entry: &Entry, scale: f32) -> f32 {
         match entry {
-            Entry::Header(_) => HEADER_HEIGHT,
-            Entry::Separator => SEPARATOR_HEIGHT,
-            Entry::Option(_) => ROW_HEIGHT,
+            Entry::Header(_) => HEADER_HEIGHT * scale,
+            Entry::Separator => SEPARATOR_HEIGHT * scale,
+            Entry::Option(_) => ROW_HEIGHT * scale,
         }
     }
 
     /// The list's content height, padding included.
-    fn content_height(&self) -> f32 {
-        PAD * 2.0 + self.entries.iter().map(Self::entry_height).sum::<f32>()
+    fn content_height(&self, scale: f32) -> f32 {
+        PAD * scale * 2.0 + self.entries.iter().map(|e| Self::entry_height(e, scale)).sum::<f32>()
     }
 
     /// The top of option `ix`'s row, from the list's top.
-    fn row_top(&self, ix: usize) -> f32 {
-        let mut y = PAD;
+    fn row_top(&self, ix: usize, scale: f32) -> f32 {
+        let mut y = PAD * scale;
         for entry in &self.entries {
             if matches!(entry, Entry::Option(i) if *i == ix) {
                 return y;
             }
-            y += Self::entry_height(entry);
+            y += Self::entry_height(entry, scale);
         }
         y
     }
 
     // -- Behaviour ----------------------------------------------------------
 
-    fn open(&mut self, reduced: bool, cx: &mut Context<Self>) {
+    fn open(&mut self, reduced: bool, scale: f32, cx: &mut Context<Self>) {
         if self.open && self.closing.is_none() {
             return;
         }
@@ -227,7 +227,7 @@ impl Select {
         self.opened_at = Instant::now();
         self.highlight = self.current;
         self.opened_with = self.current;
-        self.plate.snap(self.row_top(self.current));
+        self.plate.snap(self.row_top(self.current, scale));
         self.reveal.snap(if reduced { 1.0 } else { 0.0 });
         cx.notify();
     }
@@ -262,14 +262,16 @@ impl Select {
 
     fn on_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
-            return self.open(Palette::of(cx).reduce_motion, cx);
+            let p = Palette::of(cx);
+            return self.open(p.reduce_motion, p.ui_scale(), cx);
         }
         self.move_highlight(self.highlight.saturating_sub(1), cx);
     }
 
     fn on_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
-            return self.open(Palette::of(cx).reduce_motion, cx);
+            let p = Palette::of(cx);
+            return self.open(p.reduce_motion, p.ui_scale(), cx);
         }
         self.move_highlight(self.highlight + 1, cx);
     }
@@ -290,7 +292,8 @@ impl Select {
         if self.open {
             self.pick(self.highlight, cx);
         } else {
-            self.open(Palette::of(cx).reduce_motion, cx);
+            let p = Palette::of(cx);
+            self.open(p.reduce_motion, p.ui_scale(), cx);
         }
     }
 
@@ -362,8 +365,8 @@ impl Select {
             .collect();
     }
 
-    fn text_size_of(&self, ix: usize) -> f32 {
-        self.optical.get(ix).copied().unwrap_or(TEXT_SIZE)
+    fn text_size_of(&self, ix: usize, scale: f32) -> f32 {
+        self.optical.get(ix).copied().unwrap_or(TEXT_SIZE) * scale
     }
 
     fn measure_text_width(text: &SharedString, family: &SharedString, size: f32, weight: FontWeight, window: &Window) -> f32 {
@@ -382,16 +385,16 @@ impl Select {
             .as_f32()
     }
 
-    fn max_choice_width(&self, ui_family: &SharedString, window: &Window) -> f32 {
+    fn max_choice_width(&self, ui_family: &SharedString, scale: f32, window: &Window) -> f32 {
         self.choices
             .iter()
             .enumerate()
             .map(|(ix, c)| {
                 let family = c.family.as_ref().unwrap_or(ui_family);
-                let size = self.text_size_of(ix) + 0.5;
+                let size = self.text_size_of(ix, scale) + 0.5 * scale;
                 let name_w = Self::measure_text_width(&c.name, family, size, FontWeight::NORMAL, window);
                 let tag_w = match c.tag.as_ref() {
-                    Some(tag) => CHECK_GAP + Self::measure_text_width(tag, ui_family, 11.0, FontWeight::MEDIUM, window),
+                    Some(tag) => CHECK_GAP * scale + Self::measure_text_width(tag, ui_family, 11.0 * scale, FontWeight::MEDIUM, window),
                     None => 0.0,
                 };
                 name_w + tag_w
@@ -404,6 +407,19 @@ impl Select {
             return None;
         }
         let p = Palette::of(cx).clone();
+        let k = p.ui_scale();
+        let trigger_height = p.ui_f32(TRIGGER_HEIGHT);
+        let trigger_pad_x = p.ui_f32(TRIGGER_PAD_X);
+        let pad = p.ui_f32(PAD);
+        let row_height = p.ui_f32(ROW_HEIGHT);
+        let header_height = p.ui_f32(HEADER_HEIGHT);
+        let separator_height = p.ui_f32(SEPARATOR_HEIGHT);
+        let row_radius = p.ui_f32(ROW_RADIUS);
+        let scroll_inset_y_base = p.ui_f32(SCROLL_INSET_Y);
+        let row_pad_x = p.ui_f32(ROW_PAD_X);
+        let check_column = p.ui_f32(CHECK_COLUMN);
+        let check_gap = p.ui_f32(CHECK_GAP);
+        let name_x = pad + row_pad_x;
         let reduced = p.reduce_motion;
         let now = Instant::now();
 
@@ -451,34 +467,34 @@ impl Select {
             gpui_kit::Decorations::Server => gpui_kit::Edges::all(px(0.0)),
         };
         let min_x = csd_pad.left.as_f32() + WINDOW_MARGIN;
-        let max_x = (viewport.width.as_f32() - csd_pad.right.as_f32() - WINDOW_MARGIN).max(min_x + 220.0);
+        let max_x = (viewport.width.as_f32() - csd_pad.right.as_f32() - WINDOW_MARGIN).max(min_x + 220.0 * k);
         let min_y = csd_pad.top.as_f32() + WINDOW_MARGIN;
-        let max_y = (viewport.height.as_f32() - csd_pad.bottom.as_f32() - WINDOW_MARGIN).max(min_y + ROW_HEIGHT * 3.0);
-        let avail_w = (max_x - min_x).max(220.0);
-        let avail_h = (max_y - min_y).max(ROW_HEIGHT * 3.0);
+        let max_y = (viewport.height.as_f32() - csd_pad.bottom.as_f32() - WINDOW_MARGIN).max(min_y + row_height * 3.0);
+        let avail_w = (max_x - min_x).max(220.0 * k);
+        let avail_h = (max_y - min_y).max(row_height * 3.0);
 
-        let content_h = self.content_height();
-        let max_h = avail_h.min(420.0).max(ROW_HEIGHT * 3.0);
+        let content_h = self.content_height(k);
+        let max_h = avail_h.min(420.0 * k).max(row_height * 3.0);
         let panel_h = content_h.min(max_h);
         let scrolls = content_h > panel_h + 0.5;
-        let measured_panel_w = NAME_X + widest_row + ROW_PAD_X + PAD + 8.0;
-        let trigger_panel_w = trigger.size.width.as_f32() + (NAME_X - TRIGGER_PAD_X) + 14.0;
-        let width = measured_panel_w.max(trigger_panel_w).max(200.0).min(avail_w);
-        let current_top = self.row_top(self.opened_with) + if scrolls { SCROLL_INSET_Y - PAD } else { 0.0 };
-        let mut left = trigger.origin.x.as_f32() + TRIGGER_PAD_X - NAME_X;
+        let measured_panel_w = name_x + widest_row + row_pad_x + pad + p.ui_f32(8.0);
+        let trigger_panel_w = trigger.size.width.as_f32() + (name_x - trigger_pad_x) + p.ui_f32(14.0);
+        let width = measured_panel_w.max(trigger_panel_w).max(200.0 * k).min(avail_w);
+        let current_top = self.row_top(self.opened_with, k) + if scrolls { scroll_inset_y_base - pad } else { 0.0 };
+        let mut left = trigger.origin.x.as_f32() + trigger_pad_x - name_x;
         left = left.clamp(min_x, (max_x - width).max(min_x));
-        let wanted_top = trigger.origin.y.as_f32() + (TRIGGER_HEIGHT - ROW_HEIGHT) / 2.0 - current_top;
+        let wanted_top = trigger.origin.y.as_f32() + (trigger_height - row_height) / 2.0 - current_top;
         let top = wanted_top.clamp(min_y, (max_y - panel_h).max(min_y));
 
         // The unfold: a band around the chosen row opening up and down to the
         // whole list (for both scrolling and non-scrolling lists). Clamp spring
         // overshoot so height never spills past panel_h.
         let reveal_clamped = reveal.clamp(0.0, 1.0);
-        let row_at = current_top.clamp(0.0, (panel_h - ROW_HEIGHT).max(0.0));
+        let row_at = current_top.clamp(0.0, (panel_h - row_height).max(0.0));
         let lerp = |a: f32, b: f32| a + (b - a) * reveal_clamped;
         let (clip_top, clip_bottom) = (
             lerp(row_at, 0.0).max(0.0),
-            lerp(row_at + ROW_HEIGHT, panel_h).min(panel_h),
+            lerp(row_at + row_height, panel_h).min(panel_h),
         );
         let panel_height = (clip_bottom - clip_top).max(0.0);
         let panel_radius = PANEL_RADIUS.min(panel_height * 0.5);
@@ -493,18 +509,18 @@ impl Select {
 
         let mut rows: Vec<AnyElement> = Vec::new();
         if !scrolls {
-            rows.push(div().flex_none().h(px(PAD)).into_any_element());
+            rows.push(div().flex_none().h(px(pad)).into_any_element());
         }
         for entry in &self.entries {
             match entry {
                 Entry::Header(label) => rows.push(
                     div()
                         .flex_none()
-                        .h(px(HEADER_HEIGHT))
-                        .pl(px(NAME_X))
-                        .pt(px(10.0))
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
+                        .h(px(header_height))
+                        .pl(px(name_x))
+                        .pt(p.ui_px(10.0))
+                        .text_size(p.ui_px(11.0))
+                        .line_height(p.ui_px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_faint)
                         .child(label.clone())
@@ -513,10 +529,10 @@ impl Select {
                 Entry::Separator => rows.push(
                     div()
                         .flex_none()
-                        .h(px(SEPARATOR_HEIGHT))
+                        .h(px(separator_height))
                         .flex()
                         .items_center()
-                        .px(px(PAD + ROW_PAD_X))
+                        .px(px(pad + row_pad_x))
                         .child(div().w_full().h(px(1.0)).bg(hairline))
                         .into_any_element(),
                 ),
@@ -527,7 +543,7 @@ impl Select {
                     let fg = p.text;
                     let quiet = p.text_faint;
                     let check = p.text;
-                    let size = self.text_size_of(ix);
+                    let size = self.text_size_of(ix, k);
                     rows.push(
                         h_flex()
                             .id(SharedString::from(format!("{}-option-{ix}", self.id)))
@@ -535,11 +551,11 @@ impl Select {
                             .aria_label(choice.name.clone())
                             .aria_selected(ix == self.current)
                             .flex_none()
-                            .h(px(ROW_HEIGHT))
-                            .mx(px(PAD))
-                            .px(px(ROW_PAD_X))
-                            .gap(px(CHECK_GAP))
-                            .rounded(px(ROW_RADIUS))
+                            .h(px(row_height))
+                            .mx(px(pad))
+                            .px(px(row_pad_x))
+                            .gap(px(check_gap))
+                            .rounded(px(row_radius))
                             .when(highlighted, |el| el.bg(glass_hover))
                             .items_center()
                             .child(
@@ -556,7 +572,7 @@ impl Select {
                                 el.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.0))
+                                        .text_size(p.ui_px(11.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(quiet)
                                         .child(tag),
@@ -564,7 +580,7 @@ impl Select {
                             })
                             .child(
                                 div()
-                                    .w(px(CHECK_COLUMN))
+                                    .w(px(check_column))
                                     .flex_none()
                                     .flex()
                                     .items_center()
@@ -572,7 +588,7 @@ impl Select {
                                     .when(ix == self.current, |el| {
                                         el.child(
                                             Icon::new(Icons::Check)
-                                                .size(px(15.0))
+                                                .size(p.ui_px(15.0))
                                                 .text_color(check),
                                         )
                                     }),
@@ -597,11 +613,11 @@ impl Select {
             }
         }
         if !scrolls {
-            rows.push(div().flex_none().h(px(PAD)).into_any_element());
+            rows.push(div().flex_none().h(px(pad)).into_any_element());
         }
 
-        let scroll_viewport_h = (panel_h - SCROLL_INSET_Y * 2.0).max(0.0);
-        let scroll_inset_y = SCROLL_INSET_Y.min(panel_height * 0.5);
+        let scroll_viewport_h = (panel_h - scroll_inset_y_base * 2.0).max(0.0);
+        let scroll_inset_y = scroll_inset_y_base.min(panel_height * 0.5);
         let trigger_bounds = self.trigger.clone();
         let list = div()
             .id(SharedString::from(format!("{}-list", self.id)))
@@ -661,17 +677,20 @@ impl Select {
 impl Render for Select {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
+        let k = p.ui_scale();
+        let trigger_height = p.ui_f32(TRIGGER_HEIGHT);
+        let trigger_pad_x = p.ui_f32(TRIGGER_PAD_X);
         let choice = self.choices.get(self.current).cloned();
         let focused = self.focus.is_focused(window);
         let ring = focused && window.last_input_was_keyboard();
         let open = self.open && self.closing.is_none();
         let trigger_bounds = self.trigger.clone();
         self.measure_optical(&p.font_sans, window);
-        let widest_row = self.max_choice_width(&p.font_sans, window);
-        let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0);
-        let trigger_width = (widest_row + TRIGGER_PAD_X + 10.0 + 14.0 + 10.0 + 4.0)
+        let widest_row = self.max_choice_width(&p.font_sans, k, window);
+        let max_trigger_w = (window.viewport_size().width.as_f32() * 0.45).max(200.0 * k);
+        let trigger_width = (widest_row + trigger_pad_x + p.ui_f32(10.0) + p.ui_f32(14.0) + p.ui_f32(10.0) + p.ui_f32(4.0))
             .ceil()
-            .clamp(180.0, max_trigger_w);
+            .clamp(180.0 * k, max_trigger_w);
         let trigger_radius = TRIGGER_RADIUS;
         let panel = self.render_panel(widest_row, window, cx);
 
@@ -699,10 +718,10 @@ impl Render for Select {
                     .on_action(cx.listener(Self::on_cancel))
                     .on_key_down(cx.listener(Self::on_key))
                     .w(px(trigger_width))
-                    .h(px(TRIGGER_HEIGHT))
-                    .pl(px(TRIGGER_PAD_X))
-                    .pr(px(10.0))
-                    .gap(px(10.0))
+                    .h(px(trigger_height))
+                    .pl(px(trigger_pad_x))
+                    .pr(p.ui_px(10.0))
+                    .gap(p.ui_px(10.0))
                     .rounded(px(trigger_radius))
                     .cursor_pointer()
                     .child(crate::liquid_glass::glass_icon_button_backdrop(p.dark))
@@ -711,14 +730,14 @@ impl Render for Select {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(self.text_size_of(self.current)))
+                            .text_size(px(self.text_size_of(self.current, k)))
                             .text_color(p.text)
                             .when_some(choice.as_ref().and_then(|c| c.family.clone()), |el, f| el.font_family(f))
                             .when_some(choice.as_ref().map(|c| c.name.clone()), |el, name| el.child(name)),
                     )
                     .child(
                         Icon::new(Icons::ChevronsUpDown)
-                            .size(px(14.0))
+                            .size(p.ui_px(14.0))
                             .text_color(p.text.opacity(0.72)),
                     )
                     .on_mouse_down(
@@ -728,7 +747,8 @@ impl Render for Select {
                             if this.open && this.closing.is_none() {
                                 this.close(cx);
                             } else {
-                                this.open(Palette::of(cx).reduce_motion, cx);
+                                let p = Palette::of(cx);
+                                this.open(p.reduce_motion, p.ui_scale(), cx);
                             }
                         }),
                     )

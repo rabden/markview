@@ -98,21 +98,21 @@ impl super::view::NotionEditor {
         let p = crate::theme::Palette::current(cx);
         let toolbar = div()
             .relative()
-            .h(px(38.))
+            .h(p.ui_px(38.))
             .rounded_full()
-            .child(crate::liquid_glass::glass_popover_backdrop(19.0, p.dark))
+            .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(19.0), p.dark))
             .text_color(p.text)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.))
-            .px(px(5.))
+            .gap(p.ui_px(2.))
+            .px(p.ui_px(5.))
             .children(turn_into.map(|el| {
                 div()
-                    .h(px(28.))
+                    .h(p.ui_px(28.))
                     .flex()
                     .items_center()
-                    .rounded(px(7.0))
+                    .rounded(p.ui_px(7.0))
                     .text_color(p.text)
                     .child(el)
             }))
@@ -140,7 +140,7 @@ impl super::view::NotionEditor {
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
                     ui::toolbar_button("comment", false, cx)
-                        .child(ui::icon("message-square-plus", px(15.), p.text.opacity(0.85)))
+                        .child(ui::icon("message-square-plus", p.ui_px(15.), p.text.opacity(0.85)))
                         .managed_tooltip_at(Placement::Top, |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Comment").build(window, cx)
                         })
@@ -153,16 +153,16 @@ impl super::view::NotionEditor {
                 this.child(toolbar_separator(cx))
                     .child(
                         div()
-                            .h(px(28.))
+                            .h(p.ui_px(28.))
                             .flex()
                             .items_center()
-                            .rounded(px(7.0))
+                            .rounded(p.ui_px(7.0))
                             .text_color(p.text)
                             .child(self.render_more_menu(&focus, cx)),
                     )
             })));
 
-        let toolbar_offset = if in_cell { px(14.) } else { px(10.) };
+        let toolbar_offset = if in_cell { p.ui_px(14.) } else { p.ui_px(10.) };
         let placement = if selection_bounds.top() < px(172.) {
             gpui_kit::base::Placement::Bottom
         } else {
@@ -174,7 +174,7 @@ impl super::view::NotionEditor {
                     .placement(placement)
                     .align(gpui_kit::base::Align::Start)
                     .offset(toolbar_offset)
-                    .margin(cx.editor_theme().rems(0.5))
+                    .margin(cx.editor_theme().ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in("toolbar-enter", div().child(toolbar), 4., cx))
                     // markview: note where the toolbar is, so a press on it
@@ -251,7 +251,7 @@ impl super::view::NotionEditor {
             p.text.opacity(0.85)
         };
         ui::toolbar_button(SharedString::from(format!("mark-{icon}")), active, cx)
-            .child(ui::icon(icon, px(15.), fg))
+            .child(ui::icon(icon, p.ui_px(15.), fg))
             .managed_tooltip_at(Placement::Top, move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
             })
@@ -285,11 +285,11 @@ impl super::view::NotionEditor {
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(4.))
-                        .pl(px(10.))
-                        .pr(px(7.))
+                        .gap(p.ui_px(4.))
+                        .pl(p.ui_px(10.))
+                        .pr(p.ui_px(7.))
                         .child(label)
-                        .child(ui::icon("chevron-down", px(13.), p.text.opacity(0.65))),
+                        .child(ui::icon("chevron-down", p.ui_px(13.), p.text.opacity(0.65))),
                 )
                 .dropdown_menu(move |menu, _window, _cx| {
                     super::turn_into::menu_items(menu, editor.clone(), &targets)
@@ -372,7 +372,7 @@ impl super::view::NotionEditor {
             p.text.opacity(0.85)
         };
         ui::toolbar_button("link", active, cx)
-            .child(ui::icon("link", px(15.), fg))
+            .child(ui::icon("link", p.ui_px(15.), fg))
             .managed_tooltip_at(Placement::Top, |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Link").build(window, cx)
             })
@@ -394,7 +394,7 @@ impl super::view::NotionEditor {
                 p.text.opacity(0.85)
             };
             return ui::toolbar_button("highlight", active, cx)
-                .child(ui::icon("highlighter", px(15.), fg))
+                .child(ui::icon("highlighter", p.ui_px(15.), fg))
                 .managed_tooltip_at(Placement::Top, |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("Highlight").build(window, cx)
                 })
@@ -402,7 +402,7 @@ impl super::view::NotionEditor {
                 .into_any_element();
         }
         toolbar_pill_wrap(&p)
-            .size(px(28.))
+            .size(p.ui_px(28.))
             .flex()
             .items_center()
             .justify_center()
@@ -535,7 +535,7 @@ impl super::view::NotionEditor {
             .read(cx)
             .range_to_bounds(&editor.range)?;
         let theme = cx.editor_theme().clone();
-        let position = bounds.origin + Point::new(px(0.), -theme.rems(0.5));
+        let position = bounds.origin + Point::new(px(0.), -theme.ui_rems(0.5));
         let has_link = !editor.input.read(cx).value().is_empty();
 
         let p = crate::theme::Palette::current(cx);
@@ -543,12 +543,12 @@ impl super::view::NotionEditor {
             .flex()
             .flex_row()
             .items_center()
-            .gap(theme.rems(0.25))
-            .p(theme.rems(0.375))
+            .gap(theme.ui_rems(0.25))
+            .p(theme.ui_rems(0.375))
             // markview: the card is the field, as in Notion and Safari's
             // address bar: a link glyph, then bare text, no box inside the
             // box. Apply lights up in the accent once there is a link.
-            .pl(theme.rems(0.625))
+            .pl(theme.ui_rems(0.625))
             .child(ui::icon(
                 "link",
                 theme.ui_text_size,
@@ -558,7 +558,7 @@ impl super::view::NotionEditor {
                 Input::new(&editor.input)
                     .id("link-input")
                     .appearance(false)
-                    .w(theme.rems(15.5)),
+                    .w(theme.ui_rems(15.5)),
             )
             .child(
                 Button::new("apply-link")
@@ -595,7 +595,7 @@ impl super::view::NotionEditor {
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::BottomLeft, position)
-                    .margin(theme.rems(0.5))
+                    .margin(theme.ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in("link-editor-enter", div().child(card), 4., cx)),
             )
@@ -612,8 +612,8 @@ fn separator(cx: &App) -> impl IntoElement {
         // A hairline is a device boundary, not a spacing value: it stays one
         // pixel however the document is scaled.
         .w(px(1.))
-        .h(theme.rems(1.125))
-        .mx(theme.rems(0.125))
+        .h(theme.ui_rems(1.125))
+        .mx(theme.ui_rems(0.125))
         .bg(p.border.opacity(0.65))
 }
 
@@ -621,8 +621,8 @@ fn toolbar_separator(cx: &App) -> impl IntoElement {
     let p = crate::theme::Palette::current(cx);
     div()
         .w(px(1.))
-        .h(px(16.))
-        .mx(px(3.))
+        .h(p.ui_px(16.))
+        .mx(p.ui_px(3.))
         .bg(p.border.opacity(0.55))
 }
 
@@ -637,8 +637,8 @@ fn toolbar_ghost_variant(p: &crate::theme::Palette, cx: &App) -> ButtonCustomVar
 
 fn toolbar_pill_wrap(p: &crate::theme::Palette) -> gpui_kit::Div {
     div()
-        .h(px(28.))
-        .rounded(px(7.0))
+        .h(p.ui_px(28.))
+        .rounded(p.ui_px(7.0))
         .text_color(p.text)
 }
 
@@ -646,10 +646,10 @@ fn toolbar_pill_wrap(p: &crate::theme::Palette) -> gpui_kit::Div {
 fn swatch_row(label: &'static str, color: gpui_kit::Hsla, cx: &App) -> gpui_kit::Div {
     let theme = cx.editor_theme();
     h_flex()
-        .gap(theme.rems(0.5))
+        .gap(theme.ui_rems(0.5))
         .child(
             div()
-                .size(theme.rems(0.875))
+                .size(theme.ui_rems(0.875))
                 .rounded(theme.radius_sm)
                 .bg(color),
         )

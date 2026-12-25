@@ -115,6 +115,7 @@ impl Render for Tooltip {
         // foreground tokens in both dark and light modes, with a subtle
         // hairline border and generous padding.
         let theme = cx.theme();
+        let scale = (f32::from(theme.font_size) / 14.0).clamp(0.75, 1.5);
         let dark = theme.is_dark();
         let surface = theme.popover;
         let fg = theme.popover_foreground;
@@ -142,13 +143,13 @@ impl Render for Tooltip {
                 .shadow(shadow)
                 .rounded(px(8.0))
                 .justify_between()
-                .min_h(px(26.))
-                .py(px(5.0))
-                .pl(px(10.0))
-                .pr(px(if key_binding.is_some() { 6.0 } else { 10.0 }))
-                .text_size(px(12.0))
-                .line_height(px(16.))
-                .gap(px(8.))
+                .min_h(px(26. * scale))
+                .py(px(5.0 * scale))
+                .pl(px(10.0 * scale))
+                .pr(px(if key_binding.is_some() { 6.0 } else { 10.0 } * scale))
+                .text_size(px(12.0 * scale))
+                .line_height(px(16. * scale))
+                .gap(px(8. * scale))
                 .refine_style(&self.style)
                 .map(|this| {
                     this.child(div().map(|this| match self.content {
@@ -160,19 +161,19 @@ impl Render for Tooltip {
                     this.child(
                         h_flex()
                             .flex_shrink_0()
-                            .gap(px(3.))
+                            .gap(px(3. * scale))
                             .children(kbd.keys().into_iter().map(|key| {
                                 div()
-                                    .h(px(18.))
-                                    .min_w(px(18.))
-                                    .px(px(5.))
+                                    .h(px(18. * scale))
+                                    .min_w(px(18. * scale))
+                                    .px(px(5. * scale))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(5.))
                                     .bg(fg.opacity(0.09))
-                                    .text_size(px(11.))
-                                    .line_height(px(18.))
+                                    .text_size(px(11. * scale))
+                                    .line_height(px(18. * scale))
                                     .text_color(fg.opacity(0.72))
                                     .child(key)
                             })),

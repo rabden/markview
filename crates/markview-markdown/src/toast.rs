@@ -132,6 +132,25 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
         .bare(true)
         .content(move |note, window, cx| {
             let p = Palette::current(cx);
+            let max_width = p.ui_f32(MAX_WIDTH);
+            let text_size = p.ui_f32(TEXT_SIZE);
+            let line_height = p.ui_f32(LINE_HEIGHT);
+            let icon_disc_size = p.ui_f32(ICON_DISC_SIZE);
+            let icon_size = p.ui_f32(ICON_SIZE);
+            let close_glyph = p.ui_f32(CLOSE_GLYPH);
+            let inset = p.ui_f32(INSET);
+            let gap = p.ui_f32(GAP);
+            let height = inset * 2.0 + icon_disc_size;
+            let beside = inset + icon_disc_size + gap;
+            let open_pad_x = p.ui_f32(OPEN_PAD_X);
+            let open_text_top = height - p.ui_f32(4.0);
+            let open_pad_bottom = p.ui_f32(OPEN_PAD_BOTTOM);
+            let radius_closed = height / 2.0;
+            let open_radius = p.ui_f32(OPEN_RADIUS);
+            let header_text_size = p.ui_f32(12.0);
+            let chevron_slot = p.ui_f32(12.0);
+            let chevron_gap = p.ui_f32(14.0);
+            let chevron_icon = p.ui_f32(11.0);
             let font = Font {
                 family: p.font_sans.clone(),
                 weight: FontWeight::MEDIUM,
@@ -149,25 +168,25 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
             // The one-line capsule fits its message, up to the cap.
             let text_w = window
                 .text_system()
-                .shape_line(one_line.clone(), px(TEXT_SIZE), &[run(one_line.len())], None)
+                .shape_line(one_line.clone(), px(text_size), &[run(one_line.len())], None)
                 .width
                 .as_f32()
                 .ceil()
                 + 1.0;
-            let cut = BESIDE * 2.0 + text_w > MAX_WIDTH;
-            let chevron_w = if cut { 16.0 } else { 0.0 };
-            let closed_w = (BESIDE * 2.0 + text_w).min(MAX_WIDTH);
-            let line_w = closed_w - BESIDE * 2.0 - chevron_w;
+            let cut = beside * 2.0 + text_w > max_width;
+            let chevron_w = if cut { p.ui_f32(16.0) } else { 0.0 };
+            let closed_w = (beside * 2.0 + text_w).min(max_width);
+            let line_w = closed_w - beside * 2.0 - chevron_w;
 
             // Opened: the full message wrapped across the card.
-            let open_text_w = MAX_WIDTH - OPEN_PAD_X * 2.0;
+            let open_text_w = max_width - open_pad_x * 2.0;
             let lines: usize = window
                 .text_system()
-                .shape_text(message.clone(), px(TEXT_SIZE), &[run(message.len())], Some(px(open_text_w)), None)
+                .shape_text(message.clone(), px(text_size), &[run(message.len())], Some(px(open_text_w)), None)
                 .map(|lines| lines.iter().map(|l| 1 + l.wrap_boundaries().len()).sum())
                 .unwrap_or(1)
                 .max(1);
-            let open_h = OPEN_TEXT_TOP + lines as f32 * LINE_HEIGHT + OPEN_PAD_BOTTOM;
+            let open_h = open_text_top + lines as f32 * line_height + open_pad_bottom;
 
             let t = {
                 let mut s = state.borrow_mut();
@@ -193,9 +212,9 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 Kind::Warning => (IconName::TriangleAlert, p.warning),
                 Kind::Error => (IconName::CircleX, p.danger),
             };
-            let card_w = lerp(closed_w, MAX_WIDTH).max(HEIGHT);
-            let card_h = lerp(HEIGHT, open_h).max(HEIGHT);
-            let radius = lerp(RADIUS, OPEN_RADIUS);
+            let card_w = lerp(closed_w, max_width).max(height);
+            let card_h = lerp(height, open_h).max(height);
+            let radius = lerp(radius_closed, open_radius);
             let card = Card::default()
                 .w(px(card_w))
                 .h(px(card_h))
@@ -205,12 +224,12 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .shadow(p.elevation_popover());
             note.style().refine(&card.0);
             // The message's path from beside the icon to its own row.
-            let text_left = lerp(BESIDE, OPEN_PAD_X);
-            let text_top = lerp((HEIGHT - LINE_HEIGHT) / 2.0, OPEN_TEXT_TOP);
+            let text_left = lerp(beside, open_pad_x);
+            let text_top = lerp((height - line_height) / 2.0, open_text_top);
             let text = |el: Div, h: f32| {
                 layer(el, text_left, text_top, h)
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(LINE_HEIGHT))
+                    .text_size(px(text_size))
+                    .line_height(px(line_height))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
             };
@@ -230,21 +249,21 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 .when(cut, |el| el.cursor_pointer())
                 // The kind's icon in a 24x24 circular tonal disc.
                 .child(
-                    layer(div(), INSET, INSET, ICON_DISC_SIZE)
-                        .w(px(ICON_DISC_SIZE))
+                    layer(div(), inset, inset, icon_disc_size)
+                        .w(px(icon_disc_size))
                         .rounded_full()
                         .bg(color.opacity(0.16))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(icon).size(px(ICON_SIZE)).text_color(color)),
+                        .child(Icon::new(icon).size(px(icon_size)).text_color(color)),
                 )
                 // Opened, the header names the kind between the icons.
                 .when(cut && fade > 0.0, |el| {
                     el.child(
-                        layer(div(), BESIDE, (HEIGHT - LINE_HEIGHT) / 2.0, LINE_HEIGHT)
-                            .text_size(px(12.0))
-                            .line_height(px(LINE_HEIGHT))
+                        layer(div(), beside, (height - line_height) / 2.0, line_height)
+                            .text_size(px(header_text_size))
+                            .line_height(px(line_height))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_muted)
                             .opacity(((fade - 0.35) / 0.65).clamp(0.0, 1.0))
@@ -254,7 +273,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 // One line, cut with an ellipsis, fading out as it moves.
                 .when(fade < 1.0, |el| {
                     el.child(
-                        text(div(), LINE_HEIGHT)
+                        text(div(), line_height)
                             .w(px(line_w))
                             .truncate()
                             .opacity((1.0 - fade * 1.8).clamp(0.0, 1.0))
@@ -264,7 +283,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 // The full message, fading in along the same path.
                 .when(cut && fade > 0.0, |el| {
                     el.child(
-                        text(div(), lines as f32 * LINE_HEIGHT)
+                        text(div(), lines as f32 * line_height)
                             .w(px(open_text_w))
                             .opacity(((fade - 0.2) / 0.8).clamp(0.0, 1.0))
                             .child(message.clone()),
@@ -273,24 +292,24 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                 // Subtle expand chevron when the one-line message is truncated.
                 .when(cut && fade < 1.0, |el| {
                     el.child(
-                        layer(div(), card_w - INSET - ICON_DISC_SIZE - 14.0, (HEIGHT - 12.0) / 2.0, 12.0)
-                            .w(px(12.0))
+                        layer(div(), card_w - inset - icon_disc_size - chevron_gap, (height - chevron_slot) / 2.0, chevron_slot)
+                            .w(px(chevron_slot))
                             .flex()
                             .items_center()
                             .justify_center()
                             .opacity((1.0 - fade * 1.8).clamp(0.0, 1.0))
                             .child(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(px(11.0))
+                                    .size(px(chevron_icon))
                                     .text_color(p.text_muted.opacity(0.8)),
                             ),
                     )
                 })
-                // Close, `INSET` from the top and the right.
+                // Close, `inset` from the top and the right.
                 .child(
-                    layer(div(), card_w - INSET - ICON_DISC_SIZE, INSET, ICON_DISC_SIZE)
+                    layer(div(), card_w - inset - icon_disc_size, inset, icon_disc_size)
                         .id("markview-toast-close")
-                        .w(px(ICON_DISC_SIZE))
+                        .w(px(icon_disc_size))
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -300,7 +319,7 @@ pub fn toast(kind: Kind, message: impl Into<SharedString>) -> Notification {
                         .hover(|style| style.bg(p.element_hover).text_color(p.text))
                         .active(|style| style.bg(p.element_active))
                         .aria_label("Dismiss")
-                        .child(Icon::new(IconName::Close).size(px(CLOSE_GLYPH)))
+                        .child(Icon::new(IconName::Close).size(px(close_glyph)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.dismiss(window, cx);
