@@ -146,19 +146,12 @@ impl Workspace {
         // The list stays up while it fades out, then the dashes return.
         let panel_shown = self.outline_hover || reveal_alpha > 0.06;
         let content = if panel_shown {
-            // The rows sit in a hover-cheap list (`crate::hover`): built
-            // once, drawn again from the last frame while the headings and
-            // the current one stay, with the hover wash on a layer of its
-            // own. Rows are a fixed height, so the panel sizes to them.
+            // Render outline rows directly (without `HoverList`'s cached
+            // `FrozenRows`) so native GPUI `.hover(...)` stays live immediately
+            // after clicking a heading and teleporting, with zero cache desync.
             let max_h = window.viewport_size().height * 0.7;
             let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING).min(max_h);
-            let key = crate::hover::key((
-                self.outline.iter().map(|entry| (entry.level, entry.text.as_str())).collect::<Vec<_>>(),
-                active,
-            ));
-            let rows = self.outline_list.rows(key, StyleRefinement::default().size_full(), cx, |this, _, cx| {
-                this.outline_rows(cx)
-            });
+            let rows = self.outline_rows(cx);
             let shift = (1.0 - reveal_spatial) * 6.0;
             div()
                 .id("outline-panel")
@@ -175,7 +168,6 @@ impl Workspace {
                         .size_full()
                         .rounded(px(RADIUS_SHEET))
                         .overflow_hidden()
-                        .child(self.outline_list.layer_element(cx))
                         .child(rows),
                 )
                 .into_any_element()
@@ -308,11 +300,6 @@ impl Workspace {
                     .child(div().truncate().child(entry.text.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| this.reveal_outline_entry(nth, window, cx)))
             })
-            .collect();
-        let rows: Vec<_> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(nth, row)| self.outline_list.row(nth, row, cx))
             .collect();
         v_flex()
             .id("outline-scroll")

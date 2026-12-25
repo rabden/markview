@@ -584,7 +584,6 @@ pub struct Workspace {
     /// The library's and the outline's rows, kept drawn so that a hover
     /// redraws one wash rather than the window (see `crate::hover`).
     library_list: crate::hover::HoverList,
-    outline_list: crate::hover::HoverList,
     /// Redraws on the views' scrolling, so the outline rail follows.
     _scroll_observers: Vec<Subscription>,
     /// The pending write of a new file's draft, a moment after typing stops.
@@ -786,7 +785,6 @@ impl Workspace {
             )),
             welcome_since: None,
             library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
-            outline_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             _scroll_observers: Vec::new(),
             draft_write: Task::ready(()),
             drafts: drafts_menu::entries(),
