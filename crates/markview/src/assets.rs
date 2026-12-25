@@ -1,8 +1,12 @@
-//! Icons: gpui-kit's default set plus the few extra ones markview draws.
+//! Icons: modified Hugeicons (MIT Stroke Rounded @ 1.25 stroke) first,
+//! falling back to gpui-kit's default set for any unmapped asset.
 
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
+
+#[path = "custom_icons.rs"]
+mod custom_icons;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
@@ -16,7 +20,6 @@ gpui_kit::assets::icon_assets!(
 
 /// The full Lucide catalog; a name renders once it is listed above.
 pub use gpui_kit::assets::IconName as Icons;
-
 
 const TRAFFIC_CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.95 2.95L9.05 9.05M9.05 2.95L2.95 9.05" stroke="currentColor" stroke-width="2.45" stroke-linecap="round"/></svg>"#;
 const TRAFFIC_MINIMIZE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.25 6H9.75" stroke="currentColor" stroke-width="2.45" stroke-linecap="round"/></svg>"#;
@@ -34,16 +37,24 @@ impl AssetSource for AppAssets {
             "icons/traffic-restore.svg" => return Ok(Some(Cow::Borrowed(TRAFFIC_RESTORE_SVG))),
             _ => {}
         }
+        if let Some(bytes) = custom_icons::load(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
-        // The editor names its Lucide icons by file, so serve the whole set.
+        // The editor names its icons by file, so serve the fallback set if unmapped.
         gpui_kit::assets::AllAssets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::AllAssets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        for &p in custom_icons::ALL_ICON_PATHS {
+            if p.starts_with(path) {
+                paths.push(SharedString::from(p));
+            }
+        }
         paths.sort();
         paths.dedup();
         Ok(paths)
