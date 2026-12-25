@@ -18,8 +18,9 @@ opt-level = 2
 debug = false
 
 [profile.release]
+opt-level = "z"
 lto = "thin"
-codegen-units = 4
+codegen-units = 1
 strip = true
 
 [patch.crates-io]

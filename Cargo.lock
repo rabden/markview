@@ -5950,6 +5950,7 @@ name = "markview"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-io",
  "dirs 6.0.0",
  "futures",
  "gpui-ce-motion",

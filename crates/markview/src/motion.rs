@@ -81,7 +81,7 @@ pub fn spatial() -> Transition {
 /// Critically damped effects tween for opacity and color: 180 ms ease-out,
 /// zero bounce.
 pub fn effects() -> Transition {
-    Transition::Tween(Duration::from_millis(180), Easing::EaseOut)
+    Transition::Tween(Duration::from_millis(140), Easing::EaseOut)
 }
 
 /// Default spatial spring (kept for existing callers).
@@ -93,7 +93,7 @@ pub fn spring() -> Transition {
 /// settles cleanly in ~180 ms with zero overshoot.
 pub fn drawer() -> Transition {
     Transition::Spring(
-        Spring::visual(Duration::from_millis(180), 0.0)
+        Spring::visual(Duration::from_millis(140), 0.0)
             .expect("positive duration and bounce in -1..=1"),
     )
 }

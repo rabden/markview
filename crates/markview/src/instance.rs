@@ -73,13 +73,14 @@ fn send(mut stream: UnixStream, openings: &[Opening]) -> std::io::Result<()> {
 
 /// Listen for later starts and open what they send, in this process.
 pub fn serve(listener: UnixListener, cx: &mut App) {
+    let Ok(async_listener) = async_io::Async::new(listener) else {
+        return;
+    };
     let (sender, mut receiver) = mpsc::unbounded::<Vec<Opening>>();
-    let _ = listener.set_nonblocking(true);
-    let bg = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {
             loop {
-                match listener.accept() {
+                match async_listener.read_with(|l| l.accept()).await {
                     Ok((mut stream, _)) => {
                         _ = stream.set_nonblocking(false);
                         _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
@@ -97,12 +98,7 @@ pub fn serve(listener: UnixListener, cx: &mut App) {
                         }
                         _ = stream.write_all(b"ok\n");
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        bg.timer(Duration::from_millis(150)).await;
-                    }
-                    Err(_) => {
-                        bg.timer(Duration::from_millis(500)).await;
-                    }
+                    Err(_) => break,
                 }
             }
         })

@@ -388,6 +388,10 @@ const SVG_MAX_SIDE: f32 = 768.0;
 /// rasterized smaller to a PNG that keeps their logical size; animated GIFs
 /// are capped to [`GIF_MAX_SIDE`], [`MAX_GIF_FRAMES`], and [`MAX_GIF_BYTES`].
 fn bounded(format: ImageFormat, bytes: Vec<u8>) -> Result<(ImageFormat, Vec<u8>, f32), SharedString> {
+    // Serialize full-resolution decode + downscale so concurrent gallery loads
+    // never hold multiple full-res RGBA buffers in memory simultaneously.
+    static DECODE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _decode_guard = DECODE_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if format == ImageFormat::Svg {
         let factor = gpui_kit::SMOOTH_SVG_SCALE_FACTOR;
         let tree = resvg::usvg::Tree::from_data(&bytes, &super::svg_options()).map_err(|error| error.to_string())?;
