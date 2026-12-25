@@ -563,6 +563,7 @@ pub struct Workspace {
     palette_query: String,
     palette_focus: FocusHandle,
     palette_scroll: ScrollHandle,
+    palette_rail: ScrollbarState,
     /// Cached reading metadata for the open document.
     word_count: usize,
     reading_mins: usize,
@@ -758,6 +759,7 @@ impl Workspace {
             palette_query: String::new(),
             palette_focus: cx.focus_handle(),
             palette_scroll: ScrollHandle::new(),
+            palette_rail: ScrollbarState::default(),
             word_count: 0,
             reading_mins: 0,
             external_drag_over: false,
@@ -4006,51 +4008,124 @@ impl Workspace {
                                                 .child(kbd_chip("Esc", &p)),
                                         ),
                                 )
-                                .child(
-                                    v_flex()
-                                        .id("command-palette-list")
-                                        .track_scroll(&self.palette_scroll)
+                                .child({
+                                    let palette_rail = self.render_palette_scrollbar(&p, cx);
+                                    div()
+                                        .id("command-palette-scroll-area")
+                                        .relative()
                                         .flex_1()
                                         .min_h_0()
-                                        .max_h(px(370.))
-                                        .overflow_y_scroll()
-                                        .p(px(8.))
-                                        .pb(px(12.))
-                                        .gap(px(1.))
-                                        .children(rows),
-                                )
-                                .child(
-                                    h_flex()
-                                        .flex_none()
-                                        .h(px(34.))
-                                        .px(px(14.))
-                                        .gap(px(14.))
-                                        .items_center()
-                                        .border_t_1()
-                                        .border_color(p.border.opacity(0.45))
+                                        .max_h(px(404.))
+                                        .overflow_hidden()
+                                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                            if this.palette_rail.set_list_hovered(*hovered) {
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                            this.palette_rail.note_scroll(&this.palette_scroll);
+                                            cx.notify();
+                                        }))
                                         .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(5.))
-                                                .child(kbd_chip("↑↓", &p))
-                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Navigate")),
+                                            v_flex()
+                                                .id("command-palette-list")
+                                                .track_scroll(&self.palette_scroll)
+                                                .size_full()
+                                                .max_h(px(404.))
+                                                .overflow_y_scroll()
+                                                .p(px(8.))
+                                                .pb(px(12.))
+                                                .gap(px(1.))
+                                                .children(rows),
                                         )
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(5.))
-                                                .child(kbd_chip("↵", &p))
-                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Open")),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(5.))
-                                                .child(kbd_chip("Esc", &p))
-                                                .child(div().text_size(px(11.)).text_color(p.text_muted).child("Close")),
-                                        ),
-                                ),
+                                        .children(palette_rail.map(|rail| {
+                                            div()
+                                                .absolute()
+                                                .top(px(4.0))
+                                                .bottom(px(4.0))
+                                                .right(px(4.0))
+                                                .w(px(scrollbar::HIT_WIDTH))
+                                                .child(rail)
+                                        }))
+                                }),
                         ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Floating scrollbar rail for the command palette list, mirroring
+    /// `scrollbar::rail` in `appearance.rs` and `recents_rail` on `Workspace`.
+    fn render_palette_scrollbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.palette_rail.note_scroll(&self.palette_scroll);
+        let metrics = scrollbar::Metrics::from_handle(&self.palette_scroll)?;
+        scrollbar::schedule_hide(&mut self.palette_rail, cx);
+        let strip = self.palette_rail.render_strip(p, metrics)?;
+        Some(
+            strip
+                .id("palette-scrollbar")
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if this.palette_rail.set_bar_hovered(*hovered) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        let Some(metrics) = scrollbar::Metrics::from_handle(&this.palette_scroll)
+                        else {
+                            return;
+                        };
+                        let track_top = this.palette_scroll.bounds().top();
+                        this.palette_rail
+                            .begin_press(&metrics, track_top, event.position.y);
+                        if let Some(fraction) =
+                            this.palette_rail
+                                .drag_target(&metrics, track_top, event.position.y)
+                        {
+                            let offset = this.palette_scroll.offset();
+                            this.palette_scroll
+                                .set_offset(Point::new(offset.x, px(-fraction * metrics.max_scroll)));
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_drag(scrollbar::ScrollbarDrag, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| scrollbar::ScrollbarDragGhost)
+                })
+                .on_drag_move(cx.listener(
+                    |this, event: &DragMoveEvent<scrollbar::ScrollbarDrag>, _, cx| {
+                        let Some(metrics) = scrollbar::Metrics::from_handle(&this.palette_scroll)
+                        else {
+                            return;
+                        };
+                        let track_top = this.palette_scroll.bounds().top();
+                        if let Some(fraction) =
+                            this.palette_rail
+                                .drag_target(&metrics, track_top, event.event.position.y)
+                        {
+                            let offset = this.palette_scroll.offset();
+                            this.palette_scroll
+                                .set_offset(Point::new(offset.x, px(-fraction * metrics.max_scroll)));
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.palette_rail.end_press();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.palette_rail.end_press();
+                        cx.notify();
+                    }),
                 )
                 .into_any_element(),
         )
@@ -4588,6 +4663,45 @@ impl Render for Workspace {
         let _header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
         let drop_overlay = self.render_drop_overlay(corners, &p);
         let palette = self.render_palette(window, cx);
+        let fixed_sidebar_toggle = (p.layout == Layout::Sidebar).then(|| {
+            let tooltip = if self.sidebar_open {
+                "Hide sidebar"
+            } else {
+                "Show sidebar"
+            };
+            let entity = cx.entity().downgrade();
+            let toggle_left = if cfg!(target_os = "linux")
+                && p.window_controls_position == crate::theme::WindowControlsPosition::Left
+            {
+                if p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight {
+                    px(78.0)
+                } else {
+                    px(116.0)
+                }
+            } else {
+                px(10.0)
+            };
+            div()
+                .id("fixed-sidebar-toggle")
+                .absolute()
+                .top(px((HEADER_HEIGHT - 34.0) / 2.0))
+                .left(toggle_left)
+                .occlude()
+                .child(self.ghost_icon_button(
+                    "fixed-sidebar-toggle-btn",
+                    Icons::PanelLeft,
+                    tooltip,
+                    Some(Box::new(ToggleSidebar)),
+                    move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.toggle_sidebar(cx));
+                    },
+                    false,
+                    &p,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        });
         let left_corner_r = f32::from(corners.top_left).max(f32::from(corners.bottom_left));
         let main_rounds_left = docked_sidebar.is_none()
             || sidebar_frame.is_some_and(|frame| frame.docked_width < left_corner_r);
@@ -4756,6 +4870,7 @@ impl Render for Workspace {
                     .children(recents),
             )
             .children(overlay_sidebar)
+            .children(fixed_sidebar_toggle)
             .children(drop_overlay)
             .children(palette)
             // markview's own dialog scrim. gpui-kit's backdrop paints across
