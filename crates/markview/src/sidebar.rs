@@ -11,7 +11,7 @@ use gpui_kit::component::{Icon, IconName, Placement, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Doc, HEADER_HEIGHT, NewFile, Open, OpenSettings, Save, ToggleSidebar, Workspace};
+use super::{Doc, HEADER_HEIGHT, NewFile, Open, OpenSettings, Save, ToggleSidebar, Workspace, render_doc_filename};
 use crate::assets::Icons;
 use crate::motion::{self, MotionTarget};
 use crate::settings::Settings;
@@ -1259,15 +1259,7 @@ impl Workspace {
                                             .when(dirty, |el| {
                                                 el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
                                             })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(13.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.text)
-                                                    .child(name),
-                                            )
+                                            .child(render_doc_filename(&name, &p))
                                             .child(
                                                 div()
                                                     .flex_none()
@@ -1300,15 +1292,7 @@ impl Workspace {
                                         .when(dirty, |el| {
                                             el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
                                         })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text)
-                                                .child(name),
-                                        )
+                                        .child(render_doc_filename(&name, &p))
                                         .child(
                                             div()
                                                 .flex_none()

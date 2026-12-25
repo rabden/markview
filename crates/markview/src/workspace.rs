@@ -365,6 +365,47 @@ fn library_name(path: &Path) -> String {
     name.map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// Split a filename into `(stem, Some(".md"))` for Markdown files so headers
+/// can render the extension subtly muted alongside the bold stem.
+pub(super) fn split_md_extension(name: &str) -> (&str, Option<&str>) {
+    if let Some((stem, ext)) = name.rsplit_once('.') {
+        if !stem.is_empty()
+            && MARKDOWN_EXTENSIONS
+                .iter()
+                .any(|m| ext.eq_ignore_ascii_case(m))
+        {
+            return (stem, Some(&name[stem.len()..]));
+        }
+    }
+    (name, None)
+}
+
+/// Render a document filename with any Markdown extension subtly muted.
+pub(super) fn render_doc_filename(name: &str, p: &Palette) -> AnyElement {
+    let (stem, ext) = split_md_extension(name);
+    h_flex()
+        .min_w_0()
+        .items_center()
+        .text_size(px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(p.text)
+                .child(stem.to_string()),
+        )
+        .when_some(ext, |el, ext| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_color(p.text_faint)
+                    .child(ext.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
 /// A library row's box, the same for drafts and files: a fixed height that
 /// a long list never squeezes, and the accent wash on the open one. Carries
 /// an immediate M3 hover wash for non-active rows.
@@ -2653,11 +2694,14 @@ impl Workspace {
                                 })
                             })
                     })
-                    // Left: open, new and save.
+                    // Left: open, new and save. Equal flex weight with the right
+                    // slot keeps the filename locked to the horizontal center.
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
+                            .justify_start()
                             .gap(px(2.))
                             .child(self.ghost_icon_button(
                                 "header-open",
@@ -2700,7 +2744,6 @@ impl Workspace {
                     // clicking copies it and confirms with a toast.
                     .child(
                         h_flex()
-                            .flex_1()
                             .min_w_0()
                             .h_full()
                             .items_center()
@@ -2732,15 +2775,7 @@ impl Workspace {
                                                 .when(copied, |style| style.bg(p.success.opacity(0.10)))
                                                 .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
                                                 .active(|style| style.opacity(0.84))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(px(13.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(p.text)
-                                                        .child(doc.name()),
-                                                )
+                                                .child(render_doc_filename(&doc.name(), &p))
                                                 .child(
                                                     div()
                                                         .flex_none()
@@ -2770,15 +2805,7 @@ impl Workspace {
                                             .py(px(3.0))
                                             .gap(px(7.))
                                             .items_center()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(13.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.text)
-                                                    .child(doc.name()),
-                                            )
+                                            .child(render_doc_filename(&doc.name(), &p))
                                             .child(
                                                 div()
                                                     .flex_none()
@@ -2819,8 +2846,10 @@ impl Workspace {
                     // settings.
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
+                            .justify_end()
                             .gap(px(2.))
                             .when(self.doc.is_some(), |this| {
                                 this.child(

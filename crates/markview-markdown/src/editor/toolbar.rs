@@ -163,7 +163,7 @@ impl super::view::NotionEditor {
             })));
 
         let toolbar_offset = if in_cell { px(14.) } else { px(10.) };
-        let placement = if selection_bounds.top() < px(108.) {
+        let placement = if selection_bounds.top() < px(172.) {
             gpui_kit::base::Placement::Bottom
         } else {
             gpui_kit::base::Placement::Top

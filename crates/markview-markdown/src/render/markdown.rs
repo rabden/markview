@@ -808,8 +808,8 @@ pub(crate) fn render_math_block(tex: &str, ix: usize, opts: &RenderOptions, them
 /// modes put a heading in the same place.
 pub fn heading_scale(level: u8) -> (f32, f32) {
     match level {
-        1 => (1.5, 3.0),
-        2 => (1.25, 2.5),
+        1 => (1.68, 3.0),
+        2 => (1.28, 2.5),
         3 => (1.125, 2.0),
         _ => (1.0, 2.0),
     }
@@ -1016,18 +1016,34 @@ fn render_table(
                 TableAlign::Right => cell.text_right(),
             };
             if let Some(flat) = cell_flat {
+                let text_el = flat_text_element(flat, table_cell_ix(ix, r, c), opts, theme);
                 let mut inner_cell = div()
                     .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .px(px(TABLE_CELL_PADDING))
                     .py(px(TABLE_CELL_PADDING_Y));
+                // Use flexible spacers so short single-line cells are positioned
+                // strictly by flexbox while long cells still collapse spacers to 0
+                // and wrap cleanly. Keeping flat_text_element shrink-wrapped also
+                // preserves range_rects/selection alignment (position_for_index
+                // does not offset for TextAlign).
                 inner_cell = match align {
-                    TableAlign::Left => inner_cell,
-                    TableAlign::Center => inner_cell.justify_center(),
-                    TableAlign::Right => inner_cell.justify_end(),
+                    TableAlign::Left => inner_cell.justify_start().child(text_el),
+                    TableAlign::Center => inner_cell
+                        .justify_center()
+                        .child(div().flex_1().min_w_0())
+                        .child(div().max_w_full().min_w_0().child(text_el))
+                        .child(div().flex_1().min_w_0()),
+                    TableAlign::Right => inner_cell
+                        .justify_end()
+                        .child(div().flex_1().min_w_0())
+                        .child(div().max_w_full().min_w_0().child(text_el)),
                 };
                 cell = cell
+                    .flex()
+                    .flex_col()
                     .line_height(px(math::line_height(
                         flat,
                         table_line,
@@ -1037,8 +1053,7 @@ fn render_table(
                     .child(
                         // The padding goes inside, so the columns share the
                         // width by their text alone, as the editor's do.
-                        inner_cell
-                            .child(flat_text_element(flat, table_cell_ix(ix, r, c), opts, theme)),
+                        inner_cell,
                     );
             } else {
                 cell = cell.child(div().h(px(table_line + 2.0 * TABLE_CELL_PADDING_Y)));
@@ -1423,7 +1438,7 @@ pub(super) fn flat_text_element(
 /// The wrapper shared by every selectable text region: `relative` so the
 /// selection underlay can paint beneath the text, and an I-beam cursor.
 fn selectable_text_wrap() -> Div {
-    div().relative().cursor(CursorStyle::IBeam)
+    div().relative().min_w_0().cursor(CursorStyle::IBeam)
 }
 
 fn selectable_text_element(

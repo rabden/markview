@@ -1569,6 +1569,20 @@ impl NotionEditor {
         let mut color = cx.theme().foreground;
         color.a *= layout.text_opacity;
 
+        let p = crate::theme::Palette::current(cx);
+        let inline_sel_bounds = if p.dark && self.focused == Some(block.id) {
+            let state = block.state.read(cx);
+            let range = state.selected_range();
+            let line_h = state.line_height().unwrap_or_else(|| layout.line_height_px());
+            (!range.is_empty())
+                .then(|| state.range_to_bounds(&range))
+                .flatten()
+                .filter(|b| b.size.height <= line_h * 1.5)
+        } else {
+            None
+        };
+        let inline_sel_color = cx.theme().selection.alpha(0.24);
+
         // An input insets its own text, so the block pulls the box back by
         // however much that turned out to be, and its first glyph lands on
         // the corner the layout gave it — beside the marker, inside the quote
@@ -1580,11 +1594,24 @@ impl NotionEditor {
             .child(self.slot_probe(block.id, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w(px(0.))
                     .ml(-lead.x)
                     .mt(-lead.y)
                     .mb(-(block.fit.inset() - lead.y))
+                    .when_some(inline_sel_bounds, |this, sel_bounds| {
+                        this.child(
+                            canvas(
+                                move |_, _, _| {},
+                                move |_, _, window, _| {
+                                    window.paint_quad(gpui_kit::fill(sel_bounds, inline_sel_color).corner_radii(px(3.)));
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    })
                     .child(
                         Editor::new(&block.state)
                             // markview: the element sets the state's mode
@@ -1697,8 +1724,10 @@ impl NotionEditor {
                 div()
                     .w_full()
                     .when(selected, |this| {
+                        let p = crate::theme::Palette::current(cx);
+                        let alpha = if p.dark { 0.45 } else { 0.30 };
                         this.rounded(cx.editor_theme().radius_sm)
-                            .bg(cx.theme().selection.opacity(0.4))
+                            .bg(cx.theme().selection.alpha(alpha))
                     })
                     .child(wrapped),
             )
