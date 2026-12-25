@@ -31,24 +31,6 @@ struct GhostIconButtonState {
     btn: crate::liquid_glass::LiquidGlassButtonState,
 }
 
-struct SplitButtonState {
-    hovered: bool,
-    pressed: bool,
-    focus: FocusHandle,
-    btn: crate::liquid_glass::LiquidGlassButtonState,
-}
-
-impl SplitButtonState {
-    fn new(cx: &mut App) -> Self {
-        Self {
-            hovered: false,
-            pressed: false,
-            focus: cx.focus_handle(),
-            btn: crate::liquid_glass::LiquidGlassButtonState::default(),
-        }
-    }
-}
-
 /// 34×34 circular Ghost Liquid Glass icon button for sidebar topbar chrome.
 /// Completely bare at rest; the Liquid Glass backdrop appears on hover or press.
 fn topbar_icon_button(
@@ -378,7 +360,7 @@ fn window_control_button(
 /// Platform-appropriate window controls inside the 44px sheet header or sidebar top.
 /// Preserves native traffic lights on macOS and avoids duplicating server-side
 /// decorations on Linux.
-fn render_window_controls(
+pub(super) fn render_window_controls(
     id_prefix: &'static str,
     window: &Window,
     p: &Palette,
@@ -552,20 +534,12 @@ impl Workspace {
         let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
         let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
 
-        let controls_on_left = cfg!(target_os = "linux")
-            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
-        let sidebar_left_controls = if controls_on_left {
-            render_window_controls("sidebar-top", window, &p)
-        } else {
-            None
-        };
         let top = h_flex()
             .id("sidebar-top")
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(12.))
             .items_center()
-            .justify_between()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
@@ -586,301 +560,86 @@ impl Workspace {
                     this.sidebar_drag = false;
                     window.start_window_move();
                 }
-            }))
-            .child(match sidebar_left_controls {
-                Some(controls) => controls,
-                None => div().flex_1().into_any_element(),
-            });
+            }));
 
-        let new_state = window.use_keyed_state(
-            SharedString::from("sidebar-new-split-state"),
-            cx,
-            |_, cx| SplitButtonState::new(cx),
-        );
-        let (new_hovered, new_pressed, new_scale, new_light, new_moving, new_focus) =
-            new_state.update(cx, |s, _| {
-                let (scale, light, moving) = s.btn.step(p.reduce_motion);
-                (s.hovered, s.pressed, scale, light, moving, s.focus.clone())
-            });
-        let new_focused = new_focus.is_focused(window);
-        let open_state = window.use_keyed_state(
-            SharedString::from("sidebar-open-split-state"),
-            cx,
-            |_, cx| SplitButtonState::new(cx),
-        );
-        let (open_hovered, open_pressed, open_scale, open_light, open_moving, open_focus) =
-            open_state.update(cx, |s, _| {
-                let (scale, light, moving) = s.btn.step(p.reduce_motion);
-                (s.hovered, s.pressed, scale, light, moving, s.focus.clone())
-            });
-        let open_focused = open_focus.is_focused(window);
-        if new_moving || open_moving {
-            window.request_animation_frame();
-        }
-
-        let new_bg = if new_pressed {
-            crate::select::mix(p.primary_container, p.on_primary_container, if p.dark { 0.18 } else { 0.15 })
-        } else if new_hovered {
-            crate::select::mix(p.primary_container, p.on_primary_container, if p.dark { 0.11 } else { 0.09 })
-        } else {
-            p.primary_container
-        };
-        let new_border = if new_pressed {
-            p.on_primary_container.opacity(if p.dark { 0.38 } else { 0.30 })
-        } else if new_hovered {
-            p.on_primary_container.opacity(if p.dark { 0.28 } else { 0.22 })
-        } else {
-            p.on_primary_container.opacity(if p.dark { 0.10 } else { 0.12 })
-        };
-        let new_inner_r = if new_pressed { 14.0 } else if new_hovered { 9.0 } else { 6.0 };
-        let new_active_bg = crate::select::mix(p.primary_container, p.on_primary_container, if p.dark { 0.20 } else { 0.17 });
-        let new_active_border = p.on_primary_container.opacity(if p.dark { 0.42 } else { 0.34 });
-
-        let open_rest_bg = p.ink(if p.dark { 0.06 } else { 0.075 });
-        let open_bg = if open_pressed {
-            p.secondary_container.opacity(if p.dark { 0.85 } else { 0.78 })
-        } else if open_hovered {
-            crate::select::mix(p.shell_bg, p.text, if p.dark { 0.11 } else { 0.085 })
-        } else {
-            open_rest_bg
-        };
-        let open_border = if open_pressed {
-            p.accent.opacity(if p.dark { 0.38 } else { 0.32 })
-        } else if open_hovered {
-            p.ink(if p.dark { 0.24 } else { 0.18 })
-        } else {
-            p.border.opacity(if p.dark { 0.32 } else { 0.45 })
-        };
-        let open_inner_r = if open_pressed { 14.0 } else if open_hovered { 9.0 } else { 6.0 };
-        let open_active_bg = p.secondary_container.opacity(if p.dark { 0.90 } else { 0.84 });
-        let open_active_border = p.accent.opacity(if p.dark { 0.45 } else { 0.38 });
-        let focus_ring = p.accent;
-
-        let new_hover_state = new_state.clone();
-        let new_down_state = new_state.clone();
-        let new_up_state = new_state.clone();
-        let new_up_out_state = new_state.clone();
-        let new_click_state = new_state.clone();
-
-        let open_hover_state = open_state.clone();
-        let open_down_state = open_state.clone();
-        let open_up_state = open_state.clone();
-        let open_up_out_state = open_state.clone();
-        let open_click_state = open_state.clone();
-
+        let new_hover = crate::select::mix(p.primary_container, p.on_primary_container, 0.08);
+        let new_active = crate::select::mix(p.primary_container, p.on_primary_container, 0.14);
+        let open_hover = p.element_hover;
+        let open_active = p.secondary_container.opacity(0.75);
         let content = v_flex()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .flex_none()
-            .rounded_tl(corners.top_left)
-            .rounded_bl(corners.bottom_left)
+            .min_h_0()
             .bg(p.shell_bg)
+            .text_color(p.text)
             .child(top)
             .child(
+                // M3 Expressive Split Button: primary "New file" + secondary "Open"
+                // with 18px outer corners and 6px inner corners separated by a 2px gap.
                 h_flex()
+                    .flex_none()
                     .px(px(12.))
                     .pt(px(2.))
-                    .pb(px(4.))
+                    .pb(px(10.))
                     .gap(px(2.))
                     .items_center()
                     .child(
-                        div()
-                            .id("sidebar-new-tip")
+                        h_flex()
+                            .id("sidebar-new")
                             .flex_1()
                             .min_w_0()
+                            .h(px(36.))
+                            .px(px(12.))
+                            .gap(px(6.))
+                            .items_center()
+                            .justify_center()
+                            .rounded_l(px(18.))
+                            .rounded_r(px(6.))
+                            .bg(p.primary_container)
+                            .text_color(p.on_primary_container)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(new_hover))
+                            .active(move |style| style.bg(new_active).rounded_r(px(12.)))
                             .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                 Tooltip::new("New Markdown file")
                                     .action(&NewFile, None)
                                     .build(window, cx)
                             })
-                            .child(
-                                h_flex()
-                                    .id("sidebar-new")
-                                    .relative()
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(px(36.))
-                                    .px(px(12.))
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_l(px(18.))
-                                    .rounded_r(px(new_inner_r))
-                                    .border_1()
-                                    .border_color(new_border)
-                                    .bg(new_bg)
-                                    .text_color(p.on_primary_container)
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
-                                    .track_focus(&new_focus)
-                                    .when(new_focused, |el| el.border_color(focus_ring))
-                                    .active(move |style| {
-                                        style
-                                            .bg(new_active_bg)
-                                            .border_color(new_active_border)
-                                            .rounded_r(px(14.))
-                                    })
-                                    .on_hover(move |h: &bool, _, cx| {
-                                        let hovered = *h;
-                                        new_hover_state.update(cx, |s, cx| {
-                                            if s.hovered != hovered {
-                                                s.hovered = hovered;
-                                                if !hovered {
-                                                    s.pressed = false;
-                                                    s.btn.set_held(false);
-                                                }
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        new_down_state.update(cx, |s, cx| {
-                                            s.pressed = true;
-                                            s.btn.set_held(true);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                                        new_up_state.update(cx, |s, cx| {
-                                            s.pressed = false;
-                                            s.btn.set_held(false);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                                        new_up_out_state.update(cx, |s, cx| {
-                                            s.pressed = false;
-                                            s.btn.set_held(false);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .child(
-                                        Icon::new(Icons::FilePlus)
-                                            .flex_none()
-                                            .size(px(15.))
-                                            .text_color(p.on_primary_container),
-                                    )
-                                    .child(div().truncate().child("New file"))
-                                    .when_some(
-                                        crate::liquid_glass::glass_button_press_lens(
-                                            p.dark, new_scale, new_light,
-                                        ),
-                                        |el, lens| el.child(lens),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        new_click_state.update(cx, |s, cx| {
-                                            if s.pressed {
-                                                s.pressed = false;
-                                                s.btn.set_held(false);
-                                                cx.notify();
-                                            }
-                                        });
-                                        this.on_new(&NewFile, window, cx);
-                                    })),
-                            ),
+                            .child(Icon::new(Icons::FilePlus).flex_none().size(px(15.)).text_color(p.on_primary_container))
+                            .child(div().truncate().child("New file"))
+                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
                     )
                     .child(
-                        div()
-                            .id("sidebar-open-tip")
+                        h_flex()
+                            .id("sidebar-open")
                             .flex_none()
+                            .h(px(36.))
+                            .px(px(12.))
+                            .gap(px(6.))
+                            .items_center()
+                            .justify_center()
+                            .rounded_l(px(6.))
+                            .rounded_r(px(18.))
+                            .bg(p.ink(if p.dark { 0.06 } else { 0.075 }))
+                            .when(!p.dark, |el| {
+                                el.border_1().border_color(p.border.opacity(0.45))
+                            })
+                            .text_color(p.text)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(open_hover))
+                            .active(move |style| style.bg(open_active).rounded_l(px(12.)))
                             .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                 Tooltip::new("Open Markdown file")
                                     .action(&Open, None)
                                     .build(window, cx)
                             })
-                            .child(
-                                h_flex()
-                                    .id("sidebar-open")
-                                    .relative()
-                                    .h(px(36.))
-                                    .px(px(12.))
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_l(px(open_inner_r))
-                                    .rounded_r(px(18.))
-                                    .border_1()
-                                    .border_color(open_border)
-                                    .bg(open_bg)
-                                    .text_color(p.text)
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
-                                    .track_focus(&open_focus)
-                                    .when(open_focused, |el| el.border_color(focus_ring))
-                                    .active(move |style| {
-                                        style
-                                            .bg(open_active_bg)
-                                            .border_color(open_active_border)
-                                            .rounded_l(px(14.))
-                                    })
-                                    .on_hover(move |h: &bool, _, cx| {
-                                        let hovered = *h;
-                                        open_hover_state.update(cx, |s, cx| {
-                                            if s.hovered != hovered {
-                                                s.hovered = hovered;
-                                                if !hovered {
-                                                    s.pressed = false;
-                                                    s.btn.set_held(false);
-                                                }
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        open_down_state.update(cx, |s, cx| {
-                                            s.pressed = true;
-                                            s.btn.set_held(true);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                                        open_up_state.update(cx, |s, cx| {
-                                            s.pressed = false;
-                                            s.btn.set_held(false);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                                        open_up_out_state.update(cx, |s, cx| {
-                                            s.pressed = false;
-                                            s.btn.set_held(false);
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                    })
-                                    .child(
-                                        Icon::new(Icons::FolderOpen)
-                                            .flex_none()
-                                            .size(px(15.))
-                                            .text_color(p.text),
-                                    )
-                                    .child("Open")
-                                    .when_some(
-                                        crate::liquid_glass::glass_button_press_lens(
-                                            p.dark, open_scale, open_light,
-                                        ),
-                                        |el, lens| el.child(lens),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        open_click_state.update(cx, |s, cx| {
-                                            if s.pressed {
-                                                s.pressed = false;
-                                                s.btn.set_held(false);
-                                                cx.notify();
-                                            }
-                                        });
-                                        this.open_dialog(window, cx);
-                                    })),
-                            ),
+                            .child(Icon::new(Icons::FolderOpen).flex_none().size(px(15.)).text_color(p.text))
+                            .child("Open")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
                     ),
             )
             .child(
@@ -1097,20 +856,27 @@ impl Workspace {
         let roomy = Self::roomy(settled_pane_w);
         let name_hover = p.element_hover;
 
-        let controls_on_left = cfg!(target_os = "linux")
+        let is_linux_csd = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. });
+        let controls_on_left = is_linux_csd
             && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
-        let window_controls = render_window_controls("sidebar-header", window, &p);
-        let (left_controls, right_controls) = if controls_on_left {
-            // Show left controls in the main pane header only when the sidebar is collapsed/overlay
-            let left = if show_toggle_t > 0.01 { window_controls } else { None };
-            (left, None)
+        // Left window controls live in the single static top-left cluster alongside the
+        // sidebar toggle (rendered in workspace.rs), so sidebar-header only renders
+        // right-side window controls when controls are positioned on the right.
+        let left_controls: Option<AnyElement> = None;
+        let right_controls = if controls_on_left {
+            None
         } else {
-            (None, window_controls)
+            render_window_controls("sidebar-header", window, &p)
         };
         let fixed_toggle_clearance = if controls_on_left {
-            if left_controls.is_some() { 44.0 } else { 112.0 }
+            if p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight {
+                106.0
+            } else {
+                148.0
+            }
         } else {
-            44.0
+            42.0
         };
         let toggle_clearance = if sidebar.overlay {
             fixed_toggle_clearance

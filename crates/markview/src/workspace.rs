@@ -4699,23 +4699,28 @@ impl Render for Workspace {
                 "Show sidebar"
             };
             let entity = cx.entity().downgrade();
-            let toggle_left = if cfg!(target_os = "linux")
-                && p.window_controls_position == crate::theme::WindowControlsPosition::Left
-            {
-                if p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight {
-                    px(78.0)
-                } else {
-                    px(116.0)
-                }
+            let controls_on_left = cfg!(target_os = "linux")
+                && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+            let static_left_controls = if controls_on_left {
+                sidebar::render_window_controls("fixed-top-left", window, &p)
+            } else {
+                None
+            };
+            let cluster_left = if static_left_controls.is_some() {
+                px(12.0)
             } else {
                 px(10.0)
             };
-            div()
+            h_flex()
                 .id("fixed-sidebar-toggle")
                 .absolute()
-                .top(px((HEADER_HEIGHT - 34.0) / 2.0))
-                .left(toggle_left)
+                .top_0()
+                .left(cluster_left)
+                .h(px(HEADER_HEIGHT))
+                .items_center()
+                .gap(px(10.0))
                 .occlude()
+                .children(static_left_controls)
                 .child(self.ghost_icon_button(
                     "fixed-sidebar-toggle-btn",
                     Icons::PanelLeft,
