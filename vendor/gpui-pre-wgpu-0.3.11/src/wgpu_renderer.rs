@@ -231,7 +231,6 @@ struct WgpuRendererCore {
     is_bgr: bool,
     dual_source_blending: bool,
     adapter_info: wgpu::AdapterInfo,
-    is_software_renderer: bool,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
     last_globals_key: Option<(Size<DevicePixels>, bool, bool)>,
@@ -1393,7 +1392,6 @@ impl WgpuRendererCore {
         let max_texture_size = device.limits().max_texture_dimension_2d;
 
         let adapter_info = context.adapter.get_info();
-        let is_software_renderer = adapter_info.device_type == wgpu::DeviceType::Cpu;
 
         Self {
             resources: WgpuResources {
@@ -1426,7 +1424,6 @@ impl WgpuRendererCore {
             is_bgr: false,
             dual_source_blending,
             adapter_info,
-            is_software_renderer,
             target_format,
             max_texture_size,
             last_globals_key: None,
@@ -1569,7 +1566,7 @@ impl WgpuRendererCore {
         frame_view: &wgpu::TextureView,
         clear_color: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex> {
-        if !scene.liquid_glass.is_empty() && !self.is_software_renderer {
+        if !scene.liquid_glass.is_empty() {
             let format = self.target_format;
             let width = frame_texture.width();
             let height = frame_texture.height();
@@ -1717,7 +1714,7 @@ impl WgpuRendererCore {
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     PrimitiveBatch::LiquidGlass(range) => {
-                        if range.is_empty() || self.is_software_renderer {
+                        if range.is_empty() {
                             continue;
                         }
                         drop(pass);
