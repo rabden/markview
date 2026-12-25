@@ -478,10 +478,17 @@ impl Workspace {
                 Motion::new(MotionTarget::default().x(target)).transition(motion::drawer()),
                 false,
             );
-            (
-                frame.target().x_px().clamp(0.0, 1.0),
-                motion::is_animating(frame, false),
-            )
+            let raw_reveal = frame.target().x_px().clamp(0.0, 1.0);
+            let current_w = SIDEBAR_WIDTH * raw_reveal;
+            let target_w = SIDEBAR_WIDTH * target;
+            if (current_w - target_w).abs() < 0.5 {
+                if motion::is_animating(frame, false) {
+                    let _ = self.sidebar_motion.snap(MotionTarget::default().x(target));
+                }
+                (target, false)
+            } else {
+                (raw_reveal, motion::is_animating(frame, false))
+            }
         };
         if animating {
             window.request_animation_frame();
@@ -690,7 +697,20 @@ impl Workspace {
                             .size_full()
                             .px(px(4.))
                             .overflow_hidden()
-                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                let scroll_y = f32::from(this.sidebar_scroll.offset().y);
+                                let max_scroll = f32::from(this.sidebar_scroll.max_offset().y);
+                                let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
+                                let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
+                                let bucket = (
+                                    (top_alpha * 10.0).round() as u8,
+                                    (bottom_alpha * 10.0).round() as u8,
+                                );
+                                if bucket != this.sidebar_fade_bucket {
+                                    this.sidebar_fade_bucket = bucket;
+                                    cx.notify();
+                                }
+                            }))
                             .children(library),
                     )
                     .when(top_alpha > 0.01, |el| {

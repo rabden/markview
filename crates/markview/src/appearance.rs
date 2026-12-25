@@ -1002,19 +1002,25 @@ impl SettingsDialog {
         let count = self.choice_handles(choice).len();
         // The selection grows in on a spring: the edge turns to the accent,
         // the tint and the check fade up, and a soft halo opens around it.
-        let t = {
+        let (t, moving) = {
             let mut marks = self.card_marks.borrow_mut();
             let target = if selected { 1.0 } else { 0.0 };
             let spring = marks
                 .entry(format!("{choice:?}-{ix}"))
                 .or_insert_with(|| Spring::with(target, 420.0, 0.8));
-            let t = spring.step(target, p.reduce_motion);
-            if spring.moving() {
-                window.request_animation_frame();
+            if p.reduce_motion {
+                spring.snap(target);
+                (target, false)
+            } else {
+                let t = spring.step(target, false);
+                let moving = spring.moving();
+                if moving {
+                    window.request_animation_frame();
+                }
+                (t.clamp(0.0, 1.0), moving)
             }
-            t.clamp(0.0, 1.0)
         };
-        if t > 0.0 && t < 1.0 {
+        if moving {
             cx.notify();
         }
         // Proportional fixed-aspect-ratio card sizing aligned with actual dialog/nav/row
@@ -2048,7 +2054,7 @@ impl Render for SettingsDialog {
         let scroll_stop = matches!(section, Section::Keyboard | Section::About);
 
         let frame = self.page_motion.sample(motion::enter(0), p.reduce_motion);
-        if frame.is_animating() {
+        if crate::motion::is_animating(frame, p.reduce_motion) {
             window.request_animation_frame();
             cx.notify();
         }

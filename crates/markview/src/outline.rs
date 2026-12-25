@@ -58,15 +58,24 @@ impl Workspace {
             return;
         }
         let text = self.doc.as_ref().map(|doc| doc.text.as_str()).unwrap_or("");
-        if text != self.outline_source {
-            // The same parse that makes the editor's blocks, so the rail
-            // lists exactly the headings the page shows.
-            let mut headings = crate::edit::markdown::outline(text);
-            for heading in &mut headings {
-                heading.text = label(&heading.text);
+        let meta = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut hasher);
+            (text.len(), hasher.finish())
+        };
+        if self.outline_source_meta != Some(meta) {
+            if text != self.outline_source {
+                // The same parse that makes the editor's blocks, so the rail
+                // lists exactly the headings the page shows.
+                let mut headings = crate::edit::markdown::outline(text);
+                for heading in &mut headings {
+                    heading.text = label(&heading.text);
+                }
+                self.outline = headings;
+                self.outline_source = text.to_string();
             }
-            self.outline = headings;
-            self.outline_source = text.to_string();
+            self.outline_source_meta = Some(meta);
         }
     }
 
@@ -83,7 +92,7 @@ impl Workspace {
     }
 
     /// The heading whose section is at the top of the page.
-    fn active_outline_entry(&self, cx: &App) -> Option<usize> {
+    pub(super) fn active_outline_entry(&self, cx: &App) -> Option<usize> {
         let ix = self.editor.as_ref()?.read(cx).top_block(cx)?;
         // Before the first heading, the first one stands for the top.
         Some(self.outline.partition_point(|entry| entry.block <= ix).saturating_sub(1))
@@ -136,12 +145,32 @@ impl Workspace {
                 .transition(motion::effects()),
             reduced,
         );
-        if spatial_frame.is_animating() || effects_frame.is_animating() {
+        let raw_spatial = spatial_frame.target().x_px();
+        let raw_alpha = effects_frame.target().alpha();
+        let spatial_settled = (raw_spatial - target).abs() * 6.0 < 0.5;
+        let effects_settled = (raw_alpha - target).abs() <= 0.01;
+        let reveal_spatial = if spatial_settled {
+            if motion::is_animating(spatial_frame, reduced) {
+                let _ = self.outline_spatial.snap(MotionTarget::default().x(target));
+            }
+            target
+        } else {
+            raw_spatial
+        };
+        let reveal_alpha = if effects_settled {
+            if motion::is_animating(effects_frame, reduced) {
+                let _ = self.outline_effects.snap(MotionTarget::default().opacity(target));
+            }
+            target
+        } else {
+            raw_alpha
+        };
+        if (!spatial_settled && motion::is_animating(spatial_frame, reduced))
+            || (!effects_settled && motion::is_animating(effects_frame, reduced))
+        {
             window.request_animation_frame();
             cx.notify();
         }
-        let reveal_spatial = spatial_frame.target().x_px();
-        let reveal_alpha = effects_frame.target().alpha();
 
         // The list stays up while it fades out, then the dashes return.
         let panel_shown = self.outline_hover || reveal_alpha > 0.06;
@@ -151,7 +180,7 @@ impl Workspace {
             // after clicking a heading and teleporting, with zero cache desync.
             let max_h = window.viewport_size().height * 0.7;
             let rows_h = px(self.outline.len() as f32 * ENTRY_HEIGHT + 2. * PANEL_PADDING).min(max_h);
-            let rows = self.outline_rows(cx);
+            let rows = self.outline_rows(active, cx);
             let shift = (1.0 - reveal_spatial) * 6.0;
             div()
                 .id("outline-panel")
@@ -260,9 +289,8 @@ impl Workspace {
     }
 
     /// The outline list's rows, built inside its hover-cheap list.
-    fn outline_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn outline_rows(&mut self, active: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::of(cx).clone();
-        let active = self.active_outline_entry(cx);
         let min_level = self.outline.iter().map(|entry| entry.level).min().unwrap_or(1);
         let depth = |entry: &crate::edit::markdown::Heading| entry.level.saturating_sub(min_level) as f32;
         let hover = if p.dark { hsla(0.0, 0.0, 1.0, 0.08) } else { hsla(0.0, 0.0, 0.0, 0.07) };

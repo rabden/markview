@@ -115,10 +115,20 @@ impl Render for HoverLayer {
             opacity_motion.initial(MotionTarget::default().opacity(0.0))
         };
         let opacity_frame = self.effects_opacity.sample(opacity_motion, reduced);
-        let alpha = opacity_frame.target().alpha();
+        let raw_alpha = opacity_frame.target().alpha();
+        let opacity_settled = (raw_alpha - target_opacity).abs() <= 0.01;
+        let opacity_animating = !opacity_settled && motion::is_animating(opacity_frame, reduced);
+        let alpha = if opacity_settled {
+            if motion::is_animating(opacity_frame, reduced) {
+                let _ = self.effects_opacity.snap(MotionTarget::default().opacity(target_opacity));
+            }
+            target_opacity
+        } else {
+            raw_alpha
+        };
 
         let Some(anchor) = self.last_rect else {
-            if opacity_frame.is_animating() {
+            if opacity_animating {
                 window.request_animation_frame();
                 cx.notify();
             }
@@ -143,7 +153,24 @@ impl Render for HoverLayer {
         let y_frame = self.spatial_y.sample(y_motion, reduced);
         let h_frame = self.spatial_h.sample(h_motion, reduced);
 
-        if opacity_frame.is_animating() || y_frame.is_animating() || h_frame.is_animating() {
+        let raw_y = y_frame.target().y_px();
+        let raw_h = h_frame.target().y_px().max(0.0);
+        let spatial_settled = (raw_y - target_y).abs() < 0.5 && (raw_h - target_h).abs() < 0.5;
+        let spatial_animating = !spatial_settled
+            && (motion::is_animating(y_frame, reduced) || motion::is_animating(h_frame, reduced));
+        let (draw_y_f32, draw_h_f32) = if spatial_settled {
+            if motion::is_animating(y_frame, reduced) {
+                let _ = self.spatial_y.snap(MotionTarget::default().y(target_y));
+            }
+            if motion::is_animating(h_frame, reduced) {
+                let _ = self.spatial_h.snap(MotionTarget::default().y(target_h));
+            }
+            (target_y, target_h.max(0.0))
+        } else {
+            (raw_y, raw_h)
+        };
+
+        if opacity_animating || spatial_animating {
             window.request_animation_frame();
             cx.notify();
         }
@@ -152,8 +179,8 @@ impl Render for HoverLayer {
             self.last_rect = None;
         }
 
-        let draw_y = px(y_frame.target().y_px());
-        let draw_h = px(h_frame.target().y_px().max(0.0));
+        let draw_y = px(draw_y_f32);
+        let draw_h = px(draw_h_f32);
         let draw_x = anchor.origin.x;
         let draw_w = anchor.size.width;
         let radius = self.radius;

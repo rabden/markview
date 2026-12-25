@@ -61,9 +61,19 @@ pub struct NotionEditor {
     /// markview: the page's scroll offset when the last frame was painted,
     /// which `block_bounds` hold positions for. See `keep_anchor`.
     painted_offset: Pixels,
-    /// markview: where each shown row's top was put last frame, in page
-    /// order. See `keep_anchor`.
-    laid_tops: Vec<(BlockId, Pixels)>,
+    /// markview: where each shown row's top was put last frame, keyed by
+    /// block id for O(1) lookup. See `keep_anchor`.
+    laid_tops: HashMap<BlockId, Pixels>,
+    /// markview: bumped whenever block structure, mode, wrapped row counts,
+    /// or measured row heights/chrome hints change, to invalidate
+    /// `cached_extents` without recomputing on pure-scroll frames.
+    layout_version: u64,
+    /// markview: cached output of `row_extents`, reused across pure-scroll
+    /// frames when `cached_extents_key` still matches.
+    cached_extents: Vec<RowExtent>,
+    /// markview: `(layout_version, page_key, blocks.len(), visible.len())`
+    /// for `cached_extents`.
+    cached_extents_key: Option<(u64, u64, usize, usize)>,
     /// markview: frames drawn since the column last changed width. Rows out
     /// of sight are measured only once it has held still.
     width_settle: u8,
@@ -205,7 +215,10 @@ impl NotionEditor {
             rows: HashMap::new(),
             rows_at: HashMap::new(),
             painted_offset: px(0.),
-            laid_tops: Vec::new(),
+            laid_tops: HashMap::new(),
+            layout_version: 0,
+            cached_extents: Vec::new(),
+            cached_extents_key: None,
             width_settle: u8::MAX,
             fit_hints: HashMap::new(),
             chrome_hints: HashMap::new(),
@@ -491,6 +504,7 @@ impl NotionEditor {
             return;
         }
         self.editable = editable;
+        self.layout_version = self.layout_version.wrapping_add(1);
         // markview: underlines show only while editing.
         self.spell_changed(cx);
         let states: Vec<Entity<EditorState>> = self
@@ -871,6 +885,7 @@ impl NotionEditor {
 
         let ix = ix.min(self.blocks.len());
         self.blocks.insert(ix, block);
+        self.layout_version = self.layout_version.wrapping_add(1);
         if BlockRegistry::global(cx).get(&self.blocks[ix].ty).caps().grid {
             self.restore_grid(id, window, cx);
         }
@@ -884,6 +899,7 @@ impl NotionEditor {
     pub fn remove_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
         self.blocks.remove(ix);
+        self.layout_version = self.layout_version.wrapping_add(1);
         if self.focused == Some(id) {
             self.focused = None;
         }
@@ -1457,6 +1473,7 @@ impl NotionEditor {
     /// nesting changes — the only things that can change it.
     pub(crate) fn remeasure(&mut self, id: BlockId, cx: &App) {
         let Some(ix) = self.index_of(id) else { return };
+        self.layout_version = self.layout_version.wrapping_add(1);
         self.recount_rows(ix, cx);
     }
 
@@ -1465,7 +1482,10 @@ impl NotionEditor {
         let layout = self.layout_at(ix, cx);
         let rows = self.measure_rows(ix, &layout, cx);
         let id = self.blocks[ix].id;
-        self.blocks[ix].rows = rows;
+        if self.blocks[ix].rows != rows {
+            self.blocks[ix].rows = rows;
+            self.layout_version = self.layout_version.wrapping_add(1);
+        }
         let exact = self.laid_at.get(&id).is_some_and(|(at, _)| (*at - self.wrap_width).abs() <= px(0.5));
         self.rows_at.insert(id, (self.wrap_width, exact));
     }
@@ -1918,12 +1938,18 @@ impl NotionEditor {
         // leaving it out while reading moves nothing.
         let gutter = self.editable.then(|| self.render_gutter(ix, window, cx));
         let indicator = self.drop_indicator(ix, cx).filter(|_| self.editable);
+        // markview: in Preview mode, only headings use `group_hover` on the
+        // block group (for their `#` copy-link anchor in `blocks.rs`).
+        // Skipping `.group(...)` on all other blocks avoids per-frame
+        // hover-group tracking across the document on scroll/pointer move.
+        let needs_group =
+            self.editable || self.blocks[ix].ty.as_ref() == super::block::types::HEADING;
 
         div()
             .id(("block", id.0 as usize))
             .test_support()
             .child(probe)
-            .group(group_name(id))
+            .when(needs_group, |this| this.group(group_name(id)))
             .relative()
             // markview: no `w_full` — stretched by the column instead, the
             // row's negative left margin widens it rather than pulling its
@@ -2112,34 +2138,43 @@ impl NotionEditor {
     /// page by it each frame, for ever (a stopped page crept a pixel per
     /// redraw); with nothing above the row changed, the frame lays out as
     /// the last one did and there is nothing to hold.
-    fn keep_anchor(&mut self, extents: &[RowExtent]) {
-        let laid_tops = std::mem::take(&mut self.laid_tops);
-        self.laid_tops.extend(extents.iter().map(|row| (self.blocks[row.ix].id, row.top)));
+    fn keep_anchor(&mut self, extents: &[RowExtent], extents_changed: bool) {
+        if !extents_changed && !self.laid_tops.is_empty() {
+            return;
+        }
         let viewport = self.page_scroll.bounds();
-        if viewport.size.height <= px(0.) || self.pending_scroll.is_some() {
-            return;
+        let mut wanted_scroll = None;
+        if viewport.size.height > px(0.) && self.pending_scroll.is_none() {
+            let offset = self.page_scroll.offset();
+            // How far the page scrolled down since it was painted: the point at
+            // the top of the view now was this much lower then.
+            let scrolled = self.painted_offset - offset.y;
+            let line = viewport.top() + scrolled;
+            let anchor = extents.iter().find_map(|row| {
+                let id = self.blocks[row.ix].id;
+                let bounds = self.block_bounds.get(&id)?;
+                (bounds.bottom() > line).then(|| (id, row.top, line - bounds.top()))
+            });
+            if let Some((id, top, into)) = anchor {
+                let moved = self
+                    .laid_tops
+                    .get(&id)
+                    .is_none_or(|&laid| (laid - top).abs() > px(0.01));
+                if moved {
+                    let wanted = (-(top + into)).min(px(0.));
+                    if (wanted - offset.y).abs() > px(0.5) {
+                        wanted_scroll = Some(gpui_kit::point(offset.x, wanted));
+                    }
+                }
+            }
         }
-        let offset = self.page_scroll.offset();
-        // How far the page scrolled down since it was painted: the point at
-        // the top of the view now was this much lower then.
-        let scrolled = self.painted_offset - offset.y;
-        let line = viewport.top() + scrolled;
-        let anchor = extents.iter().find_map(|row| {
-            let id = self.blocks[row.ix].id;
-            let bounds = self.block_bounds.get(&id)?;
-            (bounds.bottom() > line).then(|| (id, row.top, line - bounds.top()))
-        });
-        let Some((id, top, into)) = anchor else { return };
-        let moved = laid_tops
-            .iter()
-            .find(|(laid, _)| *laid == id)
-            .is_none_or(|(_, laid)| (*laid - top).abs() > px(0.01));
-        if !moved {
-            return;
-        }
-        let wanted = (-(top + into)).min(px(0.));
-        if (wanted - offset.y).abs() > px(0.5) {
-            self.page_scroll.set_offset(gpui_kit::point(offset.x, wanted));
+        self.laid_tops.clear();
+        self.laid_tops
+            .reserve(extents.len().saturating_sub(self.laid_tops.len()));
+        self.laid_tops
+            .extend(extents.iter().map(|row| (self.blocks[row.ix].id, row.top)));
+        if let Some(point) = wanted_scroll {
+            self.page_scroll.set_offset(point);
         }
     }
 
@@ -2287,15 +2322,32 @@ impl NotionEditor {
                     let text_key = Self::text_key(&this.blocks[ix]);
                     this.laid_at.insert(id, (this.wrap_width, text_key));
                     let height = bounds.size.height;
-                    let settled = this.rows.get(&id).is_some_and(|row| {
+                    let prev = this.rows.get(&id).copied();
+                    let settled = prev.is_some_and(|row| {
                         row.key == key && row.page == page && (row.height - height).abs() < px(0.01)
                     });
                     let layout = this.layout_at(ix, cx);
                     let text = this.text_estimate(ix, &layout, cx);
                     if settled && Self::estimable(&this.blocks[ix].ty) {
-                        this.chrome_hints.insert(this.blocks[ix].ty.clone(), (height - text).max(px(0.)));
+                        let new_chrome = (height - text).max(px(0.));
+                        let prev_chrome = this.chrome_hints.get(&this.blocks[ix].ty).copied();
+                        if prev_chrome.is_none_or(|c| (c - new_chrome).abs() >= px(0.01)) {
+                            this.chrome_hints.insert(this.blocks[ix].ty.clone(), new_chrome);
+                            this.layout_version = this.layout_version.wrapping_add(1);
+                        }
                     }
-                    this.rows.insert(id, RowMeasure { height, key, page, settled, text });
+                    let next = RowMeasure { height, key, page, settled, text };
+                    let row_changed = prev.is_none_or(|r| {
+                        (r.height - next.height).abs() >= px(0.01)
+                            || r.key != next.key
+                            || r.page != next.page
+                            || r.settled != next.settled
+                            || (r.text - next.text).abs() >= px(0.01)
+                    });
+                    if row_changed {
+                        this.rows.insert(id, next);
+                        this.layout_version = this.layout_version.wrapping_add(1);
+                    }
                 });
             },
             |_, _, _, _| {},
@@ -2465,6 +2517,7 @@ impl NotionEditor {
     /// blocks the change touched. The host serializes the whole document on
     /// each event, so a paste of N blocks used to serialize it 2N times.
     pub(crate) fn document_changed(&mut self, cx: &mut Context<Self>) {
+        self.layout_version = self.layout_version.wrapping_add(1);
         if std::mem::replace(&mut self.change_pending, true) {
             return;
         }
@@ -2582,8 +2635,14 @@ impl Render for NotionEditor {
         // markview: where every row sits, from the heights known so far;
         // the row at the top of the view stays put as they change.
         let page_key = self.page_key(cx);
-        let extents = self.row_extents(&visible, page_key, cx);
-        self.keep_anchor(&extents);
+        let extents_key = (self.layout_version, page_key, self.blocks.len(), visible.len());
+        let extents_changed = self.cached_extents_key != Some(extents_key);
+        if extents_changed {
+            self.cached_extents = self.row_extents(&visible, page_key, cx);
+            self.cached_extents_key = Some(extents_key);
+        }
+        let extents = std::mem::take(&mut self.cached_extents);
+        self.keep_anchor(&extents, extents_changed);
         // Block bounds are re-reported by every block that lays out this
         // frame, so blocks that went away leave nothing behind.
         self.block_bounds.clear();
@@ -2591,6 +2650,7 @@ impl Render for NotionEditor {
         // markview: rows far from the screen stand in as one empty box per
         // run, as tall as they are.
         let (plan, unmeasured_from) = self.row_plan(&extents, cx);
+        self.cached_extents = extents;
         self.unmeasured_from = unmeasured_from;
         if unmeasured_from != usize::MAX {
             // More rows to measure: the next frame takes the next batch.

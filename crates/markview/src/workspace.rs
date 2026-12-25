@@ -567,6 +567,12 @@ pub struct Workspace {
     outline: Vec<outline::OutlineEntry>,
     /// The text the outline was taken from.
     outline_source: String,
+    /// Cached `(byte_len, hash)` of `outline_source` for fast-path skip in `refresh_outline`.
+    outline_source_meta: Option<(usize, u64)>,
+    /// Last active outline heading index observed from the editor.
+    last_outline_active: Option<usize>,
+    /// Last dirty state observed from the editor/document.
+    last_editor_dirty: bool,
     /// Typing holds the outline back until it pauses; reading the whole
     /// file again on every key was most of a keystroke's work.
     outline_held: bool,
@@ -604,6 +610,8 @@ pub struct Workspace {
     palette_focus: FocusHandle,
     palette_scroll: ScrollHandle,
     palette_rail: ScrollbarState,
+    /// Quantized top/bottom edge-fade bucket for the command palette scroll area.
+    palette_fade_bucket: (u8, u8),
     /// Cached reading metadata for the open document.
     word_count: usize,
     reading_mins: usize,
@@ -612,6 +620,8 @@ pub struct Workspace {
     external_drag_clear: Task<()>,
     /// Scroll handle for the sidebar library list (drives scroll-aware edge fades).
     sidebar_scroll: ScrollHandle,
+    /// Quantized top/bottom edge-fade bucket for the sidebar scroll area.
+    sidebar_fade_bucket: (u8, u8),
     /// In-place copy confirmation state for the top-bar filename pill.
     path_copied: bool,
     path_copied_task: Task<()>,
@@ -775,6 +785,9 @@ impl Workspace {
             sidebar_animating: false,
             outline: Vec::new(),
             outline_source: String::new(),
+            outline_source_meta: None,
+            last_outline_active: None,
+            last_editor_dirty: false,
             outline_held: false,
             outline_hold: Task::ready(()),
             outline_hover: false,
@@ -799,11 +812,13 @@ impl Workspace {
             palette_focus: cx.focus_handle(),
             palette_scroll: ScrollHandle::new(),
             palette_rail: ScrollbarState::default(),
+            palette_fade_bucket: (0, 0),
             word_count: 0,
             reading_mins: 0,
             external_drag_over: false,
             external_drag_clear: Task::ready(()),
             sidebar_scroll: ScrollHandle::new(),
+            sidebar_fade_bucket: (0, 0),
             path_copied: false,
             path_copied_task: Task::ready(()),
         }
@@ -1054,7 +1069,17 @@ impl Workspace {
             }
             MarkdownEditorEvent::OpenLink(url) => this.follow_link(url, window, cx),
         });
-        self._scroll_observers = vec![cx.observe(&editor, |_, _, cx| cx.notify())];
+        self.last_outline_active = None;
+        self.last_editor_dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
+        self._scroll_observers = vec![cx.observe(&editor, |this, _, cx| {
+            let active = this.active_outline_entry(cx);
+            let dirty = this.doc.as_ref().is_some_and(Doc::is_dirty);
+            if active != this.last_outline_active || dirty != this.last_editor_dirty {
+                this.last_outline_active = active;
+                this.last_editor_dirty = dirty;
+                cx.notify();
+            }
+        })];
         self.editor = Some(editor);
         self._editor_subscription = Some(subscription);
     }
@@ -1781,15 +1806,22 @@ impl Workspace {
     fn library_list(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = self.doc.as_ref().and_then(|d| d.path.clone());
         let drop = self.library_drop.filter(|_| cx.has_active_drag());
-        let key = crate::hover::key((
-            in_card,
-            &self.pinned,
-            &self.library,
-            &current,
-            self.drafts.iter().map(|d| (d.id.as_str(), d.title.as_str())).collect::<Vec<_>>(),
-            self.current_draft(),
-            drop,
-        ));
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            in_card.hash(&mut hasher);
+            self.pinned.hash(&mut hasher);
+            self.library.hash(&mut hasher);
+            current.hash(&mut hasher);
+            self.drafts.len().hash(&mut hasher);
+            for d in &self.drafts {
+                d.id.hash(&mut hasher);
+                d.title.hash(&mut hasher);
+            }
+            self.current_draft().hash(&mut hasher);
+            drop.hash(&mut hasher);
+            hasher.finish()
+        };
         let rows = self.library_list.rows(key, StyleRefinement::default().size_full(), cx, move |this, _, cx| {
             this.library_rows(in_card, cx)
         });
@@ -2219,7 +2251,7 @@ impl Workspace {
             let (scale, light, moving) = s.btn.step(p.reduce_motion);
             (s.hovered, s.pressed, scale, light, moving)
         });
-        if moving {
+        if moving && !p.reduce_motion {
             window.request_animation_frame();
         }
         let show_glass = is_hovered || is_pressed;
@@ -3000,13 +3032,23 @@ impl Workspace {
         if !effects_frame.is_mounted() && !spatial_frame.is_mounted() {
             return (None, 0.0);
         }
-        if spatial_frame.is_animating() || effects_frame.is_animating() {
+        let target_alpha = if shown { 1.0 } else { 0.0 };
+        let target_x = if shown { 0.0 } else if fits { RECENTS_CARD_INSET } else { 0.0 };
+        let target_y = if shown { 0.0 } else if fits { 0.0 } else { -6.0 };
+        let raw_alpha = effects_frame.target().alpha();
+        let raw_dx = spatial_frame.target().x_px();
+        let raw_dy = spatial_frame.target().y_px();
+        let effects_settled = (raw_alpha - target_alpha).abs() <= 0.01;
+        let spatial_settled = (raw_dx - target_x).abs() < 0.5 && (raw_dy - target_y).abs() < 0.5;
+        let reveal = if effects_settled { target_alpha } else { raw_alpha };
+        let dx = if spatial_settled { target_x } else { raw_dx };
+        let dy = if spatial_settled { target_y } else { raw_dy };
+        if (!spatial_settled && motion::is_animating(spatial_frame, reduced))
+            || (!effects_settled && motion::is_animating(effects_frame, reduced))
+        {
             window.request_animation_frame();
             cx.notify();
         }
-        let reveal = effects_frame.target().alpha();
-        let dx = spatial_frame.target().x_px();
-        let dy = spatial_frame.target().y_px();
         let reserve_px = if fits {
             reserve.unwrap_or(0.0) * reveal
         } else {
@@ -4066,7 +4108,18 @@ impl Workspace {
                                         }))
                                         .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                                             this.palette_rail.note_scroll(&this.palette_scroll);
-                                            cx.notify();
+                                            let scroll_y = f32::from(this.palette_scroll.offset().y);
+                                            let max_scroll = f32::from(this.palette_scroll.max_offset().y);
+                                            let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
+                                            let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
+                                            let bucket = (
+                                                (top_alpha * 10.0).round() as u8,
+                                                (bottom_alpha * 10.0).round() as u8,
+                                            );
+                                            if bucket != this.palette_fade_bucket {
+                                                this.palette_fade_bucket = bucket;
+                                                cx.notify();
+                                            }
                                         }))
                                         .child(
                                             v_flex()
@@ -4616,11 +4669,11 @@ impl Render for Workspace {
                 // The welcome screen settles in smoothly on launch.
                 let since = *self.welcome_since.get_or_insert_with(std::time::Instant::now);
                 let elapsed = since.elapsed().as_secs_f32();
-                if elapsed < WELCOME_RISE && !p.reduce_motion {
+                let progress = welcome_progress(elapsed, p.reduce_motion);
+                if elapsed < WELCOME_RISE && !p.reduce_motion && (1.0 - progress).abs() > 0.01 {
                     window.request_animation_frame();
                     cx.notify();
                 }
-                let progress = welcome_progress(elapsed, p.reduce_motion);
                 self.render_welcome(progress, cx).into_any_element()
             }
         };
@@ -4684,16 +4737,23 @@ impl Render for Workspace {
 
         let reduced = motion::reduced_motion(cx);
         let entrance = self.body_motion.sample(motion::enter(0), reduced);
+        let entrance_settled = entrance.target().y_px().abs() < 0.5
+            && (entrance.target().alpha() - 1.0).abs() <= 0.01;
         let body = motion::apply_settle(div().size_full().min_w_0().overflow_hidden(), entrance).child(body);
+        let dialog_present = window.has_active_dialog(cx);
         let scrim = self.scrim_motion.sample(
             Motion::new(MotionTarget::default().opacity(1.0))
                 .initial(MotionTarget::default().opacity(0.0))
                 .exit(MotionTarget::default().opacity(0.0))
-                .present(window.has_active_dialog(cx))
+                .present(dialog_present)
                 .transition(motion::fade()),
             reduced,
         );
-        if entrance.is_animating() || scrim.is_animating() {
+        let scrim_target = if dialog_present { 1.0 } else { 0.0 };
+        let scrim_settled = (scrim.target().alpha() - scrim_target).abs() <= 0.01;
+        if (!entrance_settled && motion::is_animating(entrance, reduced))
+            || (!scrim_settled && motion::is_animating(scrim, reduced))
+        {
             window.request_animation_frame();
             cx.notify();
         }

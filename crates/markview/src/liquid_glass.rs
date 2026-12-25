@@ -68,7 +68,7 @@ pub fn rubber_band(distance: f32, limit: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// Precision for positions and sizes in logical points (`rust-glass/src/animation.rs`).
-pub const POINTS: f32 = 0.01;
+pub const POINTS: f32 = 0.35;
 
 /// Damped harmonic oscillator tuning in SwiftUI convention (`rust-glass/src/animation.rs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,7 +104,7 @@ pub struct Spring {
 }
 
 impl Spring {
-    pub const PRECISION: f32 = 0.002;
+    pub const PRECISION: f32 = 0.015;
 
     pub fn new(value: f32) -> Self {
         Self {
@@ -992,22 +992,31 @@ pub fn liquid_glass_tab_bar(
             p.reduce_motion,
         );
 
-        let press_moving = st.press.step(
-            if held { 1.0 } else { 0.0 },
-            Tuning::new(0.30, 0.74),
-            dt,
-        );
-        let glow_moving = st.glow.step(
-            if held { 1.0 } else { 0.0 },
-            if held {
-                Tuning::new(0.16, 1.0)
-            } else {
-                Tuning::new(0.50, 1.0)
-            },
-            dt,
-        );
+        let press_target = if held { 1.0 } else { 0.0 };
+        let glow_target = if held { 1.0 } else { 0.0 };
+        let (press_moving, glow_moving) = if p.reduce_motion {
+            st.press.snap(press_target);
+            st.glow.snap(glow_target);
+            (false, false)
+        } else {
+            let press_moving = st.press.step(
+                press_target,
+                Tuning::new(0.30, 0.74),
+                dt,
+            );
+            let glow_moving = st.glow.step(
+                glow_target,
+                if held {
+                    Tuning::new(0.16, 1.0)
+                } else {
+                    Tuning::new(0.50, 1.0)
+                },
+                dt,
+            );
+            (press_moving, glow_moving)
+        };
 
-        let moving = f.moving || press_moving || glow_moving || held;
+        let moving = f.moving || press_moving || glow_moving;
         if !moving {
             st.reset_clock();
         }
@@ -1472,7 +1481,7 @@ pub fn liquid_glass_switch(
         }
         let lifted_now = (st.held || hanging) && !disabled;
 
-        // Decoupled well-fade spring: ON response 0.68 / zeta 1.0, OFF response 0.40 / zeta 1.0.
+        // Decoupled well-fade spring: ON response 0.28 / zeta 1.0, OFF response 0.24 / zeta 1.0.
         let preview_on = if st.held && moved {
             target > mid
         } else {
@@ -1480,9 +1489,9 @@ pub fn liquid_glass_switch(
         };
         let well_target = if preview_on { 1.0 } else { 0.0 };
         let well_tuning = if preview_on {
-            Tuning::new(0.68, 1.0)
+            Tuning::new(0.28, 1.0)
         } else {
-            Tuning::new(0.40, 1.0)
+            Tuning::new(0.24, 1.0)
         };
         if p.reduce_motion {
             st.well.snap(well_target);
@@ -1501,7 +1510,7 @@ pub fn liquid_glass_switch(
             p.reduce_motion,
             Material::LENS.liquidity,
         );
-        let moving = f.moving || well_moving || lifted_now;
+        let moving = f.moving || well_moving;
         if !moving {
             st.reset_clock();
         }
@@ -1862,7 +1871,7 @@ pub fn liquid_glass_segmented(
             dt,
             p.reduce_motion,
         );
-        let moving = f.moving || cw_moving || held;
+        let moving = f.moving || cw_moving;
         if !moving {
             st.reset_clock();
         }
@@ -2173,20 +2182,20 @@ impl LiquidGlassButtonState {
             return (self.scale.value, self.light.value, false);
         }
         // unzoid/liquid-glass flexSize compact springs:
-        // pressed: response 0.262, zeta 0.625; release: response 0.40, zeta 0.375.
+        // pressed: response 0.262, zeta 0.625; release: response 0.40, zeta 0.75.
         let s_tune = if self.held {
             Tuning::new(0.262, 0.625)
         } else {
-            Tuning::new(0.40, 0.375)
+            Tuning::new(0.40, 0.75)
         };
         let l_tune = if self.held {
             Tuning::new(0.10, 1.0)
         } else {
-            Tuning::new(0.50, 1.0)
+            Tuning::new(0.26, 1.0)
         };
         self.scale.step(scale_target, s_tune, dt);
         self.light.step(light_target, l_tune, dt);
-        let moving = !self.scale.at_rest(scale_target) || !self.light.at_rest(light_target) || self.held;
+        let moving = !self.scale.at_rest(scale_target) || !self.light.at_rest(light_target);
         if !moving {
             self.last_frame = None;
         }
@@ -2721,7 +2730,7 @@ pub fn liquid_glass_mode_tabs(
         let f = st
             .thumb
             .step_flex(target, follow, held, rest, lifted, flex, dt, p.reduce_motion);
-        let moving = f.moving || cw_moving || held;
+        let moving = f.moving || cw_moving;
         if !moving {
             st.reset_clock();
         }

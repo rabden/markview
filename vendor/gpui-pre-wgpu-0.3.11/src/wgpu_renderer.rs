@@ -234,6 +234,7 @@ struct WgpuRendererCore {
     is_software_renderer: bool,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    last_globals_key: Option<(Size<DevicePixels>, bool, bool)>,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -1428,6 +1429,7 @@ impl WgpuRendererCore {
             is_software_renderer,
             target_format,
             max_texture_size,
+            last_globals_key: None,
         }
     }
 
@@ -1517,37 +1519,41 @@ impl WgpuRendererCore {
             self.ensure_intermediate_textures(size);
         }
 
-        let gamma_params = GammaParams {
-            gamma_ratios: self.rendering_params.gamma_ratios,
-            grayscale_enhanced_contrast: self.rendering_params.grayscale_enhanced_contrast,
-            subpixel_enhanced_contrast: self.rendering_params.subpixel_enhanced_contrast,
-            is_bgr: self.is_bgr as u32,
-            _pad: 0,
-        };
-        let globals = GlobalParams {
-            viewport_size: [size.width.0 as f32, size.height.0 as f32],
-            premultiplied_alpha: premultiplied_alpha as u32,
-            pad: 0,
-        };
-        let path_globals = GlobalParams {
-            premultiplied_alpha: 0,
-            ..globals
-        };
-        self.resources.queue.write_buffer(
-            &self.resources.globals_buffer,
-            0,
-            bytemuck::bytes_of(&globals),
-        );
-        self.resources.queue.write_buffer(
-            &self.resources.globals_buffer,
-            self.path_globals_offset,
-            bytemuck::bytes_of(&path_globals),
-        );
-        self.resources.queue.write_buffer(
-            &self.resources.globals_buffer,
-            self.gamma_offset,
-            bytemuck::bytes_of(&gamma_params),
-        );
+        let globals_key = (size, premultiplied_alpha, self.is_bgr);
+        if self.last_globals_key != Some(globals_key) {
+            let gamma_params = GammaParams {
+                gamma_ratios: self.rendering_params.gamma_ratios,
+                grayscale_enhanced_contrast: self.rendering_params.grayscale_enhanced_contrast,
+                subpixel_enhanced_contrast: self.rendering_params.subpixel_enhanced_contrast,
+                is_bgr: self.is_bgr as u32,
+                _pad: 0,
+            };
+            let globals = GlobalParams {
+                viewport_size: [size.width.0 as f32, size.height.0 as f32],
+                premultiplied_alpha: premultiplied_alpha as u32,
+                pad: 0,
+            };
+            let path_globals = GlobalParams {
+                premultiplied_alpha: 0,
+                ..globals
+            };
+            self.resources.queue.write_buffer(
+                &self.resources.globals_buffer,
+                0,
+                bytemuck::bytes_of(&globals),
+            );
+            self.resources.queue.write_buffer(
+                &self.resources.globals_buffer,
+                self.path_globals_offset,
+                bytemuck::bytes_of(&path_globals),
+            );
+            self.resources.queue.write_buffer(
+                &self.resources.globals_buffer,
+                self.gamma_offset,
+                bytemuck::bytes_of(&gamma_params),
+            );
+            self.last_globals_key = Some(globals_key);
+        }
 
         self.record_frame(scene, target_texture, target_view, clear_color)
             .inspect_err(|_| {
@@ -1964,7 +1970,8 @@ impl WgpuRendererCore {
         paths: &[Path<ScaledPixels>],
         instance_offset: &mut u64,
     ) -> Result<bool> {
-        let mut vertices = Vec::new();
+        let total_verts: usize = paths.iter().map(|p| p.vertices.len()).sum();
+        let mut vertices = Vec::with_capacity(total_verts);
         for path in paths {
             let bounds = path.clipped_bounds();
             vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
@@ -2700,11 +2707,16 @@ impl RenderingParameters {
     fn new(adapter: &wgpu::Adapter, surface_format: wgpu::TextureFormat) -> Self {
         use std::env;
 
-        let format_features = adapter.get_texture_format_features(surface_format);
-        let path_sample_count = [4, 2, 1]
-            .into_iter()
-            .find(|&n| format_features.flags.sample_count_supported(n))
-            .unwrap_or(1);
+        let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        let path_sample_count = if is_cpu {
+            1
+        } else {
+            let format_features = adapter.get_texture_format_features(surface_format);
+            [4, 2, 1]
+                .into_iter()
+                .find(|&n| format_features.flags.sample_count_supported(n))
+                .unwrap_or(1)
+        };
 
         let gamma = env::var("ZED_FONTS_GAMMA")
             .ok()
