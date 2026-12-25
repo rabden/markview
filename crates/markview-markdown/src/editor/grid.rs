@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::input::{EditorState, InputEvent, TextDecoration, TextDecorationCollection};
-use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, Global, Pixels, Subscription, Window, px};
+use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, Global, Pixels, SharedString, Subscription, Window, px};
 
 use super::mark::{MarkKind, MarkList, diff_edit};
 
@@ -33,6 +33,7 @@ impl Global for CellCodec {}
 pub struct Cell {
     state: Option<Entity<EditorState>>,
     text: String,
+    shared_text: SharedString,
     /// What the document stores for the cell: its source as written until
     /// the cell is edited, then the text and marks written out again.
     source: String,
@@ -52,6 +53,10 @@ impl Cell {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn shared_text(&self) -> SharedString {
+        self.shared_text.clone()
     }
 
     /// What the document stores for this cell.
@@ -276,9 +281,11 @@ impl NotionEditor {
                     }
                 };
                 let lines = decoded_text.lines().count().max(1);
+                let shared_text = SharedString::from(decoded_text.clone());
                 built.push(Cell {
                     state: None,
                     text: decoded_text,
+                    shared_text,
                     source: source.clone(),
                     marks,
                     decorations: None,
@@ -321,6 +328,7 @@ impl NotionEditor {
         Cell {
             state: None,
             text: String::new(),
+            shared_text: SharedString::default(),
             source: String::new(),
             marks: MarkList::new(),
             decorations: None,
@@ -526,6 +534,7 @@ impl NotionEditor {
             }
         }
         cell.marks.clamp(text.len());
+        cell.shared_text = SharedString::from(text.clone());
         cell.text = text;
         reencode(cell, cx);
         paint_cell_marks(cell, cx);

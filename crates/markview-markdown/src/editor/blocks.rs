@@ -1120,18 +1120,20 @@ impl BlockSpec for Table {
         let grid = ctx.grid?;
         let columns = grid.columns();
         let widths = column_widths(ctx, grid, window, cx);
+        let aligns = column_aligns(ctx, columns);
+        let family = BlockLayout::new(&ctx.theme).family(&ctx.theme, cx.theme());
+        let palette = crate::theme::Palette::current(cx);
+        let fg = cx.theme().foreground;
+        let sel_bg = cx.theme().selection.opacity(0.55);
+        let border = cx.theme().border;
         let rows: Vec<AnyElement> = (0..grid.rows())
-            .map(|row| render_row(ctx, grid, row, &widths, window, cx))
+            .map(|row| {
+                render_row(
+                    ctx, grid, row, &widths, &aligns, &family, &palette, fg, sel_bg, border, window,
+                    cx,
+                )
+            })
             .collect();
-
-        let inset = ctx.theme.table_cell_inset * 2.;
-        let row_controls: Vec<AnyElement> = if ctx.editable {
-            (0..grid.rows())
-                .map(|row| row_control(ctx, row, grid.row_height(row) + inset, cx))
-                .collect()
-        } else {
-            Vec::new()
-        };
 
         // markview: a table whose columns want more than the text column
         // keeps the column's left edge and grows to the right, into the page
@@ -1150,6 +1152,31 @@ impl BlockSpec for Table {
         let side = ctx.theme.rems(1.375);
         let gap = ctx.theme.rems(0.125);
         let bar = ctx.theme.rems(1.375);
+
+        if !ctx.editable {
+            return Some(
+                div()
+                    .id(("table-scroll", ctx.id.0 as usize))
+                    .mr(-reach)
+                    .pt(side)
+                    .pb(bar + px(4.))
+                    .min_w(px(0.))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w(minimum + px(2.))
+                            .child(table_frame(ctx, rows, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let inset = ctx.theme.table_cell_inset * 2.;
+        let row_controls: Vec<AnyElement> = (0..grid.rows())
+            .map(|row| row_control(ctx, row, grid.row_height(row) + inset, cx))
+            .collect();
         let column_controls = h_flex()
             .pl(px(1.))
             .pr(px(1.))
@@ -1435,6 +1462,12 @@ fn render_row(
     grid: &super::grid::CellGrid,
     row: usize,
     widths: &[(Pixels, Pixels)],
+    aligns: &[ColumnAlign],
+    family: &SharedString,
+    palette: &crate::theme::Palette,
+    fg: gpui_kit::Hsla,
+    sel_bg: gpui_kit::Hsla,
+    border: gpui_kit::Hsla,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -1446,9 +1479,8 @@ fn render_row(
     // asks its own input how much height that takes.
     let text_height = grid.row_text_height(row);
     let row_height = grid.row_height(row);
-    let aligns = column_aligns(ctx, columns);
-    let family = BlockLayout::new(&ctx.theme).family(&ctx.theme, cx.theme());
     let fallback_line_height = ctx.theme.table_text_size * ctx.theme.table_line_height;
+    let hairline = palette.hairline(0.04);
     let cells: Vec<AnyElement> = (0..columns)
         .filter_map(|column| {
             let cell = grid.cell(super::grid::CellPosition::new(row, column))?;
@@ -1482,8 +1514,20 @@ fn render_row(
                 .absolute()
                 .size_full()
             });
-            let content: AnyElement = if let Some(state) = mounted {
-                Editor::new(state)
+            let outer = div()
+                .relative()
+                .flex_grow(f32::from(widths[column].0))
+                .flex_shrink(f32::from(widths[column].0))
+                .flex_basis(px(0.))
+                .min_w(widths[column].1)
+                .py(inset)
+                .when_some(probe, |this, probe| this.child(probe))
+                .when(picked, |this| this.bg(sel_bg))
+                .when(framed && column + 1 < columns, |this| {
+                    this.border_r_1().border_color(hairline)
+                });
+            if let Some(state) = mounted {
+                let content = Editor::new(state)
                     .when_some(fitted, |this, width| this.w(width + px(24.)))
                     .readonly(!ctx.editable)
                     .appearance(false)
@@ -1492,84 +1536,73 @@ fn render_row(
                     .text_size(ctx.theme.table_text_size)
                     .line_height(relative(ctx.theme.table_line_height))
                     .font_family(family.clone())
-                    .text_color(cx.theme().foreground)
+                    .text_color(fg)
                     .when(header, |this| {
                         this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
-                    })
-                    .into_any_element()
+                    });
+                Some(
+                    outer
+                        .when(fitted.is_some(), |this| {
+                            this.flex()
+                                .when(align == ColumnAlign::Center, |this| this.justify_center())
+                                .when(align == ColumnAlign::End, |this| this.justify_end())
+                        })
+                        .child(content)
+                        .into_any_element(),
+                )
             } else {
-                let text = SharedString::from(cell.text().to_string());
-                let editor = ctx.editor.clone();
-                let block = ctx.id;
-                div()
-                    .w_full()
-                    .min_h(cell.fallback_height(fallback_line_height))
-                    .px(px(12.))
-                    .text_size(ctx.theme.table_text_size)
-                    .line_height(relative(ctx.theme.table_line_height))
-                    .font_family(family.clone())
-                    .text_color(cx.theme().foreground)
-                    .when(header, |this| {
-                        this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
-                    })
-                    .when(align != ColumnAlign::Start, |this| {
-                        this.flex()
-                            .when(align == ColumnAlign::Center, |this| this.justify_center())
-                            .when(align == ColumnAlign::End, |this| this.justify_end())
-                    })
-                    .when(ctx.editable, |this| {
-                        this.cursor_text().on_mouse_down(
-                            gpui_kit::MouseButton::Left,
-                            move |_, window, cx| {
-                                cx.stop_propagation();
-                                let _ = editor.update(cx, |this, cx| {
-                                    this.focus_cell(block, at, window, cx);
-                                });
-                            },
-                        )
-                    })
-                    .child(text)
-                    .into_any_element()
-            };
-            Some(
-                div()
-                    .relative()
-                    .flex_grow(f32::from(widths[column].0))
-                    .flex_shrink(f32::from(widths[column].0))
-                    .flex_basis(px(0.))
-                    .min_w(widths[column].1)
-                    .py(inset)
-                    .when_some(probe, |this, probe| this.child(probe))
-                    .when(picked, |this| this.bg(cx.theme().selection.opacity(0.55)))
-                    .when(framed && column + 1 < columns, |this| {
-                        this.border_r_1().border_color(crate::theme::Palette::current(cx).hairline(0.04))
-                    })
-                    .when(fitted.is_some(), |this| {
-                        this.flex().when(align == ColumnAlign::Center, |this| this.justify_center())
-                            .when(align == ColumnAlign::End, |this| this.justify_end())
-                    })
-                    .child(content)
-                    .into_any_element(),
-            )
+                let text = cell.shared_text();
+                Some(
+                    outer
+                        .min_h(cell.fallback_height(fallback_line_height))
+                        .px(px(12.))
+                        .text_size(ctx.theme.table_text_size)
+                        .line_height(relative(ctx.theme.table_line_height))
+                        .font_family(family.clone())
+                        .text_color(fg)
+                        .when(header, |this| {
+                            this.font_weight(if framed { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                        })
+                        .when(align != ColumnAlign::Start, |this| {
+                            this.flex()
+                                .when(align == ColumnAlign::Center, |this| this.justify_center())
+                                .when(align == ColumnAlign::End, |this| this.justify_end())
+                        })
+                        .when(ctx.editable, |this| {
+                            let editor = ctx.editor.clone();
+                            let block = ctx.id;
+                            this.cursor_text().on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let _ = editor.update(cx, |this, cx| {
+                                        this.focus_cell(block, at, window, cx);
+                                    });
+                                },
+                            )
+                        })
+                        .child(text)
+                        .into_any_element(),
+                )
+            }
         })
         .collect();
 
-    let p = crate::theme::Palette::current(cx);
     h_flex()
         .w_full()
         .h(row_height + inset * 2.)
         .items_stretch()
         .when(framed && header, |this| {
-            this.bg(p.surface_card.opacity(if p.dark { 0.72 } else { 0.65 }))
+            this.bg(palette.surface_card.opacity(if palette.dark { 0.72 } else { 0.65 }))
         })
-        .when(!header, |this| this.hover(|s| s.bg(p.ink(0.03))))
+        .when(!header, |this| this.hover(|s| s.bg(palette.ink(0.03))))
         // Header row gets a crisp border_strong bottom rule; framed rows show
         // lines under every row; bare tables only between rows.
         .when(if framed { row < grid.rows() } else { row + 1 < grid.rows() }, |this| {
             this.border_b_1().border_color(if header {
-                p.border_strong
+                palette.border_strong
             } else if framed {
-                cx.theme().border
+                border
             } else {
                 ctx.theme.table_rule
             })
