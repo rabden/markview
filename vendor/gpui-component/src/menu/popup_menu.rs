@@ -341,6 +341,14 @@ pub struct PopupMenu {
     /// content mask, so the items container's `overflow_y_scroll` clip never
     /// reaches it, while the scroll offset is still baked into its anchor.
     priority: usize,
+    /// Index of the currently open submenu (opened on click / Right / Enter, never on hover).
+    open_submenu_index: Option<usize>,
+    /// Stacked submenu back header label (when rendered in unzoid/liquid-glass stack presentation).
+    stack_back_label: Option<SharedString>,
+    /// Stacked submenu back header icon.
+    stack_back_icon: Option<Icon>,
+    /// Parent menu width mirrored onto stacked submenu so it aligns 1:1 over parent.
+    stack_parent_width: Option<Pixels>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -374,6 +382,10 @@ impl PopupMenu {
             size: Size::default(),
             submenu_anchor: (Anchor::TopLeft, Pixels::ZERO),
             priority: gpui_base::POPUP_PRIORITY,
+            open_submenu_index: None,
+            stack_back_label: None,
+            stack_back_icon: None,
+            stack_parent_width: None,
             _subscriptions: vec![],
         }
     }
@@ -855,7 +867,7 @@ impl PopupMenu {
     }
 
     pub(crate) fn active_submenu(&self) -> Option<Entity<PopupMenu>> {
-        if let Some(ix) = self.selected_index {
+        if let Some(ix) = self.open_submenu_index {
             if let Some(item) = self.menu_items.get(ix) {
                 return match item {
                     PopupMenuItem::Submenu { menu, .. } => Some(menu.clone()),
@@ -927,6 +939,7 @@ impl PopupMenu {
                     Some(PopupMenuItem::Submenu {
                         disabled: false, ..
                     }) => {
+                        self.open_submenu_index = Some(index);
                         self._select_submenu(window, cx);
                     }
                     _ => {}
@@ -1054,6 +1067,13 @@ impl PopupMenu {
     }
 
     fn _select_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open_submenu_index.is_none() {
+            if let Some(ix) = self.selected_index {
+                if matches!(self.menu_items.get(ix), Some(PopupMenuItem::Submenu { disabled: false, .. })) {
+                    self.open_submenu_index = Some(ix);
+                }
+            }
+        }
         if let Some(active_submenu) = self.active_submenu() {
             // Focus the submenu, so that can be handle the action.
             active_submenu.update(cx, |view, cx| {
@@ -1075,10 +1095,14 @@ impl PopupMenu {
 
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(active_submenu) = self.active_submenu() {
+            self.open_submenu_index = None;
             active_submenu.update(cx, |view, cx| {
                 view.selected_index = None;
+                view.open_submenu_index = None;
+                view.opened_at = None;
                 cx.notify();
             });
+            cx.notify();
             return true;
         }
 
@@ -1094,7 +1118,10 @@ impl PopupMenu {
         };
 
         self.selected_index = None;
+        self.open_submenu_index = None;
+        self.opened_at = None;
         parent.update(cx, |view, cx| {
+            view.open_submenu_index = None;
             view.focus_handle.focus(window, cx);
             cx.notify();
         });
@@ -1122,6 +1149,7 @@ impl PopupMenu {
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_index = None;
+        self.open_submenu_index = None;
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1155,10 +1183,11 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Do not dismiss, if click inside the parent menu
+        // If clicking inside the parent menu while a stacked submenu is open, close just the submenu and return to parent.
         if let Some(parent) = self.parent_menu.as_ref() {
             if let Some(parent) = parent.upgrade() {
                 if parent.read(cx).bounds.contains(position) {
+                    self._focus_parent_menu(window, cx);
                     return;
                 }
             }
@@ -1223,7 +1252,8 @@ impl PopupMenu {
         has_icon: bool,
         checked: bool,
         icon: Option<Icon>,
-        _: &mut Window,
+        scale: f32,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         if !has_icon {
@@ -1238,7 +1268,8 @@ impl PopupMenu {
             Icon::empty()
         };
 
-        Some(icon.xsmall())
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
+        Some(icon.with_size(icon_size))
     }
 
     /// markview: the share (0 to 1) of item `ix` the plate covers, times the
@@ -1280,7 +1311,8 @@ impl PopupMenu {
             (Anchor::TopLeft, bounds.size.width - px(8.))
         };
 
-        let is_bottom_pos = bounds.origin.y + bounds.size.height > window.bounds().size.height;
+        let is_bottom_pos =
+            bounds.origin.y + bounds.size.height > window.viewport_size().height - px(12.);
         self.submenu_anchor = if is_bottom_pos {
             (anchor.other_side_along(gpui::Axis::Vertical), left)
         } else {
@@ -1296,41 +1328,46 @@ impl PopupMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MenuItemElement {
+        let scale = (f32::from(cx.theme().font_size) / 14.0).clamp(0.75, 1.5);
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
         let has_left_icon = options.has_left_icon;
         let is_left_check = options.check_side.is_left() && item.is_checked();
         let right_check_icon = if options.check_side.is_right() && item.is_checked() {
-            Some(Icon::new(IconName::Check).xsmall())
+            Some(Icon::new(IconName::Check).with_size(icon_size))
         } else {
             None
         };
 
         let selected = self.selected_index == Some(ix);
-        // markview: how much of this row the plate covers now; text turns
-        // white as the plate arrives and back as it leaves, so a label is
-        // never white on the bare surface while the plate glides.
-        let lit = self.lit(ix);
-        let ink = mix(cx.theme().popover_foreground, gpui::white(), lit);
-        let hint = mix(cx.theme().muted_foreground, gpui::white().opacity(0.82), lit);
+        let dark = cx.theme().mode.is_dark();
+        let ink = cx.theme().popover_foreground;
+        let hint = cx.theme().muted_foreground;
+        let glass_hover = if dark {
+            gpui::hsla(0., 0., 1., 0.08)
+        } else {
+            gpui::hsla(0., 0., 0., 0.08)
+        };
         const EDGE_PADDING: Pixels = px(4.);
-        const INNER_PADDING: Pixels = px(8.);
+        let inner_padding: Pixels = px(8. * scale);
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
 
-        // markview: 28px rows and 13px text, rounded to sit inside the
-        // menu's 5px padding.
+        // markview: 28px rows and 13px text (scaled by Interface Size),
+        // rounded to sit inside the menu's 5px padding.
         let (item_height, radius) = match self.size {
-            Size::Small => (px(22.), options.radius.half()),
-            _ => (px(28.), options.radius),
+            Size::Small => (px(22. * scale), options.radius.half()),
+            _ => (px(28. * scale), options.radius),
         };
 
         let this = MenuItemElement::new(ix)
             .relative()
-            .text_size(px(13.))
+            .text_size(px(13. * scale))
             .py_0()
-            .px(INNER_PADDING)
+            .px(inner_padding)
             .rounded(radius)
             .items_center()
             .selected(selected)
+            .when(selected && item.is_clickable(), |this| this.bg(glass_hover))
             .text_color(ink)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
                 if *hovered {
@@ -1362,21 +1399,27 @@ impl PopupMenu {
             );
 
         match item {
-            // markview: a hairline, inset like the item text.
+            // unzoid/liquid-glass: 0.75px separator at 12% ink opacity.
             PopupMenuItem::Separator => this
-                .h(px(9.))
+                .h(px(9. * scale))
                 .py_0()
-                .px(px(8.))
-                .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+                .px(px(8. * scale))
+                .child(div().flex_1().h(px(0.75)).bg(ink.opacity(0.12)))
                 .disabled(true),
-            PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
-                h_flex()
-                    .cursor_default()
-                    .items_center()
-                    .gap_x_1()
-                    .children(Self::render_icon(has_left_icon, false, None, window, cx))
-                    .child(div().flex_1().child(label.clone())),
-            ),
+            PopupMenuItem::Label(label) => this
+                .disabled(true)
+                .cursor_default()
+                .text_size(px(12. * scale))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(ink.opacity(0.73))
+                .child(
+                    h_flex()
+                        .cursor_default()
+                        .items_center()
+                        .gap_x_1()
+                        .children(Self::render_icon(has_left_icon, false, None, scale, window, cx))
+                        .child(div().flex_1().child(label.clone())),
+                ),
             PopupMenuItem::ElementItem {
                 render,
                 icon,
@@ -1399,6 +1442,7 @@ impl PopupMenu {
                             has_left_icon,
                             is_left_check,
                             icon.clone(),
+                            scale,
                             window,
                             cx,
                         ))
@@ -1420,7 +1464,7 @@ impl PopupMenu {
                 let key = self.render_key_binding(action, window, cx).map(|key| {
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.))
+                        .text_size(px(12. * scale))
                         .text_color(hint)
                         .child(key.appearance(false))
                 });
@@ -1437,6 +1481,7 @@ impl PopupMenu {
                     has_left_icon,
                     is_left_check,
                     icon.clone(),
+                    scale,
                     window,
                     cx,
                 ))
@@ -1457,7 +1502,7 @@ impl PopupMenu {
                                     .child(label.clone())
                                     .child(
                                         Icon::new(IconName::ExternalLink)
-                                            .xsmall()
+                                            .with_size(icon_size)
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
@@ -1468,10 +1513,11 @@ impl PopupMenu {
             PopupMenuItem::Submenu {
                 icon,
                 label,
-                menu,
                 disabled,
-            } => this
-                .when(!disabled, |this| {
+                ..
+            } => {
+                let is_open_sub = self.open_submenu_index == Some(ix);
+                this.when(!disabled, |this| {
                     this.on_click(cx.listener(move |this, event, window, cx| {
                         this.on_click(ix, event, window, cx)
                     }))
@@ -1485,10 +1531,13 @@ impl PopupMenu {
                         .size_full()
                         .items_center()
                         .gap_x_1()
+                        // unzoid/liquid-glass presentation="stack": source row hides while stacked submenu covers it.
+                        .when(is_open_sub, |this| this.opacity(0.0))
                         .children(Self::render_icon(
                             has_left_icon,
                             false,
                             icon.clone(),
+                            scale,
                             window,
                             cx,
                         ))
@@ -1501,34 +1550,12 @@ impl PopupMenu {
                                 .child(label.clone())
                                 .child(
                                     Icon::new(IconName::ChevronRight)
-                                        .xsmall()
+                                        .with_size(icon_size)
                                         .text_color(hint),
                                 ),
                         ),
                 )
-                .when(selected, |this| {
-                    this.child({
-                        let (anchor, left) = self.submenu_anchor;
-                        let is_bottom_pos =
-                            matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight);
-                        deferred(
-                            anchored()
-                                .anchor(anchor)
-                                .child(
-                                    div()
-                                        .id("submenu")
-                                        .test_support()
-                                        .occlude()
-                                        .when(is_bottom_pos, |this| this.bottom_0())
-                                        .when(!is_bottom_pos, |this| this.top_neg_1())
-                                        .left(left)
-                                        .child(menu.clone()),
-                                )
-                                .snap_to_window_with_margin(Edges::all(EDGE_PADDING)),
-                        )
-                        .with_priority(self.priority + 1)
-                    })
-                }),
+            }
         }
     }
 }
@@ -1548,6 +1575,171 @@ struct RenderOptions {
     radius: Pixels,
 }
 
+
+/// Exact 1:1 unzoid/liquid-glass floating menu backdrop with drop-morph / accordion scale support.
+struct PopupMenuGlassBackdrop {
+    radius: f32,
+    dark: bool,
+    opacity: f32,
+    blur_factor: f32,
+    scale_x: f32,
+    scale_y: f32,
+    anchor_top: bool,
+}
+
+impl IntoElement for PopupMenuGlassBackdrop {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl gpui::Element for PopupMenuGlassBackdrop {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let mut style = gpui::Style::default();
+        style.position = gpui::Position::Absolute;
+        style.inset = gpui::Edges::all(px(0.0).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let base_w = bounds.size.width.as_f32().max(0.0);
+        let base_h = bounds.size.height.as_f32().max(0.0);
+        if base_w < 1.0 || base_h < 1.0 || self.opacity <= 0.005 {
+            return;
+        }
+        let sx = self.scale_x.clamp(0.2, 1.15);
+        let sy = self.scale_y.clamp(0.15, 1.15);
+        let w = (base_w * sx).max(2.0);
+        let h = (base_h * sy).max(2.0);
+        let x = bounds.origin.x.as_f32() + (base_w - w) * 0.5;
+        let y = if self.anchor_top {
+            bounds.origin.y.as_f32()
+        } else {
+            bounds.origin.y.as_f32() + (base_h - h) * 0.5
+        };
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let half = [w * 0.5, h * 0.5];
+        let min_half = half[0].min(half[1]);
+        let r = self.radius.clamp(0.0, min_half);
+
+        let max_depth = min_half * 0.98;
+        let k = (max_depth / 26.0).min(1.0);
+        let inner_height = 26.0 * k;
+        let inner_amount = 34.0 * k.max(0.35);
+        let outer_amount = 4.0 * k;
+        let outer_height = 5.0 * k;
+        // Exact unzoid/liquid-glass floating shadow: blur 48 -> sigma 24, y: 8, pure black (tint 0)
+        let shadow_radius = 24.0_f32;
+        let shadow_y = 8.0_f32;
+        let grow = shadow_radius * 2.5 + shadow_y.abs() + 3.0;
+
+        let (face_lo, face_hi) = if self.dark { (0.09, 0.44) } else { (0.68, 1.0) };
+        let darkness = if self.dark { 1.0 } else { 0.0 };
+
+        let want = r * 1.35;
+        let room = (min_half - r).max(0.0) / (want - r).max(0.01);
+        let rk = room.clamp(0.0, 1.0);
+        let rr = (r.min(min_half) + (want - r.min(min_half)) * rk).max(0.01);
+        let power = 2.0 + (2.83 - 2.0) * rk;
+
+        let padded_bounds = Bounds {
+            origin: gpui::point(px(x - grow), px(y - grow)),
+            size: gpui::size(px(w + grow * 2.0), px(h + grow * 2.0)),
+        };
+
+        let surface_tint = if self.dark {
+            [0.14, 0.14, 0.17, 0.74]
+        } else {
+            [0.97, 0.97, 0.985, 0.78]
+        };
+        let glass = gpui::LiquidGlass {
+            shapes: vec![gpui::LiquidGlassShape {
+                center: [cx, cy],
+                half,
+                radius: [rr, rr],
+                power,
+                tint_a: surface_tint[3],
+                tint: surface_tint,
+            }],
+            tint: [0.0, 0.0, darkness, 0.0],
+            fuse: 0.0,
+            inner_amount: (inner_height * 1.15).min(24.0),
+            inner_height: (w.min(h) * 0.22).min(18.0).max(2.0),
+            outer_amount: 0.0,
+            outer_height: 1.0,
+            dispersion: 0.04,
+            blur: 12.0 * self.blur_factor.clamp(0.0, 1.0),
+            magnify: 1.0,
+            opacity: self.opacity.clamp(0.0, 1.0),
+            face_lo,
+            face_hi,
+            saturation: if self.dark { 1.25 } else { 1.2 },
+            light_bend: 0.0,
+            rim: if self.dark { 0.24 } else { 0.19 },
+            rim_width: 0.85,
+            dark_edge: if self.dark { 0.42 } else { 0.36 },
+            light_spill: 0.08,
+            inner_glow: if self.dark { 0.05 } else { 0.06 },
+            inner_shadow: 0.019,
+            brightness: 0.0,
+            rim_base: 0.34,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [cx, cy],
+            shadow: if self.dark { 0.18 } else { 0.12 },
+            shadow_radius,
+            shadow_y,
+            shadow_tint: 0.0,
+            glow_pos: [cx, cy],
+            glow: 0.0,
+            glow_radius: (w.max(h) * 0.5).clamp(22.0, 70.0),
+            dark: self.dark,
+            ..gpui::LiquidGlass::default()
+        };
+
+        window.paint_liquid_glass(padded_bounds, glass);
+    }
+}
+
 impl Render for PopupMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_submenu_menu_anchor(window, cx);
@@ -1559,12 +1751,28 @@ impl Render for PopupMenu {
         // navigation treat them the same as `submenu()`-built children.
         let parent = cx.entity().downgrade();
         let parent_priority = self.priority;
-        for item in &self.menu_items {
-            if let PopupMenuItem::Submenu { menu, .. } = item {
-                if menu.read(cx).parent_menu.is_none() {
+        let parent_width = (self.bounds.size.width > px(0.)).then_some(self.bounds.size.width);
+        for (ix, item) in self.menu_items.iter().enumerate() {
+            if let PopupMenuItem::Submenu { icon, label, menu, .. } = item {
+                let is_open = self.open_submenu_index == Some(ix);
+                let needs_parent = menu.read(cx).parent_menu.is_none();
+                let needs_stack = menu.read(cx).stack_back_label.as_ref() != Some(label)
+                    || menu.read(cx).stack_parent_width != parent_width
+                    || (!is_open && menu.read(cx).opened_at.is_some());
+                if needs_parent || needs_stack {
                     menu.update(cx, |menu, _| {
-                        menu.parent_menu = Some(parent.clone());
-                        menu.priority = parent_priority + 1;
+                        if menu.parent_menu.is_none() {
+                            menu.parent_menu = Some(parent.clone());
+                            menu.priority = parent_priority + 50;
+                        }
+                        menu.priority = self.priority.max(200) + 50;
+                        menu.stack_back_label = Some(label.clone());
+                        menu.stack_back_icon = icon.clone();
+                        menu.stack_parent_width = parent_width;
+                        // Reset animation timer when closed so reopening replays accordion unroll.
+                        if !is_open {
+                            menu.opened_at = None;
+                        }
                     });
                 }
             }
@@ -1573,10 +1781,19 @@ impl Render for PopupMenu {
         let view = cx.entity().clone();
         let items_count = self.menu_items.len();
 
-        let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-            window_half_height.min(px(450.))
-        });
+        let viewport = window.viewport_size();
+        let is_stacked_submenu = self.parent_menu.is_some() && self.stack_back_label.is_some();
+        let viewport_max_h = (viewport.height - px(24.)).max(px(160.));
+        let max_height = if is_stacked_submenu {
+            self.max_height
+                .map(|h| h.min(viewport_max_h))
+                .unwrap_or(viewport_max_h)
+        } else {
+            self.max_height.unwrap_or_else(|| {
+                let window_half_height = viewport.height * 0.5;
+                window_half_height.min(px(450.))
+            })
+        };
 
         let has_left_icon = self
             .menu_items
@@ -1585,12 +1802,40 @@ impl Render for PopupMenu {
 
         let max_width = self.max_width();
 
-        // markview: the menu fades in and settles over its first 140 ms, and
-        // one plate glides under the highlighted item (pointer or keys) on
-        // a spring, instead of each item lighting on its own.
+        // unzoid/liquid-glass menu motion:
+        // Root menu: EJECT (0.75/0.35) + KICK (1.0/0.14, retargets at 0.07s) + BLUR_IN (1.0/0.21).
+        // Stacked submenu: accordion unroll spring (0.86/0.40) scaling Y 0.28->1.0, X 0.96->1.0.
+        let has_active_submenu = self.active_submenu().is_some();
         let opened_at = *self.opened_at.get_or_insert_with(std::time::Instant::now);
-        let appear = (opened_at.elapsed().as_secs_f32() / 0.14).min(1.);
-        let appear = 1. - (1. - appear).powi(3);
+        let elapsed = opened_at.elapsed().as_secs_f32();
+        let (appear, blur_factor, scale_x, scale_y, y_offset, animating_open) = if is_stacked_submenu {
+            let unroll = lg_spring_eval(elapsed, 0.86, 0.40);
+            let alpha = (unroll * 2.5).clamp(0.0, 1.0);
+            let sy = (0.28 + 0.72 * unroll).max(0.15);
+            let sx = 0.96 + 0.04 * unroll;
+            (alpha, alpha, sx, sy, 0.0_f32, elapsed < 0.65)
+        } else {
+            let eject = lg_spring_eval(elapsed, 0.75, 0.35);
+            let blur_in = lg_spring_eval(elapsed, 1.0, 0.21).clamp(0.0, 1.0);
+            // KICK (1.0 / 0.14) pushes slightly downward then retargets to 0 at 0.07s
+            let kick = if elapsed < 0.07 {
+                lg_spring_eval(elapsed, 1.0, 0.14)
+            } else {
+                let peak = lg_spring_eval(0.07, 1.0, 0.14);
+                peak * (1.0 - lg_spring_eval(elapsed - 0.07, 1.0, 0.14)).clamp(0.0, 1.0)
+            };
+            let sy = (0.86 + 0.14 * eject).max(0.5);
+            let sx = (0.94 + 0.06 * eject).max(0.7);
+            let dy = -6.0 * (1.0 - eject) + 3.0 * kick;
+            (blur_in, blur_in, sx, sy, dy, elapsed < 0.75)
+        };
+        // Parent recedes to 0.96875 scale & 0.50 content opacity when a stacked submenu is open.
+        let (final_sx, final_sy, content_opacity) = if has_active_submenu {
+            (scale_x * 0.96875, scale_y * 0.96875, appear * 0.50)
+        } else {
+            (scale_x, scale_y, appear)
+        };
+
         let span = self
             .selected_index
             .and_then(|ix| self.item_spans.borrow().get(ix).copied().flatten())
@@ -1602,7 +1847,6 @@ impl Render for PopupMenu {
         let (plate_y, plate_h, plate_alpha) = match span {
             Some((top, height)) => {
                 if self.plate_alpha.value < 0.05 {
-                    // Appearing: start where it lands, only fade in.
                     self.plate_y.snap(top);
                     self.plate_h.snap(height);
                 }
@@ -1610,13 +1854,14 @@ impl Render for PopupMenu {
             }
             None => (self.plate_y.value, self.plate_h.value, self.plate_alpha.step(0.)),
         };
-        if appear < 1. || self.plate_y.moving() || self.plate_h.moving() || self.plate_alpha.moving() {
+        if animating_open || self.plate_y.moving() || self.plate_h.moving() || self.plate_alpha.moving() {
             window.request_animation_frame();
             cx.notify();
         }
         self.plate_now = (plate_y, plate_h, plate_alpha);
         // The plate hangs from a zero-height first row, so it paints before
         // (under) every item; item spans are measured from that row.
+        let _ = (plate_y, plate_h, plate_alpha);
         let plate = div()
             .flex_none()
             .relative()
@@ -1625,22 +1870,34 @@ impl Render for PopupMenu {
             .on_prepaint({
                 let list_top = self.list_top.clone();
                 move |bounds, _, _| list_top.set(bounds.origin.y.as_f32())
-            })
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(plate_y))
-                    .h(px(plate_h))
-                    .rounded(px(MENU_RADIUS - MENU_PAD + 1.))
-                    .bg(cx.theme().ring.opacity(plate_alpha.clamp(0., 1.))),
-            );
+            });
+
+        let scale = (f32::from(cx.theme().font_size) / 14.0).clamp(0.75, 1.5);
+        let icon_size = Size::Size(px(f32::from(window.rem_size()) * 0.75 * scale));
+
+        let effective_scrollable = if is_stacked_submenu {
+            let row_h = match self.size {
+                Size::Small => 22.0 * scale,
+                _ => 28.0 * scale,
+            };
+            let est_items_h: f32 = self
+                .menu_items
+                .iter()
+                .enumerate()
+                .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
+                .map(|(_, item)| if item.is_separator() { 9.0 * scale } else { row_h })
+                .sum();
+            let header_h = row_h + 6.75 * scale;
+            let est_h = est_items_h + header_h + MENU_PAD * 2.0;
+            self.scrollable || est_h > f32::from(max_height) + 1.0
+        } else {
+            self.scrollable
+        };
 
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: px(MENU_RADIUS - MENU_PAD + 1.),
+            radius: px(MENU_RADIUS - MENU_PAD),
         };
 
         v_flex()
@@ -1656,25 +1913,97 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
-            .popover_style(cx)
             .rounded(px(MENU_RADIUS))
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
-            // markview: a short fade and settle as the menu appears.
-            .opacity(appear)
-            .mt(px(-4. * (1. - appear)))
+            .mt(px(y_offset))
+            .child(PopupMenuGlassBackdrop {
+                radius: MENU_RADIUS,
+                dark: cx.theme().mode.is_dark(),
+                opacity: appear,
+                blur_factor,
+                scale_x: final_sx,
+                scale_y: final_sy,
+                anchor_top: is_stacked_submenu,
+            })
             .child(
+                // Keep the scroll viewport inset away from the rounded glass top/bottom
+                // corner arcs because GPUI's overflow clipping is rectangular.
                 v_flex()
-                    .id("items")
-                    .p(px(MENU_PAD))
-                    .min_w(rems(8.))
-                    .when_some(self.min_width, |this, min_width| this.min_w(min_width))
-                    .max_w(max_width)
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
+                    .when(effective_scrollable, |this| this.py(px(MENU_SCROLL_INSET_Y)))
+                    .child(
+                        v_flex()
+                            .id("items")
+                            .when(!effective_scrollable, |this| this.p(px(MENU_PAD)))
+                            .when(effective_scrollable, |this| this.px(px(MENU_PAD)))
+                            .opacity(content_opacity)
+                            .min_w(rems(8.))
+                            .when_some(self.stack_parent_width, |this, w| this.min_w(w))
+                            .when_some(self.min_width, |this, min_width| this.min_w(min_width))
+                            .max_w(max_width)
+                            .when(effective_scrollable, |this| {
+                                let scroll_h =
+                                    (max_height - px(MENU_SCROLL_INSET_Y * 2.)).max(px(0.));
+                                this.when(is_stacked_submenu, |this| {
+                                    this.h(scroll_h.max(px(40.)))
+                                })
+                                .max_h(scroll_h)
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                            })
+                    .when(is_stacked_submenu, |this| {
+                        let back_label = self.stack_back_label.clone().unwrap_or_default();
+                        let back_icon = self.stack_back_icon.clone();
+                        let ink = cx.theme().popover_foreground;
+                        let hint = cx.theme().muted_foreground;
+                        let dark = cx.theme().mode.is_dark();
+                        let hover_bg = if dark {
+                            gpui::hsla(0., 0., 1., 0.08)
+                        } else {
+                            gpui::hsla(0., 0., 0., 0.08)
+                        };
+                        let back_h = match self.size {
+                            Size::Small => px(22. * scale),
+                            _ => px(28. * scale),
+                        };
+                        this.child(
+                            h_flex()
+                                .id("submenu-stack-back")
+                                .h(back_h)
+                                .px(px(10. * scale))
+                                .rounded(px(MENU_RADIUS - MENU_PAD))
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .cursor_pointer()
+                                .text_size(px(13. * scale))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(ink)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.select_left(&SelectLeft, window, cx);
+                                }))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_x_1()
+                                        .when_some(back_icon, |row, icon| row.child(icon.with_size(icon_size)))
+                                        .child(back_label),
+                                )
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .with_size(icon_size)
+                                        .text_color(hint),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(8. * scale))
+                                .py(px(3. * scale))
+                                .child(div().w_full().h(px(0.75)).bg(ink.opacity(0.12))),
+                        )
                     })
                     .child(plate)
                     .children(
@@ -1727,9 +2056,112 @@ impl Render for PopupMenu {
                             }
                         });
                     }),
+                    ),
             )
-            .when(self.scrollable, |this| {
+            .when(effective_scrollable, |this| {
                 this.vertical_scrollbar(&self.scroll_handle)
+            })
+            .when_some(self.open_submenu_index, |this, open_ix| {
+                let Some(PopupMenuItem::Submenu { menu, .. }) = self.menu_items.get(open_ix) else {
+                    return this;
+                };
+                let row_top = self
+                    .item_spans
+                    .borrow()
+                    .get(open_ix)
+                    .copied()
+                    .flatten()
+                    .map(|(top, _)| top)
+                    .unwrap_or(0.0);
+                let win_h = f32::from(viewport.height);
+                let win_w = f32::from(viewport.width);
+                let margin = 12.0_f32;
+                let parent_top = f32::from(self.bounds.origin.y)
+                    - if effective_scrollable {
+                        MENU_SCROLL_INSET_Y
+                    } else {
+                        0.0
+                    };
+                let parent_left = f32::from(self.bounds.origin.x);
+                let parent_w = f32::from(self.bounds.size.width);
+
+                let (raw_sub_h, sub_measured_w, cur_sub_max_h) = {
+                    let sub_ref = menu.read(cx);
+                    let row_h = match sub_ref.size {
+                        Size::Small => 22.0 * scale,
+                        _ => 28.0 * scale,
+                    };
+                    let sub_items_count = sub_ref.menu_items.len();
+                    let est_items_h: f32 = sub_ref
+                        .menu_items
+                        .iter()
+                        .enumerate()
+                        .filter(|(ix, item)| !(*ix + 1 == sub_items_count && item.is_separator()))
+                        .map(|(_, item)| if item.is_separator() { 9.0 * scale } else { row_h })
+                        .sum();
+                    let header_h = row_h + 6.75 * scale;
+                    let est_sub_h = est_items_h + header_h + MENU_PAD * 2.0;
+                    let measured_sub_h = f32::from(sub_ref.bounds.size.height);
+                    let raw_h = if measured_sub_h > 0.0 && !sub_ref.scrollable {
+                        measured_sub_h
+                    } else {
+                        est_sub_h
+                    };
+                    (
+                        raw_h,
+                        f32::from(sub_ref.bounds.size.width),
+                        sub_ref.max_height,
+                    )
+                };
+
+                let max_sub_h = (win_h - margin * 2.0).max(160.0);
+                let clamped_sub_h = raw_sub_h.min(max_sub_h);
+                let clamped_top = if self.bounds.size.height > px(0.) {
+                    let min_local_top = margin - parent_top;
+                    let max_local_top =
+                        (win_h - margin - parent_top - clamped_sub_h).max(min_local_top);
+                    row_top.clamp(min_local_top, max_local_top)
+                } else {
+                    row_top.max(0.0)
+                };
+                let avail_sub_h = if self.bounds.size.height > px(0.) {
+                    (win_h - margin - (parent_top + clamped_top))
+                        .min(max_sub_h)
+                        .max(160.0)
+                } else {
+                    max_sub_h
+                };
+                let target_max_h = Some(px(avail_sub_h));
+                if cur_sub_max_h != target_max_h {
+                    menu.update(cx, |sub, _| {
+                        sub.max_height = target_max_h;
+                    });
+                }
+
+                let est_sub_w = sub_measured_w.max(parent_w);
+                let clamped_left = if parent_w > 0.0 {
+                    let min_local_left = margin - parent_left;
+                    let max_local_left =
+                        (win_w - margin - parent_left - est_sub_w).max(min_local_left);
+                    0.0_f32.clamp(min_local_left, max_local_left)
+                } else {
+                    0.0
+                };
+
+                // Render stacked submenu directly as the last absolute child of popup-menu
+                // so it paints strictly ON TOP of the parent menu's glass backdrop and dimmed items
+                // without nested deferred() round/anchoring issues.
+                this.child(
+                    div()
+                        .id("submenu")
+                        .test_support()
+                        .absolute()
+                        .left(px(clamped_left))
+                        .top(px(clamped_top))
+                        .max_h(px(avail_sub_h))
+                        .occlude()
+                        .child(menu.clone()),
+                )
             })
     }
 }
@@ -1806,9 +2238,35 @@ mod tests {
     }
 }
 
-/// markview: the menu's corner radius and inner padding.
-const MENU_RADIUS: f32 = 10.;
-const MENU_PAD: f32 = 5.;
+/// Unified menu corner radius (18px, matching slash menu RADIUS_CARD) and inner padding (6px).
+const MENU_RADIUS: f32 = 18.;
+const MENU_PAD: f32 = 6.;
+/// Vertical inset for the scroll viewport so rectangularly clipped rows clear
+/// the outer rounded glass corner at x = MENU_PAD (y ≈ 4.58px).
+const MENU_SCROLL_INSET_Y: f32 = 6.;
+
+/// Exact closed-form damped harmonic oscillator from unzoid/liquid-glass.
+/// Maps (elapsed_secs, damping_ratio, response) -> progress in [0, ~1+overshoot].
+fn lg_spring_eval(t: f32, damping_ratio: f32, response: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let omega = std::f32::consts::TAU / response.max(0.01);
+    let zeta = damping_ratio.max(0.01);
+    if (zeta - 1.0).abs() < 1e-4 {
+        let e = (-omega * t).exp();
+        1.0 - e * (1.0 + omega * t)
+    } else if zeta < 1.0 {
+        let wd = omega * (1.0 - zeta * zeta).sqrt();
+        let e = (-zeta * omega * t).exp();
+        1.0 - e * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
+    } else {
+        let s = (zeta * zeta - 1.0).sqrt();
+        let r1 = -omega * (zeta - s);
+        let r2 = -omega * (zeta + s);
+        1.0 - (r2 * (r1 * t).exp() - r1 * (r2 * t).exp()) / (r2 - r1)
+    }
+}
 
 /// markview: a small damped spring, stepped by wall-clock time each frame.
 struct MenuSpring {

@@ -73,25 +73,36 @@ fn send(mut stream: UnixStream, openings: &[Opening]) -> std::io::Result<()> {
 
 /// Listen for later starts and open what they send, in this process.
 pub fn serve(listener: UnixListener, cx: &mut App) {
+    let Ok(async_listener) = async_io::Async::new(listener) else {
+        return;
+    };
     let (sender, mut receiver) = mpsc::unbounded::<Vec<Opening>>();
-    std::thread::Builder::new()
-        .name("markview-instance".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                let mut bytes = Vec::new();
-                if std::io::Read::by_ref(&mut stream).take(1 << 20).read_to_end(&mut bytes).is_err() {
-                    continue;
+    cx.background_executor()
+        .spawn(async move {
+            loop {
+                match async_listener.read_with(|l| l.accept()).await {
+                    Ok((mut stream, _)) => {
+                        _ = stream.set_nonblocking(false);
+                        _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                        let mut bytes = Vec::new();
+                        if std::io::Read::by_ref(&mut stream)
+                            .take(1 << 20)
+                            .read_to_end(&mut bytes)
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        let openings = decode(&bytes);
+                        if sender.unbounded_send(openings).is_err() {
+                            break;
+                        }
+                        _ = stream.write_all(b"ok\n");
+                    }
+                    Err(_) => break,
                 }
-                let openings = decode(&bytes);
-                if sender.unbounded_send(openings).is_err() {
-                    return;
-                }
-                _ = stream.write_all(b"ok\n");
             }
         })
-        .ok();
+        .detach();
     cx.spawn(async move |cx| {
         while let Some(openings) = receiver.next().await {
             cx.update(|cx| {

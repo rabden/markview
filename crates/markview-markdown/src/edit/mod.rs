@@ -153,6 +153,23 @@ impl MarkdownEditor {
         markdown::serialize(&self.editor.read(cx).content())
     }
 
+    /// Current vertical scroll offset in positive pixels (0.0 at top).
+    pub fn scroll_offset_y(&self) -> f32 {
+        (-f32::from(self.scroll.offset().y)).max(0.0)
+    }
+
+    /// Current vertical scroll position as a fraction in `0.0..=1.0`, or `None`
+    /// when the document is not scrollable.
+    pub fn scroll_fraction(&self) -> Option<f32> {
+        let max_y = f32::from(self.scroll.max_offset().y);
+        if max_y > 1.0 {
+            let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+            Some((scroll_y / max_y).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+
     /// The index of the block at the top of the page.
     pub fn top_block(&self, cx: &App) -> Option<usize> {
         self.editor.read(cx).top_visible_block().map(|(ix, _)| ix)
@@ -199,6 +216,10 @@ impl scrollbar::ScrollRailHost for MarkdownEditor {
         &mut self.rail
     }
 
+    fn rail_top_inset(&self) -> f32 {
+        48.0
+    }
+
     fn rail_scroll(&self) -> Option<ScrollHandle> {
         Some(self.scroll.clone())
     }
@@ -230,10 +251,18 @@ impl Render for MarkdownEditor {
 pub fn style(cx: &mut App) {
     use crate::editor::EditorTheme;
     let p = crate::theme::Palette::of(cx).clone();
+    let sel_wash = p.accent.opacity(if p.dark { 0.34 } else { 0.22 });
+    gpui_kit::component::Theme::update(cx, move |theme| {
+        theme.colors.selection = sel_wash;
+    });
     EditorTheme::customize(cx, move |tokens, kit| {
+        let ui_rem = kit.font_size;
         let mut base = kit.clone();
         base.font_size = px(p.md_text_size);
         *tokens = EditorTheme::derive(&base);
+        tokens.ui_rem = ui_rem;
+        tokens.ui_text_size = ui_rem * 0.875;
+        tokens.ui_small_text_size = ui_rem * 0.6875;
         // Reading width is the text column, in the editor as in Preview.
         tokens.page_width = px(p.content_width) + tokens.page_padding * 2.;
         // The preview's rhythm: one gap between any two blocks, lists and
@@ -259,7 +288,8 @@ pub fn style(cx: &mut App) {
         tokens.callout_background = p.accent.opacity(if p.dark { 0.12 } else { 0.07 });
         // Tables keep gpui-notion's own look, framed with a tinted header;
         // the preview draws the same.
-        tokens.table_header_background = p.ink(0.03);
+        tokens.table_header_background = p.accent.opacity(if p.dark { 0.11 } else { 0.075 });
+        tokens.table_rule = p.border_strong.opacity(if p.dark { 0.85 } else { 0.90 });
         tokens.reduce_motion = p.reduce_motion;
     });
 }

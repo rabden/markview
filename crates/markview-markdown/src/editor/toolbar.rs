@@ -2,13 +2,15 @@
 //! opens: turn into, link and color.
 
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
+use gpui_kit::component::{ActiveTheme, Disableable as _, Placement, Sizable as _, h_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement,
-    ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, deferred, div, px,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
+    IntoElement, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
 };
 
 use super::actions;
@@ -81,7 +83,7 @@ impl super::view::NotionEditor {
         if !self.selection_toolbar_visible(cx) {
             return None;
         }
-        let position = self.toolbar_anchor(cx)?;
+        let selection_bounds = self.toolbar_selection_bounds(cx)?;
 
         let focus = self.focus_handle_for_editor();
         let code_active = self.is_mark_active(&MarkKind::Code, cx);
@@ -93,14 +95,28 @@ impl super::view::NotionEditor {
         let turn_into = turn_into.filter(|_| !in_cell);
         let has_turn_into = turn_into.is_some();
 
-        let toolbar = ui::popover_surface(cx)
+        let p = crate::theme::Palette::current(cx);
+        let toolbar = div()
+            .relative()
+            .h(p.ui_px(38.))
+            .rounded_full()
+            .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(19.0), p.dark))
+            .text_color(p.text)
             .flex()
             .flex_row()
             .items_center()
-            .gap(cx.editor_theme().rems(0.125))
-            .p(cx.editor_theme().rems(0.25))
-            .children(turn_into)
-            .when(has_turn_into && marks, |this| this.child(separator(cx)))
+            .gap(p.ui_px(2.))
+            .px(p.ui_px(5.))
+            .children(turn_into.map(|el| {
+                div()
+                    .h(p.ui_px(28.))
+                    .flex()
+                    .items_center()
+                    .rounded(p.ui_px(7.0))
+                    .text_color(p.text)
+                    .child(el)
+            }))
+            .when(has_turn_into && marks, |this| this.child(toolbar_separator(cx)))
             // markview: blocks whose text takes no marks (code, math, a
             // divider) get only "Turn into".
             .when(marks, |this| this.child(self.mark_button("bold", "Bold", MarkKind::Bold, &actions::ToggleBold, cx))
@@ -120,28 +136,45 @@ impl super::view::NotionEditor {
                 cx,
             ))
             .child(self.mark_button("code", "Code", MarkKind::Code, &actions::ToggleCode, cx))
-            .when(!in_cell, |this| this.child(separator(cx))
+            .when(!in_cell, |this| this.child(toolbar_separator(cx))
             .when(super::Features::of(cx).comments, |this| {
                 this.child(
-                    Button::new("comment")
-                        .ghost()
-                        .small()
-                        .icon(ui::Lucide("message-square-plus"))
-                        .tooltip("Comment")
+                    ui::toolbar_button("comment", false, cx)
+                        .child(ui::icon("message-square-plus", p.ui_px(15.), p.text.opacity(0.85)))
+                        .managed_tooltip_at(Placement::Top, |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Comment").build(window, cx)
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
                 )
             })
             .child(self.render_link_button(cx))
             .child(self.render_color_menu(&focus, cx))
             .when_not(code_active, |this| {
-                this.child(separator(cx))
-                    .child(self.render_more_menu(&focus, cx))
+                this.child(toolbar_separator(cx))
+                    .child(
+                        div()
+                            .h(p.ui_px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded(p.ui_px(7.0))
+                            .text_color(p.text)
+                            .child(self.render_more_menu(&focus, cx)),
+                    )
             })));
 
+        let toolbar_offset = if in_cell { p.ui_px(14.) } else { p.ui_px(10.) };
+        let placement = if selection_bounds.top() < px(172.) {
+            gpui_kit::base::Placement::Bottom
+        } else {
+            gpui_kit::base::Placement::Top
+        };
         Some(
             deferred(
-                gpui_kit::base::Positioner::corner(Anchor::BottomLeft, position)
-                    .margin(cx.editor_theme().rems(0.5))
+                gpui_kit::base::Positioner::side(selection_bounds)
+                    .placement(placement)
+                    .align(gpui_kit::base::Align::Start)
+                    .offset(toolbar_offset)
+                    .margin(cx.editor_theme().ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in("toolbar-enter", div().child(toolbar), 4., cx))
                     // markview: note where the toolbar is, so a press on it
@@ -169,26 +202,37 @@ impl super::view::NotionEditor {
         self.toolbar_anchor(cx)
     }
 
-    /// Where the toolbar hangs: over the selected text, or over the first
-    /// block when whole blocks are selected.
-    fn toolbar_anchor(&self, cx: &App) -> Option<Point<Pixels>> {
+    /// The selection bounds the toolbar positions itself relative to.
+    fn toolbar_selection_bounds(&self, cx: &App) -> Option<gpui_kit::Bounds<Pixels>> {
         if let Some((state, range)) = self.cell_selection(cx) {
-            let bounds = state.read(cx).range_to_bounds(&range)?;
-            return Some(bounds.origin + Point::new(px(0.), -cx.editor_theme().rems(0.5)));
+            return state.read(cx).range_to_bounds(&range);
         }
         if self.has_block_selection() {
             // Ask the block where its text is; the block's own box is inset
             // from the glyphs by whatever the input keeps for itself.
             let id = self.selected_blocks().first().copied()?;
+            let ix = self.index_of(id)?;
             let origin = self
                 .block_text_origin(id, cx)
                 .or_else(|| self.block_bounds(id).map(|bounds| bounds.origin))?;
-            return Some(origin + Point::new(px(0.), -cx.editor_theme().rems(0.5)));
+            let line_h = self.blocks[ix]
+                .state
+                .as_ref()
+                .and_then(|s| s.read(cx).line_height())
+                .unwrap_or_else(|| self.layout_at(ix, cx).line_height_px());
+            let width = self.block_bounds(id).map(|b| b.size.width).unwrap_or(px(0.));
+            return Some(gpui_kit::Bounds::new(origin, gpui_kit::size(width, line_h)));
         }
         let (id, range) = self.selection(cx)?;
         let ix = self.index_of(id)?;
-        let bounds = self.blocks[ix].state.read(cx).range_to_bounds(&range)?;
-        Some(bounds.origin + Point::new(px(0.), -cx.editor_theme().rems(0.5)))
+        self.blocks[ix].state.as_ref()?.read(cx).range_to_bounds(&range)
+    }
+
+    /// Where the toolbar hangs: over the selected text, or over the first
+    /// block when whole blocks are selected.
+    fn toolbar_anchor(&self, cx: &App) -> Option<Point<Pixels>> {
+        self.toolbar_selection_bounds(cx)
+            .map(|bounds| bounds.origin + Point::new(px(0.), -px(10.)))
     }
 
     fn mark_button(
@@ -196,17 +240,21 @@ impl super::view::NotionEditor {
         icon: &'static str,
         label: &'static str,
         kind: MarkKind,
-        action: &dyn gpui_kit::Action,
+        _action: &dyn gpui_kit::Action,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.is_mark_active(&kind, cx);
-        // The action is only for the tooltip, which shows its key.
-        Button::new(SharedString::from(format!("mark-{icon}")))
-            .ghost()
-            .small()
-            .icon(Lucide(icon))
-            .tooltip_with_action(label, action, Some(actions::CONTEXT))
-            .selected(active)
+        let p = crate::theme::Palette::current(cx);
+        let fg = if active {
+            p.on_secondary_container
+        } else {
+            p.text.opacity(0.85)
+        };
+        ui::toolbar_button(SharedString::from(format!("mark-{icon}")), active, cx)
+            .child(ui::icon(icon, p.ui_px(15.), fg))
+            .managed_tooltip_at(Placement::Top, move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_mark(kind.clone(), window, cx);
             }))
@@ -228,12 +276,21 @@ impl super::view::NotionEditor {
         };
         let label = if mixed { "Turn into".into() } else { self.active_block_label(cx) };
         let editor = cx.entity().downgrade();
+        let p = crate::theme::Palette::current(cx);
         Some(
             Button::new("turn-into")
-                .ghost()
+                .custom(toolbar_ghost_variant(&p, cx))
                 .small()
-                .label(label)
-                .icon(Lucide("chevron-down"))
+                .px_0()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(p.ui_px(4.))
+                        .pl(p.ui_px(10.))
+                        .pr(p.ui_px(7.))
+                        .child(label)
+                        .child(ui::icon("chevron-down", p.ui_px(13.), p.text.opacity(0.65))),
+                )
                 .dropdown_menu(move |menu, _window, _cx| {
                     super::turn_into::menu_items(menu, editor.clone(), &targets)
                 })
@@ -254,9 +311,10 @@ impl super::view::NotionEditor {
                 // all, so the toolbar is there for the next change.
                 if !*open
                     && let Some(ix) = this.focused.and_then(|id| this.index_of(id))
+                    && let Some(state) = this.blocks[ix].state.as_ref()
                 {
                     use gpui_kit::Focusable as _;
-                    let handle = this.blocks[ix].state.focus_handle(cx);
+                    let handle = state.focus_handle(cx);
                     window.focus(&handle, cx);
                 }
                 cx.notify();
@@ -288,11 +346,13 @@ impl super::view::NotionEditor {
 
     fn render_more_menu(&self, focus: &FocusHandle, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = focus.clone();
+        let p = crate::theme::Palette::current(cx);
         Button::new("more-marks")
-            .ghost()
+            .custom(toolbar_ghost_variant(&p, cx))
             .small()
             .icon(Lucide("ellipsis"))
             .tooltip("More formatting")
+            .tooltip_placement(Placement::Top)
             .dropdown_menu(move |menu, _window, _cx| {
                 menu.action_context(focus.clone())
                     .menu("Superscript", Box::new(actions::ToggleSuperscript))
@@ -305,12 +365,17 @@ impl super::view::NotionEditor {
 
     fn render_link_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.link_at_caret(cx).is_some();
-        Button::new("link")
-            .ghost()
-            .small()
-            .icon(Lucide("link"))
-            .tooltip_with_action("Link", &actions::SetLink, Some(actions::CONTEXT))
-            .selected(active)
+        let p = crate::theme::Palette::current(cx);
+        let fg = if active {
+            p.on_secondary_container
+        } else {
+            p.text.opacity(0.85)
+        };
+        ui::toolbar_button("link", active, cx)
+            .child(ui::icon("link", p.ui_px(15.), fg))
+            .managed_tooltip_at(Placement::Top, |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Link").build(window, cx)
+            })
             .on_click(cx.listener(|this, _, window, cx| this.open_link_editor(window, cx)))
     }
 
@@ -319,43 +384,56 @@ impl super::view::NotionEditor {
         let focus = focus.clone();
         let features = super::Features::of(cx);
         let text_colors = features.text_colors;
+        let p = crate::theme::Palette::current(cx);
         if !text_colors && !features.highlight_colors {
             // markview: one highlight, on or off.
             let active = self.active_marks(cx).iter().any(|kind| matches!(kind, MarkKind::Highlight(_)));
-            return Button::new("highlight")
-                .ghost()
-                .small()
-                .icon(Lucide("highlighter"))
-                .tooltip("Highlight")
-                .selected(active)
+            let fg = if active {
+                p.on_secondary_container
+            } else {
+                p.text.opacity(0.85)
+            };
+            return ui::toolbar_button("highlight", active, cx)
+                .child(ui::icon("highlighter", p.ui_px(15.), fg))
+                .managed_tooltip_at(Placement::Top, |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Highlight").build(window, cx)
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_highlight(None, window, cx)))
                 .into_any_element();
         }
-        Button::new("color")
-            .ghost()
-            .small()
-            .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
-            .tooltip(if text_colors { "Color" } else { "Highlight" })
-            .dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu.action_context(focus.clone());
-                if !text_colors {
-                    return highlight_rows(menu.label("Highlight color"));
-                }
-                menu = menu.label("Text color");
-                for color in TextColor::ALL {
-                    menu = menu.menu_element(Box::new(actions::ApplyColor::Text(color)), move |_, cx| {
-                        swatch_row(
-                            color.label(),
-                            cx.editor_theme()
-                                .text_color(color)
-                                .unwrap_or(cx.theme().foreground),
-                            cx,
-                        )
-                    });
-                }
-                highlight_rows(menu.separator().label("Highlight color"))
-            })
-            .on_open_change(self.track_toolbar_menu(cx))
+        toolbar_pill_wrap(&p)
+            .size(p.ui_px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Button::new("color")
+                    .custom(toolbar_ghost_variant(&p, cx))
+                    .small()
+                    .icon(Lucide(if text_colors { "palette" } else { "highlighter" }))
+                    .tooltip(if text_colors { "Color" } else { "Highlight" })
+                    .tooltip_placement(Placement::Top)
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let mut menu = menu.action_context(focus.clone());
+                        if !text_colors {
+                            return highlight_rows(menu.label("Highlight color"));
+                        }
+                        menu = menu.label("Text color");
+                        for color in TextColor::ALL {
+                            menu = menu.menu_element(Box::new(actions::ApplyColor::Text(color)), move |_, cx| {
+                                swatch_row(
+                                    color.label(),
+                                    cx.editor_theme()
+                                        .text_color(color)
+                                        .unwrap_or(cx.theme().foreground),
+                                    cx,
+                                )
+                            });
+                        }
+                        highlight_rows(menu.separator().label("Highlight color"))
+                    })
+                    .on_open_change(self.track_toolbar_menu(cx)),
+            )
             .into_any_element()
     }
 
@@ -453,28 +531,34 @@ impl super::view::NotionEditor {
         let ix = self.index_of(editor.block)?;
         let bounds = self.blocks[ix]
             .state
+            .as_ref()?
             .read(cx)
             .range_to_bounds(&editor.range)?;
         let theme = cx.editor_theme().clone();
-        let position = bounds.origin + Point::new(px(0.), -theme.rems(0.5));
+        let position = bounds.origin + Point::new(px(0.), -theme.ui_rems(0.5));
         let has_link = !editor.input.read(cx).value().is_empty();
 
+        let p = crate::theme::Palette::current(cx);
         let card = ui::popover_surface(cx)
             .flex()
             .flex_row()
             .items_center()
-            .gap(theme.rems(0.25))
-            .p(theme.rems(0.25))
+            .gap(theme.ui_rems(0.25))
+            .p(theme.ui_rems(0.375))
             // markview: the card is the field, as in Notion and Safari's
             // address bar: a link glyph, then bare text, no box inside the
             // box. Apply lights up in the accent once there is a link.
-            .pl(theme.rems(0.625))
-            .child(ui::icon("link", theme.ui_text_size, cx.theme().muted_foreground))
+            .pl(theme.ui_rems(0.625))
+            .child(ui::icon(
+                "link",
+                theme.ui_text_size,
+                if has_link { p.accent } else { cx.theme().muted_foreground },
+            ))
             .child(
                 Input::new(&editor.input)
                     .id("link-input")
                     .appearance(false)
-                    .w(theme.rems(15.5)),
+                    .w(theme.ui_rems(15.5)),
             )
             .child(
                 Button::new("apply-link")
@@ -482,6 +566,7 @@ impl super::view::NotionEditor {
                     .small()
                     .icon(Lucide("corner-down-left"))
                     .tooltip("Apply link")
+                    .tooltip_placement(Placement::Top)
                     .disabled(!has_link)
                     .on_click(cx.listener(|this, _, window, cx| this.apply_link_editor(window, cx))),
             )
@@ -492,6 +577,7 @@ impl super::view::NotionEditor {
                     .small()
                     .icon(Lucide("unlink"))
                     .tooltip("Remove link")
+                    .tooltip_placement(Placement::Top)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(editor) = this.link_editor.as_ref() {
                             let (block, range) = (editor.block, editor.range.clone());
@@ -509,7 +595,7 @@ impl super::view::NotionEditor {
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::BottomLeft, position)
-                    .margin(theme.rems(0.5))
+                    .margin(theme.ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in("link-editor-enter", div().child(card), 4., cx)),
             )
@@ -521,23 +607,49 @@ impl super::view::NotionEditor {
 
 fn separator(cx: &App) -> impl IntoElement {
     let theme = cx.editor_theme();
+    let p = crate::theme::Palette::current(cx);
     div()
         // A hairline is a device boundary, not a spacing value: it stays one
         // pixel however the document is scaled.
         .w(px(1.))
-        .h(theme.rems(1.25))
-        .mx(theme.rems(0.125))
-        .bg(cx.theme().border)
+        .h(theme.ui_rems(1.125))
+        .mx(theme.ui_rems(0.125))
+        .bg(p.border.opacity(0.65))
+}
+
+fn toolbar_separator(cx: &App) -> impl IntoElement {
+    let p = crate::theme::Palette::current(cx);
+    div()
+        .w(px(1.))
+        .h(p.ui_px(16.))
+        .mx(p.ui_px(3.))
+        .bg(p.border.opacity(0.55))
+}
+
+fn toolbar_ghost_variant(p: &crate::theme::Palette, cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(gpui_kit::transparent_black())
+        .foreground(p.text)
+        .hover(p.element_hover)
+        .active(p.element_active)
+        .shadow(false)
+}
+
+fn toolbar_pill_wrap(p: &crate::theme::Palette) -> gpui_kit::Div {
+    div()
+        .h(p.ui_px(28.))
+        .rounded(p.ui_px(7.0))
+        .text_color(p.text)
 }
 
 /// A palette entry: the color, then its name.
 fn swatch_row(label: &'static str, color: gpui_kit::Hsla, cx: &App) -> gpui_kit::Div {
     let theme = cx.editor_theme();
     h_flex()
-        .gap(theme.rems(0.5))
+        .gap(theme.ui_rems(0.5))
         .child(
             div()
-                .size(theme.rems(0.875))
+                .size(theme.ui_rems(0.875))
                 .rounded(theme.radius_sm)
                 .bg(color),
         )

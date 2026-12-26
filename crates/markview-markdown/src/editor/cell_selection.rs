@@ -208,7 +208,11 @@ impl NotionEditor {
     /// pointer moves; while cells are selected it shows none, only a caret
     /// where the press was.
     fn collapse_cell_text(&mut self, block: BlockId, at: CellPosition, cx: &mut Context<Self>) {
-        let Some(state) = self.grids.get(&block).and_then(|grid| grid.cell(at)).map(|cell| cell.state().clone())
+        let Some(state) = self
+            .grids
+            .get(&block)
+            .and_then(|grid| grid.cell(at))
+            .and_then(|cell| cell.state().cloned())
         else {
             return;
         };
@@ -226,8 +230,11 @@ impl NotionEditor {
     /// later lets the cell range go.
     pub(crate) fn settle_cell_range(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(range) = self.cell_range.as_ref() else { return };
-        let Some(state) =
-            self.grids.get(&range.block).and_then(|grid| grid.cell(range.anchor)).map(|cell| cell.state().clone())
+        let Some(state) = self
+            .grids
+            .get(&range.block)
+            .and_then(|grid| grid.cell(range.anchor))
+            .and_then(|cell| cell.state().cloned())
         else {
             self.cell_range = None;
             return;
@@ -250,7 +257,8 @@ impl NotionEditor {
         }) && self.focused_cell == Some((range.block, range.anchor))
             && grid
                 .and_then(|grid| grid.cell(range.anchor))
-                .is_some_and(|cell| cell.state().read(cx).selected_range() == settled);
+                .and_then(|cell| cell.state())
+                .is_some_and(|state| state.read(cx).selected_range() == settled);
         if !still {
             self.cell_range = None;
         }

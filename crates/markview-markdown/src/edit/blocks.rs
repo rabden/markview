@@ -104,6 +104,14 @@ fn source_block(
         .child(
             div()
                 .w_full()
+                .rounded(px(crate::theme::RADIUS_CONTROL))
+                .border_1()
+                .when(ctx.focused, |this| {
+                    let p = crate::theme::Palette::current(cx);
+                    this.bg(p.accent.opacity(if p.dark { 0.08 } else { 0.05 }))
+                        .border_color(p.accent.opacity(0.35))
+                })
+                .when(!ctx.focused, |this| this.border_color(transparent_black()))
                 .when(editable, |this| {
                     this.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         // Ahead of the page, which would take the focus back.
@@ -119,52 +127,87 @@ fn source_block(
         .when_some(content, |this, content| {
             let width = ctx.theme.page_width - ctx.theme.page_padding * 2.;
             let editor = ctx.editor.clone();
+            let p = crate::theme::Palette::current(cx);
             this.child(
                 div().absolute().top_full().left_0().child(
                     deferred(
                         anchored().snap_to_window_with_margin(px(8.)).child(crate::editor::ui::pop_in(
                             ("source-popover-enter", id.0 as usize),
-                            // markview: the floating surface the menus share
-                            // (10px corners, hairline, two-layer shadow), a
-                            // header naming the source with the key that
-                            // closes it, and a short rise as it opens.
+                            // markview: harmonized floating surface (RADIUS_CARD,
+                            // whisper border, two-layer ambient shadow), header
+                            // naming the source with a luminous Done pill and
+                            // its Escape keycap.
                             div()
+                                .relative()
                                 .occlude()
                                 .mt(ctx.theme.rems(0.25))
                                 .w(width)
                                 .flex()
                                 .flex_col()
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.popover)
-                                .shadow(vec![
-                                    BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.12)).blur_radius(px(24.)),
-                                    BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.08)).blur_radius(px(3.)),
-                                ])
+                                .rounded(px(crate::theme::RADIUS_CARD))
+                                .child(crate::liquid_glass::glass_markdown_block_backdrop(
+                                    crate::theme::RADIUS_CARD,
+                                    p.dark,
+                                ))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .justify_between()
                                         .px(ctx.theme.block_padding)
-                                        .pt(ctx.theme.rems(0.5))
-                                        .pb(ctx.theme.rems(0.25))
+                                        .py(ctx.theme.rems(0.375))
+                                        .border_b_1()
+                                        .border_color(p.border.opacity(0.45))
                                         .text_size(ctx.theme.ui_small_text_size)
-                                        .text_color(theme.muted_foreground)
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(p.text_muted)
                                         .child(label)
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .child("Done")
-                                                .child(gpui_kit::component::kbd::Kbd::new(
-                                                    gpui_kit::Keystroke::parse("escape").unwrap(),
-                                                )),
+                                                .child({
+                                                    let editor_done = editor.clone();
+                                                    div()
+                                                        .id(("source-done", id.0 as usize))
+                                                        .px(px(12.))
+                                                        .py(px(3.))
+                                                        .rounded(px(crate::theme::RADIUS_PILL))
+                                                        .bg(p.accent)
+                                                        .text_color(p.on_accent)
+                                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.opacity(0.88))
+                                                        .active(|s| s.opacity(0.76))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = editor_done.update(cx, |editor, cx| {
+                                                                editor.select_block_as_node(id, window, cx);
+                                                            });
+                                                        })
+                                                        .child("Done")
+                                                })
+                                                .child(
+                                                    div()
+                                                        .px(px(6.))
+                                                        .py(px(2.))
+                                                        .rounded(px(6.))
+                                                        .border_1()
+                                                        .border_color(p.border.opacity(0.7))
+                                                        .bg(p.surface_raised)
+                                                        .text_size(px(11.))
+                                                        .text_color(p.text_muted)
+                                                        .child("Esc"),
+                                                ),
                                         ),
                                 )
-                                .child(div().px(ctx.theme.block_padding).pb(ctx.theme.rems(0.5)).child(content))
+                                .child(
+                                    div()
+                                        .px(ctx.theme.block_padding)
+                                        .pt(ctx.theme.rems(0.375))
+                                        .pb(ctx.theme.rems(0.5))
+                                        .child(content),
+                                )
                                 .child(
                                     canvas(
                                         move |bounds, _, cx| {

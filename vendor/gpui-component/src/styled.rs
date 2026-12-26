@@ -187,10 +187,18 @@ impl<T: Styled + Sized> ThemeStyled for T {
         let theme = cx.theme();
         // No border: the edge is the ring inside `popover_shadow`, which is how
         // shadcn draws it and the only way the shadow can show through it.
-        self.bg(theme.popover)
+        // markview: when a caller paints a transparent Liquid Glass backdrop
+        // beneath the popover (`theme.popover.a <= 0.0`), omit the solid-interior
+        // BoxShadow stack so it doesn't darken the glass face.
+        let base = self
+            .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .shadow(popover_shadow(popover_ring(cx), 1.))
-            .rounded(theme.radius)
+            .rounded(theme.radius);
+        if theme.popover.a <= 0.0 {
+            base
+        } else {
+            base.shadow(popover_shadow(popover_ring(cx), 1.))
+        }
     }
 }
 

@@ -22,7 +22,8 @@ use gpui_kit::prelude::*;
 use futures::AsyncReadExt as _;
 use gpui_kit::{
     AnyElement, App, Asset, Bounds, Corners, ElementId, EntityId, GlobalElementId, Image, ImageFormat, ImageSource,
-    InspectorElementId, LayoutId, Pixels, RenderImage, Resource, SharedString, Task, Window, div, img, px, relative,
+    InspectorElementId, LayoutId, Pixels, Point, RenderImage, Resource, SharedString, Size, Task, Window, div, img,
+    px, relative,
 };
 
 use crate::parse::parser::Length;
@@ -30,10 +31,13 @@ use crate::parse::parser::Length;
 /// Browsers draw frames asking for less than this at 100 ms; so do we.
 const SHORTEST_FRAME: Duration = Duration::from_millis(20);
 const SLOW_FRAME: Duration = Duration::from_millis(100);
+/// Cap animated GIF playback at ~15 fps so software rendering CPU stays bounded.
+const MIN_FRAME_DELAY: Duration = Duration::from_millis(66);
+const MIN_FRAME_DELAY_MS: u32 = 66;
 
 fn frame_delay(data: &RenderImage, ix: usize) -> Duration {
     let delay = Duration::from(data.delay(ix));
-    if delay < SHORTEST_FRAME { SLOW_FRAME } else { delay }
+    if delay < SHORTEST_FRAME { SLOW_FRAME } else { delay.max(MIN_FRAME_DELAY) }
 }
 
 /// Where an animation is in its loop, shared by every place it shows.
@@ -79,6 +83,91 @@ impl Clock {
     }
 }
 
+/// Maximum total decoded RGBA bytes kept in the document image cache.
+const IMAGE_CACHE_BUDGET_BYTES: usize = 18 * 1024 * 1024;
+
+struct CacheEntry {
+    resource: Resource,
+    bytes: usize,
+    data: Arc<RenderImage>,
+    touch_seq: u64,
+}
+
+struct LruImageCache {
+    /// Oldest (least recently used) at front, newest (most recently used) at back.
+    entries: Vec<CacheEntry>,
+    total_bytes: usize,
+    budget_bytes: usize,
+    next_seq: u64,
+}
+
+impl Default for LruImageCache {
+    fn default() -> Self {
+        Self { entries: Vec::new(), total_bytes: 0, budget_bytes: IMAGE_CACHE_BUDGET_BYTES, next_seq: 0 }
+    }
+}
+
+impl LruImageCache {
+    fn bump_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
+    fn touch_or_insert(&mut self, resource: &Resource, data: &Arc<RenderImage>, bytes: usize) -> Vec<CacheEntry> {
+        let seq = self.bump_seq();
+        if let Some(pos) = self.entries.iter().position(|e| &e.resource == resource) {
+            let mut entry = self.entries.remove(pos);
+            entry.touch_seq = seq;
+            self.entries.push(entry);
+            return Vec::new();
+        }
+        self.entries.push(CacheEntry { resource: resource.clone(), bytes, data: data.clone(), touch_seq: seq });
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        let mut evicted = Vec::new();
+        while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
+            // Never evict the entry just inserted (highest touch_seq at back).
+            let Some(oldest_idx) = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| &e.resource != resource)
+                .min_by_key(|(_, e)| e.touch_seq)
+                .map(|(idx, _)| idx)
+            else {
+                break;
+            };
+            let old = self.entries.remove(oldest_idx);
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            evicted.push(old);
+        }
+        evicted
+    }
+
+    fn remove(&mut self, resource: &Resource) {
+        if let Some(pos) = self.entries.iter().position(|e| &e.resource == resource) {
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<CacheEntry> {
+        self.total_bytes = 0;
+        std::mem::take(&mut self.entries)
+    }
+}
+
+fn decoded_bytes(data: &RenderImage) -> usize {
+    let mut total = 0usize;
+    for ix in 0..data.frame_count() {
+        let size = data.size(ix);
+        let w = size.width.0.max(0) as usize;
+        let h = size.height.0.max(0) as usize;
+        total = total.saturating_add(w.saturating_mul(h).saturating_mul(4));
+    }
+    total
+}
+
 thread_local! {
     /// Each animated image's clock, by where it came from.
     static CLOCKS: RefCell<HashMap<Resource, Rc<Clock>>> = RefCell::default();
@@ -88,6 +177,62 @@ thread_local! {
     static DRAWN_BY: RefCell<HashMap<Resource, HashSet<EntityId>>> = RefCell::default();
     /// markview: the documents open now (their editor views).
     static OPEN_VIEWS: RefCell<HashSet<EntityId>> = RefCell::default();
+    /// markview: byte-budgeted LRU cache tracking decoded document images.
+    static LRU_CACHE: RefCell<LruImageCache> = RefCell::default();
+}
+
+/// Record access to a loaded image and evict least-recently-used entries
+/// whenever the cache exceeds [`IMAGE_CACHE_BUDGET_BYTES`].
+fn lru_touch_and_evict(resource: &Resource, data: &Arc<RenderImage>, window: &mut Window, cx: &mut App) {
+    let bytes = decoded_bytes(data);
+    let evicted = LRU_CACHE.with(|cache| cache.borrow_mut().touch_or_insert(resource, data, bytes));
+    if !evicted.is_empty() {
+        for entry in evicted {
+            cx.drop_image(entry.data, Some(window));
+            cx.remove_asset::<DocImageLoader>(&entry.resource);
+            CLOCKS.with(|clocks| clocks.borrow_mut().remove(&entry.resource));
+            DRAWN_BY.with(|drawn| drawn.borrow_mut().remove(&entry.resource));
+        }
+    }
+}
+
+/// markview: immediately drop all cached decoded document images, pending
+/// asset states, animated GIF clocks, and drawn-by tracking, then return
+/// freed heap pages to the system. Call on document switch (`Ctrl+N`,
+/// `Ctrl+K`, sidebar open).
+pub fn clear_image_cache(mut window: Option<&mut Window>, cx: &mut App) {
+    let cached = LRU_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let entries = cache.drain();
+        cache.entries.shrink_to_fit();
+        entries
+    });
+    let drawn: Vec<Resource> = DRAWN_BY.with(|drawn| {
+        let mut drawn = drawn.borrow_mut();
+        let keys = drawn.drain().map(|(res, _)| res).collect();
+        drawn.shrink_to_fit();
+        keys
+    });
+    let clock_keys: Vec<Resource> = CLOCKS.with(|clocks| {
+        let mut clocks = clocks.borrow_mut();
+        let keys = clocks.drain().map(|(res, _)| res).collect();
+        clocks.shrink_to_fit();
+        keys
+    });
+    for entry in cached {
+        cx.drop_image(entry.data, window.as_deref_mut());
+        cx.remove_asset::<DocImageLoader>(&entry.resource);
+    }
+    for resource in drawn {
+        if let Some(Ok(Loaded { data, .. })) = cx.fetch_asset::<DocImageLoader>(&resource) {
+            cx.drop_image(data, window.as_deref_mut());
+        }
+        cx.remove_asset::<DocImageLoader>(&resource);
+    }
+    for resource in clock_keys {
+        cx.remove_asset::<DocImageLoader>(&resource);
+    }
+    crate::trim_heap();
 }
 
 /// markview: whether `view` shows a document now.
@@ -148,6 +293,7 @@ fn release_unshown(cx: &mut App) {
         unshown
     });
     for resource in unshown {
+        LRU_CACHE.with(|cache| cache.borrow_mut().remove(&resource));
         // Only what has loaded is fetched: anything drawn was asked for.
         if let Some(Ok(Loaded { data, .. })) = cx.fetch_asset::<DocImageLoader>(&resource) {
             cx.drop_image(data, None);
@@ -215,18 +361,37 @@ impl Asset for DocImageLoader {
 /// A few hundred bytes of SVG or a small PNG can declare far more.
 const MAX_PIXELS: f64 = 8192.0 * 8192.0;
 
+/// Maximum decoded width/height for static raster images in document rendering.
+/// A 3840 × 2160 4K PNG (~33 MB RGBA) decodes to 1600 × 900 (~5.7 MB RGBA)
+/// while preserving logical size via `density`.
+const MAX_IMAGE_SIDE: u32 = 768;
+
 /// The most pixels an animation's frames may decode to together: GPUI
 /// keeps every frame, each a whole canvas, so 128 M pixels is 512 MB.
 const MAX_ANIMATION_PIXELS: f64 = 128.0 * 1024.0 * 1024.0;
 
+/// Maximum decoded side for animated GIF frames.
+const GIF_MAX_SIDE: u32 = 800;
+
+/// Maximum number of frames retained per animated GIF.
+const MAX_GIF_FRAMES: usize = 12;
+
+/// Maximum total decoded RGBA bytes retained per animated GIF.
+const MAX_GIF_BYTES: usize = 8 * 1024 * 1024;
+
 /// An SVG too large to draw at its size is drawn this long on its long side.
-const SVG_MAX_SIDE: f32 = 4096.0;
+const SVG_MAX_SIDE: f32 = 768.0;
 
 /// The picture as it will be decoded, and how many of its pixels make one
-/// logical pixel. A raster picture past [`MAX_PIXELS`] is refused; an SVG
-/// that GPUI would draw past it is drawn here, smaller, to a PNG that keeps
-/// its logical size.
+/// logical pixel. A raster picture past [`MAX_PIXELS`] is refused; oversized
+/// static images are downscaled to [`MAX_IMAGE_SIDE`]; oversized SVGs are
+/// rasterized smaller to a PNG that keeps their logical size; animated GIFs
+/// are capped to [`GIF_MAX_SIDE`], [`MAX_GIF_FRAMES`], and [`MAX_GIF_BYTES`].
 fn bounded(format: ImageFormat, bytes: Vec<u8>) -> Result<(ImageFormat, Vec<u8>, f32), SharedString> {
+    // Serialize full-resolution decode + downscale so concurrent gallery loads
+    // never hold multiple full-res RGBA buffers in memory simultaneously.
+    static DECODE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _decode_guard = DECODE_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if format == ImageFormat::Svg {
         let factor = gpui_kit::SMOOTH_SVG_SCALE_FACTOR;
         let tree = resvg::usvg::Tree::from_data(&bytes, &super::svg_options()).map_err(|error| error.to_string())?;
@@ -234,7 +399,8 @@ fn bounded(format: ImageFormat, bytes: Vec<u8>) -> Result<(ImageFormat, Vec<u8>,
         if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
             return Err("an SVG with no size".into());
         }
-        if (width * factor) as f64 * (height * factor) as f64 <= MAX_PIXELS {
+        let scaled_max = (width * factor).max(height * factor);
+        if (width * factor) as f64 * (height * factor) as f64 <= MAX_PIXELS && scaled_max <= SVG_MAX_SIDE {
             return Ok((format, bytes, factor));
         }
         let scale = SVG_MAX_SIDE / width.max(height);
@@ -246,30 +412,136 @@ fn bounded(format: ImageFormat, bytes: Vec<u8>) -> Result<(ImageFormat, Vec<u8>,
     }
     if format == ImageFormat::Gif
         && let Some((width, height, frames)) = gif_frames(&bytes)
-        && width as f64 * height as f64 * frames as f64 > MAX_ANIMATION_PIXELS
     {
-        // GPUI decodes every frame up front: an animation this long would
-        // take more memory than any picture may. It shows still.
-        let first = image::load_from_memory_with_format(&bytes, image::ImageFormat::Gif).map_err(|error| error.to_string())?;
-        if first.width() as f64 * first.height() as f64 > MAX_PIXELS {
-            return Err("image too large".into());
+        if width == 0 || height == 0 || width as f64 * height as f64 > MAX_PIXELS {
+            return Err(format!("image too large ({width} × {height})").into());
         }
-        let mut png = Vec::new();
-        first
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .map_err(|error| error.to_string())?;
-        return Ok((ImageFormat::Png, png, 1.0));
+        if width as f64 * height as f64 * frames as f64 > MAX_ANIMATION_PIXELS {
+            // GPUI decodes every frame up front: an animation this long would
+            // take more memory than any picture may. It shows still (downscaled).
+            let first =
+                image::load_from_memory_with_format(&bytes, image::ImageFormat::Gif).map_err(|error| error.to_string())?;
+            let orig_w = first.width().max(1);
+            let (out, density) = if first.width() > MAX_IMAGE_SIDE || first.height() > MAX_IMAGE_SIDE {
+                let resized = first.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, image::imageops::FilterType::Triangle);
+                let density = resized.width() as f32 / orig_w as f32;
+                (resized, density)
+            } else {
+                (first, 1.0)
+            };
+            let mut png = Vec::new();
+            out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
+            return Ok((ImageFormat::Png, png, density));
+        }
+        if frames > 1 {
+            return bound_gif(bytes, width, height, frames as usize);
+        }
     }
     let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()
         .and_then(|reader| reader.into_dimensions().ok());
-    if let Some((width, height)) = size
-        && width as f64 * height as f64 > MAX_PIXELS
-    {
-        return Err(format!("image too large ({width} × {height})").into());
+    if let Some((width, height)) = size {
+        if width as f64 * height as f64 > MAX_PIXELS {
+            return Err(format!("image too large ({width} × {height})").into());
+        }
+        if width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE {
+            let decoded = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
+            let resized = decoded.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, image::imageops::FilterType::Triangle);
+            let density = resized.width() as f32 / width.max(1) as f32;
+            let mut png = Vec::new();
+            resized
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
+            return Ok((ImageFormat::Png, png, density));
+        }
     }
     Ok((format, bytes, 1.0))
+}
+
+/// Downscale oversized animated GIF frames to [`GIF_MAX_SIDE`] and subsample
+/// evenly so at most [`MAX_GIF_FRAMES`] frames and [`MAX_GIF_BYTES`] RGBA bytes
+/// are retained. Clamps frame delays to at least [`MIN_FRAME_DELAY_MS`].
+fn bound_gif(bytes: Vec<u8>, width: u32, height: u32, total_frames: usize) -> Result<(ImageFormat, Vec<u8>, f32), SharedString> {
+    use image::AnimationDecoder as _;
+
+    let max_side = width.max(height);
+    let (target_w, target_h) = if max_side > GIF_MAX_SIDE {
+        let scale = GIF_MAX_SIDE as f64 / max_side as f64;
+        (
+            (width as f64 * scale).round().max(1.0) as u32,
+            (height as f64 * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (width, height)
+    };
+    let frame_bytes = (target_w as usize).saturating_mul(target_h as usize).saturating_mul(4);
+    let max_by_bytes = (MAX_GIF_BYTES / frame_bytes.max(1)).max(1);
+    let keep_frames = MAX_GIF_FRAMES.min(max_by_bytes);
+
+    // Small GIFs already within all caps pass through unchanged; `frame_delay()`
+    // still enforces the 66 ms minimum playback interval.
+    if max_side <= GIF_MAX_SIDE && total_frames <= keep_frames {
+        return Ok((ImageFormat::Gif, bytes, 1.0));
+    }
+
+    let density = target_w as f32 / width.max(1) as f32;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes))
+        .map_err(|error| error.to_string())?;
+    let mut kept = Vec::with_capacity(keep_frames);
+    let mut accum_delay_ms: u32 = 0;
+    let mut selected_count: usize = 0;
+    let mut ix: usize = 0;
+
+    for frame_result in decoder.into_frames() {
+        let frame = frame_result.map_err(|error| error.to_string())?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let raw_ms = if den == 0 { 100 } else { num / den };
+        let delay_ms = if raw_ms < SHORTEST_FRAME.as_millis() as u32 {
+            SLOW_FRAME.as_millis() as u32
+        } else {
+            raw_ms
+        };
+        accum_delay_ms = accum_delay_ms.saturating_add(delay_ms);
+
+        let should_keep = if total_frames <= keep_frames {
+            true
+        } else {
+            selected_count < keep_frames && ix == (selected_count * total_frames) / keep_frames
+        };
+        if should_keep {
+            let clamped_ms = accum_delay_ms.max(MIN_FRAME_DELAY_MS);
+            accum_delay_ms = 0;
+            let buf = if frame.buffer().width() != target_w || frame.buffer().height() != target_h {
+                image::imageops::resize(frame.buffer(), target_w, target_h, image::imageops::FilterType::Triangle)
+            } else {
+                frame.buffer().clone()
+            };
+            kept.push(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(clamped_ms, 1)));
+            selected_count += 1;
+        }
+        ix += 1;
+    }
+
+    if kept.is_empty() {
+        return Err("no GIF frames".into());
+    }
+    if kept.len() == 1 {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(kept.remove(0).into_buffer())
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        return Ok((ImageFormat::Png, png, density));
+    }
+
+    let mut gif_out = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif_out);
+        encoder.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|error| error.to_string())?;
+        encoder.encode_frames(kept).map_err(|error| error.to_string())?;
+    }
+    Ok((ImageFormat::Gif, gif_out, density))
 }
 
 /// A GIF's canvas size and how many frames it holds, read from its block
@@ -380,6 +652,7 @@ pub fn natural_size(source: &ImageSource, window: &mut Window, cx: &mut App) -> 
     note_drawn(resource, window.current_view());
     match window.use_asset::<DocImageLoader>(resource, cx)? {
         Ok(Loaded { data, density }) => {
+            lru_touch_and_evict(resource, &data, window, cx);
             let size = data.size(0);
             Some((size.width.0 as f32 / density, size.height.0 as f32 / density))
         }
@@ -424,12 +697,13 @@ pub fn doc_image(source: ImageSource, width: Option<Length>, height: Option<Leng
     DocImage { source, width, height, radius: px(0.), fallback: None, crop: None }
 }
 
-/// An animation to paint: its frames, the one showing, and the next
-/// redraw to ask for (none while it holds still).
+/// A picture to paint directly onto the frame's bounds: its frames, the one
+/// showing, the next redraw to ask for (for animations), and its crop.
 struct Playing {
     data: Arc<RenderImage>,
     frame: usize,
     next: Option<(Rc<Clock>, Instant)>,
+    crop: Option<[f32; 4]>,
 }
 
 /// Where a picture stands.
@@ -467,6 +741,7 @@ impl DocImage {
             None => Picture::Loading,
             Some(Err(_)) => Picture::Failed,
             Some(Ok(Loaded { data, density })) => {
+                lru_touch_and_evict(resource, &data, window, cx);
                 let size = data.size(0);
                 let (width, height) = (size.width.0 as f32 / density, size.height.0 as f32 / density);
                 if width > 0.0 && height > 0.0 { Picture::Ready { data, width, height } } else { Picture::Failed }
@@ -535,7 +810,11 @@ impl Element for DocImage {
                     // when the column is narrower than its width, rather
                     // than squeezing sideways only.
                     (Some(Length::Px(width)), Some(Length::Px(height))) => {
-                        frame.w(px(width)).aspect_ratio(width / height.max(1.0))
+                        frame
+                            .w(px(width))
+                            .h(px(height))
+                            .aspect_ratio(width / height.max(1.0))
+                            .overflow_hidden()
                     }
                     (Some(Length::Percent(percent)), Some(Length::Px(height))) => {
                         frame.w(relative(percent / 100.0)).h(px(height))
@@ -553,28 +832,16 @@ impl Element for DocImage {
                     // a window in the background, as in a browser: a frame
                     // costs one redraw, a few times a second.
                     let moving = !cx.reduce_motion();
-                    let playing = Playing { data, frame: frame_ix, next: moving.then_some((clock, due)) };
+                    let playing = Playing { data, frame: frame_ix, next: moving.then_some((clock, due)), crop: None };
                     (frame.into_any_element(), Some(playing))
-                } else if let Some([x, y, cw, ch]) = crop {
-                    // The whole picture, scaled so the shown part fills the
-                    // box, moved so that part is the one in it.
-                    let picture = img(ImageSource::Render(data))
-                        .absolute()
-                        .left(relative(-x / cw))
-                        .top(relative(-y / ch))
-                        .w(relative(1.0 / cw))
-                        .h(relative(1.0 / ch))
-                        .object_fit(gpui_kit::ObjectFit::Fill);
-                    let frame = frame.relative().overflow_hidden().rounded(self.radius);
-                    (frame.child(picture).into_any_element(), None)
                 } else {
-                    // Given both sides it is stretched to them, as a browser
-                    // stretches an `<img>` with a width and a height.
-                    let picture = img(ImageSource::Render(data))
-                        .size_full()
-                        .rounded(self.radius)
-                        .object_fit(gpui_kit::ObjectFit::Fill);
-                    (frame.child(picture).into_any_element(), None)
+                    // Paint directly onto the frame's resolved bounds instead of
+                    // nesting a GPUI `img`, whose `request_layout` forces
+                    // `style.aspect_ratio` to the natural ratio when unset —
+                    // causing vertical inward stretches to clip instead of
+                    // squeezing and outward stretches to fight the frame height.
+                    let playing = Playing { data, frame: 0, next: None, crop };
+                    (frame.overflow_hidden().rounded(self.radius).into_any_element(), Some(playing))
                 }
             }
             Picture::Failed => match &self.fallback {
@@ -626,8 +893,21 @@ impl Element for DocImage {
     ) {
         state.child.paint(window, cx);
         if let Some(playing) = &state.playing {
+            let image_bounds = match playing.crop {
+                Some([x, y, cw, ch]) => Bounds {
+                    origin: Point {
+                        x: bounds.origin.x - bounds.size.width * (x / cw),
+                        y: bounds.origin.y - bounds.size.height * (y / ch),
+                    },
+                    size: Size {
+                        width: bounds.size.width / cw,
+                        height: bounds.size.height / ch,
+                    },
+                },
+                None => bounds,
+            };
             window
-                .paint_image(bounds, bounds, Corners::all(self.radius), playing.data.clone(), playing.frame, false)
+                .paint_image(bounds, image_bounds, Corners::all(self.radius), playing.data.clone(), playing.frame, false)
                 .ok();
         }
     }

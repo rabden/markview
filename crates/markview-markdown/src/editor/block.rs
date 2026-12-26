@@ -451,7 +451,7 @@ pub struct Block {
     pub(crate) marks: MarkList,
     /// Marks applied to the next typed character at a collapsed caret.
     pub(crate) stored_marks: Option<Vec<MarkKind>>,
-    pub(crate) state: Entity<EditorState>,
+    pub(crate) state: Option<Entity<EditorState>>,
     pub(crate) decorations: Option<TextDecorationCollection>,
     /// markview: runs of the text that are links without a link mark (bare
     /// URLs), found with its inline atoms.
@@ -467,6 +467,11 @@ pub struct Block {
 }
 
 impl Block {
+    /// Mounted input state, if this block currently has one.
+    pub(crate) fn state(&self) -> Option<&Entity<EditorState>> {
+        self.state.as_ref()
+    }
+
     /// Text of the block, as the document holds it.
     pub fn text(&self) -> &str {
         &self.text

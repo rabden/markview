@@ -8,8 +8,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, Context, DismissEvent, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point,
+    Styled as _, Subscription, Window, anchored, deferred, div, px,
 };
 
 use super::actions;
@@ -97,15 +98,16 @@ impl NotionEditor {
         cx.notify();
     }
 
-    pub(crate) fn render_context_menu(&self) -> Option<AnyElement> {
+    pub(crate) fn render_context_menu(&self, cx: &App) -> Option<AnyElement> {
         let open = self.context_menu.as_ref()?;
+        let _ = cx;
         Some(
             deferred(
                 anchored()
                     .position_mode(gpui_kit::AnchoredPositionMode::Window)
                     .position(open.at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().occlude().child(open.menu.clone())),
+                    .child(open.menu.clone()),
             )
             .with_priority(super::toolbar::OVERLAY_PRIORITY + 3)
             .into_any_element(),

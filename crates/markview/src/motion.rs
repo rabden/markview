@@ -43,8 +43,24 @@ impl Animator {
     /// targets do not restart; changed ones interrupt from the current
     /// presentation, springs keeping their velocity.
     pub fn sample(&mut self, motion: Motion, reduced_motion: bool) -> Frame {
-        self.state.sample(motion, self.epoch.elapsed(), reduced_motion)
+        if reduced_motion {
+            return self.state.sample(motion, self.epoch.elapsed(), true);
+        }
+        self.state.sample(motion, self.epoch.elapsed(), false)
     }
+
+    /// Snap straight to `target` in 1 frame with zero transition/delay so no
+    /// animation frame loop is scheduled under `reduce_motion`.
+    pub fn snap(&mut self, target: Target) -> Frame {
+        self.state = MotionState::default();
+        self.epoch = Instant::now();
+        self.state.sample(Motion::new(target), Duration::ZERO, true)
+    }
+}
+
+/// Returns `true` only when `frame` is still moving and `reduced_motion` is off.
+pub fn is_animating(frame: Frame, reduced_motion: bool) -> bool {
+    !reduced_motion && frame.is_animating()
 }
 
 /// The resolved reduced-motion preference, from the palette (settings, with
@@ -53,18 +69,38 @@ pub fn reduced_motion(cx: &App) -> bool {
     Palette::of(cx).reduce_motion
 }
 
-/// gpui-motion's default feel: a spring with a 320 ms visual duration and a
-/// hint of bounce, close to motion/react's default spring.
-pub fn spring() -> Transition {
+/// Spatial spring for geometry and layout transitions (position, width, corner
+/// radius): 300 ms visual duration with subtle bounce (0.18).
+pub fn spatial() -> Transition {
     Transition::Spring(
-        Spring::visual(Duration::from_millis(320), 0.15)
+        Spring::visual(Duration::from_millis(300), 0.18)
             .expect("positive duration and bounce in -1..=1"),
     )
 }
 
-/// A gentle 200 ms ease-out tween, for fades.
+/// Critically damped effects tween for opacity and color: 180 ms ease-out,
+/// zero bounce.
+pub fn effects() -> Transition {
+    Transition::Tween(Duration::from_millis(140), Easing::EaseOut)
+}
+
+/// Default spatial spring (kept for existing callers).
+pub fn spring() -> Transition {
+    spatial()
+}
+
+/// Snappy critically damped spring for structural drawers and sidebars:
+/// settles cleanly in ~180 ms with zero overshoot.
+pub fn drawer() -> Transition {
+    Transition::Spring(
+        Spring::visual(Duration::from_millis(140), 0.0)
+            .expect("positive duration and bounce in -1..=1"),
+    )
+}
+
+/// A gentle 180 ms ease-out tween, for fades and color effects.
 pub fn fade() -> Transition {
-    Transition::Tween(Duration::from_millis(200), Easing::EaseOut)
+    effects()
 }
 
 /// Fade-and-settle entrance for one panel or section: starts 8 px low and
@@ -72,7 +108,7 @@ pub fn fade() -> Transition {
 pub fn enter(delay_ms: u64) -> Motion {
     Motion::new(Target::default().y(0.0).opacity(1.0))
         .initial(Target::default().y(8.0).opacity(0.0))
-        .transition(fade())
+        .transition(effects())
         .delay(Duration::from_millis(delay_ms))
 }
 

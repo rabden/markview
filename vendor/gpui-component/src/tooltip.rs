@@ -10,6 +10,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+pub use crate::Placement as TooltipPlacement;
 pub use gpui_base::TooltipDefaults;
 use gpui_base::{
     Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
@@ -110,41 +111,45 @@ impl Render for Tooltip {
             }
         };
 
-        // markview: a compact ink capsule in both modes (lifted a step in
-        // dark mode, with a hairline so it holds its edge on dark content),
-        // 12px text, and the shortcut on small separate key caps.
-        let dark = cx.theme().is_dark();
-        let surface = if dark {
-            gpui::hsla(240. / 360., 0.04, 0.26, 1.)
-        } else {
-            gpui::hsla(240. / 360., 0.05, 0.13, 1.)
-        };
+        // markview: M3 Expressive tonal tooltip using the popover surface and
+        // foreground tokens in both dark and light modes, with a subtle
+        // hairline border and generous padding.
+        let theme = cx.theme();
+        let scale = (f32::from(theme.font_size) / 14.0).clamp(0.75, 1.5);
+        let dark = theme.is_dark();
+        let surface = theme.popover;
+        let fg = theme.popover_foreground;
+        let border = theme.border.opacity(0.55);
         let shadow = vec![
-            gpui::BoxShadow::new(px(0.), px(4.), gpui::hsla(0., 0., 0., if dark { 0.40 } else { 0.16 }))
-                .blur_radius(px(14.)),
-            gpui::BoxShadow::new(px(0.), px(1.), gpui::hsla(0., 0., 0., if dark { 0.35 } else { 0.12 }))
-                .blur_radius(px(2.)),
+            gpui::BoxShadow::new(px(0.), px(4.), gpui::hsla(0., 0., 0., if dark { 0.28 } else { 0.09 }))
+                .blur_radius(px(12.)),
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::hsla(0., 0., 0., if dark { 0.18 } else { 0.05 }))
+                .blur_radius(px(3.)),
         ];
         div().child(
-            // Wrap in a child, to ensure the left margin is applied to the tooltip
+            // Wrap in a child, to ensure the left margin is applied to the tooltip.
+            // TooltipPositioner anchors flush to trigger bounds, so this 6px outer
+            // margin is what provides the trigger-to-tooltip gap on all sides.
             BaseTooltip::new("tooltip-popup")
                 .h_flex()
                 .items_center()
-                .font_family(cx.theme().font_family.clone())
+                .font_family(theme.font_family.clone())
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .m(px(6.))
                 .bg(surface)
-                .text_color(gpui::white())
-                .when(dark, |this| this.border_1().border_color(gpui::white().opacity(0.09)))
+                .text_color(fg)
+                .border_1()
+                .border_color(border)
                 .shadow(shadow)
-                .rounded(px(7.))
+                .rounded(px(8.0))
                 .justify_between()
-                .min_h(px(24.))
-                .py(px(3.))
-                .pl(px(8.))
-                .pr(px(if key_binding.is_some() { 4. } else { 8. }))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .gap(px(8.))
+                .min_h(px(26. * scale))
+                .py(px(5.0 * scale))
+                .pl(px(10.0 * scale))
+                .pr(px(if key_binding.is_some() { 6.0 } else { 10.0 } * scale))
+                .text_size(px(12.0 * scale))
+                .line_height(px(16. * scale))
+                .gap(px(8. * scale))
                 .refine_style(&self.style)
                 .map(|this| {
                     this.child(div().map(|this| match self.content {
@@ -156,20 +161,20 @@ impl Render for Tooltip {
                     this.child(
                         h_flex()
                             .flex_shrink_0()
-                            .gap(px(2.))
+                            .gap(px(3. * scale))
                             .children(kbd.keys().into_iter().map(|key| {
                                 div()
-                                    .h(px(18.))
-                                    .min_w(px(18.))
-                                    .px(px(4.))
+                                    .h(px(18. * scale))
+                                    .min_w(px(18. * scale))
+                                    .px(px(5. * scale))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(4.))
-                                    .bg(gpui::white().opacity(0.11))
-                                    .text_size(px(11.))
-                                    .line_height(px(18.))
-                                    .text_color(gpui::white().opacity(0.72))
+                                    .rounded(px(5.))
+                                    .bg(fg.opacity(0.09))
+                                    .text_size(px(11. * scale))
+                                    .line_height(px(18. * scale))
+                                    .text_color(fg.opacity(0.72))
                                     .child(key)
                             })),
                     )
@@ -181,7 +186,7 @@ impl Render for Tooltip {
 // ── Managed tooltip system ──────────────────────────────────────────────────
 
 /// Duration of the slide-down enter animation.
-const ENTER_DURATION: Duration = Duration::from_millis(130);
+const ENTER_DURATION: Duration = Duration::from_millis(110);
 /// Duration of the position-slide animation when switching tooltips.
 const SLIDE_DURATION: Duration = Duration::from_millis(200);
 pub(crate) fn render_tooltip(
@@ -212,7 +217,7 @@ pub(crate) fn render_tooltip(
         }
         BaseTooltipTransition::Enter { epoch } => EffectTransition::new(ENTER_DURATION)
             .ease(ease_out_cubic)
-            .slide_y(px(4.), px(0.))
+            .slide_y(px(3.), px(0.))
             .fade(0.0, 1.0)
             .apply(
                 element,
@@ -261,7 +266,7 @@ impl ComponentTooltip {
     }
 }
 
-// ── Internal managed tooltip trait ──────────────────────────────────────────
+// ── Public managed tooltip trait ────────────────────────────────────────────
 
 #[derive(Default)]
 struct TooltipLifetime(Rc<()>);
@@ -273,9 +278,7 @@ struct TooltipTrigger {
     bounds: Bounds<Pixels>,
 }
 
-pub(crate) trait ManagedTooltipExt:
-    StatefulInteractiveElement + crate::ElementExt + Sized
-{
+pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Sized {
     fn managed_tooltip(
         self,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,

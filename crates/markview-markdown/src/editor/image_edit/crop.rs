@@ -13,7 +13,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Hsla, ImageSource, InteractiveElement as _,
+    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
     Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred,
     div, point, px, size,
@@ -376,6 +376,7 @@ impl NotionEditor {
         let editor = self.crop_editor.as_ref()?;
         let natural = crate::render::image::natural_size(&editor.source, window, cx);
         let area = content_bounds(window);
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let (ox, oy) = (f32::from(area.origin.x), f32::from(area.origin.y));
         let (cw, ch) = (f32::from(area.size.width), f32::from(area.size.height));
         let entity = cx.entity().downgrade();
@@ -485,46 +486,46 @@ impl NotionEditor {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(
-                        ghost_button("crop-reset", "Reset", !whole)
-                            .when(!whole, |el| {
-                                el.on_click(move |_, _, cx| {
-                                    _ = reset.update(cx, |this, cx| this.crop_reset(cx));
-                                })
-                            }),
-                    )
-                    .child(ghost_button("crop-cancel", "Cancel", true).on_click(move |_, _, cx| {
-                        _ = cancel.update(cx, |this, cx| this.close_crop_editor(cx));
-                    }))
-                    .child(
-                        div()
-                            .id("crop-apply")
-                            .h(px(30.))
-                            .px(px(14.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .bg(gpui_kit::white())
-                            .hover(|s| s.bg(gpui_kit::white().opacity(0.88)))
-                            .text_size(px(13.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(gpui_kit::black())
-                            .child("Done")
-                            .on_click(move |_, window, cx| {
-                                _ = apply.update(cx, |this, cx| this.apply_crop(window, cx));
-                            }),
-                    )
+                    .child(glass_ghost_button(
+                        "crop-reset",
+                        "Reset",
+                        !whole,
+                        window,
+                        cx,
+                        move |_, _, cx| {
+                            _ = reset.update(cx, |this, cx| this.crop_reset(cx));
+                        },
+                    ))
+                    .child(glass_ghost_button(
+                        "crop-cancel",
+                        "Cancel",
+                        true,
+                        window,
+                        cx,
+                        move |_, _, cx| {
+                            _ = cancel.update(cx, |this, cx| this.close_crop_editor(cx));
+                        },
+                    ))
+                    .child(glass_primary_white_button(
+                        "crop-apply",
+                        "Done",
+                        window,
+                        cx,
+                        move |_, window, cx| {
+                            _ = apply.update(cx, |this, cx| this.apply_crop(window, cx));
+                        },
+                    ))
             });
 
         // The shapes, as one segmented control, and the turn button.
         let mut segments = div()
+            .relative()
             .flex()
             .items_center()
             .p(px(3.))
             .gap(px(2.))
-            .rounded(px(10.))
-            .bg(gpui_kit::white().opacity(0.08));
+            .rounded_full()
+            .child(crate::liquid_glass::glass_popover_backdrop(17.0, true));
         for (i, label) in labels.into_iter().enumerate() {
             let entity = entity.clone();
             let on = i == shape;
@@ -535,7 +536,7 @@ impl NotionEditor {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(7.))
+                    .rounded_full()
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .whitespace_nowrap()
@@ -558,20 +559,76 @@ impl NotionEditor {
         let turn = {
             let entity = entity.clone();
             let icon = if portrait { "rectangle-vertical" } else { "rectangle-horizontal" };
-            let color = gpui_kit::white().opacity(if can_turn { 0.85 } else { 0.3 });
+            let turn_state = window.use_keyed_state(
+                SharedString::from("crop-turn-glass-state"),
+                cx,
+                |_, _| CropButtonGlassState::default(),
+            );
+            let (turn_hovered, turn_pressed) = turn_state.update(cx, |s, _| (s.hovered, s.pressed));
+            let color = gpui_kit::white().opacity(if can_turn {
+                if turn_hovered || turn_pressed { 1.0 } else { 0.85 }
+            } else {
+                0.3
+            });
+            let hover_st = turn_state.clone();
+            let down_st = turn_state.clone();
+            let up_st = turn_state.clone();
+            let up_out_st = turn_state.clone();
             div()
                 .id("crop-turn")
+                .relative()
                 .size(px(34.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(10.))
-                .bg(gpui_kit::white().opacity(0.08))
+                .rounded_full()
+                .when(can_turn && (turn_hovered || turn_pressed), |el| {
+                    el.child(crate::liquid_glass::glass_ghost_button_backdrop(
+                        17.0,
+                        true,
+                        turn_pressed,
+                    ))
+                })
+                .when(!can_turn || (!turn_hovered && !turn_pressed), |el| {
+                    el.child(crate::liquid_glass::glass_popover_backdrop(17.0, true))
+                })
                 .child(crate::editor::ui::icon(icon, px(16.), color))
                 .when(can_turn, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(gpui_kit::white().opacity(0.16))).on_click(move |_, _, cx| {
-                        _ = entity.update(cx, |this, cx| this.crop_turn(cx));
-                    })
+                    el.cursor_pointer()
+                        .on_hover(move |h: &bool, _, cx| {
+                            let hovered = *h;
+                            hover_st.update(cx, |s, cx| {
+                                if s.hovered != hovered {
+                                    s.hovered = hovered;
+                                    if !hovered {
+                                        s.pressed = false;
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            down_st.update(cx, |s, cx| {
+                                s.pressed = true;
+                                cx.notify();
+                            });
+                        })
+                        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                            up_st.update(cx, |s, cx| {
+                                s.pressed = false;
+                                cx.notify();
+                            });
+                        })
+                        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                            up_out_st.update(cx, |s, cx| {
+                                s.pressed = false;
+                                cx.notify();
+                            });
+                        })
+                        .on_click(move |_, _, cx| {
+                            _ = entity.update(cx, |this, cx| this.crop_turn(cx));
+                        })
                 })
         };
         let footer = div()
@@ -581,18 +638,10 @@ impl NotionEditor {
             .bottom_0()
             .h(px(FOOTER))
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().flex().items_center().gap(px(8.)).child(segments).child(turn))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(gpui_kit::white().opacity(0.4))
-                    .child("Drag the edges, or draw a new crop · Shift keeps the shape · Arrows nudge · Enter applies"),
-            );
+            .child(div().flex().items_center().gap(px(8.)).child(segments).child(turn));
 
         // Window-wide while open, so a drag carries on past the picture.
         let listeners = {
@@ -625,6 +674,10 @@ impl NotionEditor {
             .relative()
             .w(area.size.width)
             .h(area.size.height)
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .overflow_hidden()
             .bg(gpui_kit::hsla(0.0, 0.0, 0.07, 1.0))
             .cursor(cursor)
@@ -649,18 +702,167 @@ impl NotionEditor {
     }
 }
 
-fn ghost_button(id: &'static str, label: &'static str, enabled: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+#[derive(Default)]
+struct CropButtonGlassState {
+    hovered: bool,
+    pressed: bool,
+}
+
+fn glass_ghost_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let state = window.use_keyed_state(
+        SharedString::from(format!("{id}-glass-state")),
+        cx,
+        |_, _| CropButtonGlassState::default(),
+    );
+    let (hovered, pressed) = state.update(cx, |s, _| (s.hovered, s.pressed));
+    let show_glass = enabled && (hovered || pressed);
+    let text_alpha = if !enabled {
+        0.30
+    } else if show_glass {
+        1.0
+    } else {
+        0.85
+    };
+    let hover_st = state.clone();
+    let down_st = state.clone();
+    let up_st = state.clone();
+    let up_out_st = state.clone();
+
     div()
         .id(id)
+        .relative()
         .h(px(30.))
-        .px(px(12.))
+        .px(px(13.))
         .flex()
         .items_center()
-        .rounded(px(8.))
+        .justify_center()
+        .rounded_full()
         .text_size(px(13.))
-        .text_color(gpui_kit::white().opacity(if enabled { 0.85 } else { 0.3 }))
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(gpui_kit::white().opacity(0.1))))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(gpui_kit::white().opacity(text_alpha))
+        .when(show_glass, |el| {
+            el.child(crate::liquid_glass::glass_ghost_button_backdrop(
+                15.0,
+                true,
+                pressed,
+            ))
+        })
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .on_hover(move |h: &bool, _, cx| {
+                    let hovered = *h;
+                    hover_st.update(cx, |s, cx| {
+                        if s.hovered != hovered {
+                            s.hovered = hovered;
+                            if !hovered {
+                                s.pressed = false;
+                            }
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    down_st.update(cx, |s, cx| {
+                        s.pressed = true;
+                        cx.notify();
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    up_st.update(cx, |s, cx| {
+                        s.pressed = false;
+                        cx.notify();
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    up_out_st.update(cx, |s, cx| {
+                        s.pressed = false;
+                        cx.notify();
+                    });
+                })
+                .on_click(on_click)
+        })
         .child(label)
+        .into_any_element()
+}
+
+fn glass_primary_white_button(
+    id: &'static str,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let state = window.use_keyed_state(
+        SharedString::from(format!("{id}-glass-state")),
+        cx,
+        |_, _| CropButtonGlassState::default(),
+    );
+    let (hovered, pressed) = state.update(cx, |s, _| (s.hovered, s.pressed));
+    let hover_st = state.clone();
+    let down_st = state.clone();
+    let up_st = state.clone();
+    let up_out_st = state.clone();
+
+    div()
+        .id(id)
+        .relative()
+        .h(px(30.))
+        .px(px(15.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(gpui_kit::black())
+        .child(crate::liquid_glass::glass_primary_white_button_backdrop(
+            15.0,
+            hovered,
+            pressed,
+        ))
+        .on_hover(move |h: &bool, _, cx| {
+            let hovered = *h;
+            hover_st.update(cx, |s, cx| {
+                if s.hovered != hovered {
+                    s.hovered = hovered;
+                    if !hovered {
+                        s.pressed = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            down_st.update(cx, |s, cx| {
+                s.pressed = true;
+                cx.notify();
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            up_st.update(cx, |s, cx| {
+                s.pressed = false;
+                cx.notify();
+            });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            up_out_st.update(cx, |s, cx| {
+                s.pressed = false;
+                cx.notify();
+            });
+        })
+        .on_click(on_click)
+        .child(label)
+        .into_any_element()
 }
 
 /// The crop's frame: a thin border, bold corner brackets, short bars at the

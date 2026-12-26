@@ -8,11 +8,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, ElementId, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored,
-    canvas, deferred, div, point, px, size,
+    ParentElement as _, Pixels, Resource, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    anchored, canvas, deferred, div, point, px, size,
 };
 
 use super::theme::ActiveEditorTheme as _;
@@ -90,6 +91,7 @@ impl NotionEditor {
         // this same area, and its scrim is clipped to it, for that reason.
         let viewport = window.viewport_size();
         let pad = gpui_kit::component::window_paddings(window);
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let area = Bounds::new(
             point(pad.left, pad.top),
             size(
@@ -119,8 +121,11 @@ impl NotionEditor {
             point(lerp(from.origin.x, to.origin.x), lerp(from.origin.y, to.origin.y)),
             size(lerp(from.size.width, to.size.width), lerp(from.size.height, to.size.height)),
         );
-        let radius = cx.editor_theme().radius * (1.0 - t) + px(4.0) * t;
+        let p = crate::theme::Palette::current(cx);
+        let radius = cx.editor_theme().radius * (1.0 - t) + px(crate::theme::RADIUS_CARD) * t;
         let editor = cx.entity().downgrade();
+        let close_editor = editor.clone();
+        let caption = caption_for(&lightbox.source);
         let picture = crate::render::image::doc_image(
             lightbox.source.clone(),
             Some(Length::Px(f32::from(rect.size.width))),
@@ -137,6 +142,11 @@ impl NotionEditor {
                         .occlude()
                         .w(area.size.width)
                         .h(area.size.height)
+                        .rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right)
+                        .rounded_bl(corners.bottom_left)
+                        .rounded_br(corners.bottom_right)
+                        .overflow_hidden()
                         .bg(gpui_kit::black().opacity(0.82 * t))
                         .cursor_pointer()
                         .on_click(move |_, _, cx| {
@@ -151,13 +161,96 @@ impl NotionEditor {
                                 .h(rect.size.height)
                                 .when(t > 0.5, |el| el.shadow_lg())
                                 .child(picture),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .id("lightbox-close")
+                                .absolute()
+                                .top(p.ui_px(20.))
+                                .right(p.ui_px(20.))
+                                .w(p.ui_px(36.))
+                                .h(p.ui_px(36.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .occlude()
+                                .cursor_pointer()
+                                .opacity(t)
+                                .text_color(gpui_kit::white().opacity(0.92))
+                                .hover(|s| s.bg(gpui_kit::white().opacity(0.12)))
+                                .on_click(move |_, _, cx| {
+                                    _ = close_editor.update(cx, |editor, cx| editor.close_lightbox(cx));
+                                })
+                                .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(18.0), true))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::new(IconName::Close).size(p.ui_px(16.))),
+                                ),
+                        )
+                        .when_some(caption, |el, caption| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .bottom(p.ui_px(20.))
+                                    .left_0()
+                                    .right_0()
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .items_center()
+                                            .h(p.ui_px(30.))
+                                            .px(p.ui_px(14.))
+                                            .rounded_full()
+                                            .opacity(t * 0.9)
+                                            .text_size(p.ui_px(12.0))
+                                            .text_color(gpui_kit::white().opacity(0.88))
+                                            .whitespace_nowrap()
+                                            .child(crate::liquid_glass::glass_popover_backdrop(p.ui_f32(15.0), true))
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .max_w(px((vw - MARGIN * 2.0).max(160.0)))
+                                                    .truncate()
+                                                    .child(caption),
+                                            ),
+                                    ),
+                            )
+                        }),
                 ),
             )
             .with_priority(super::toolbar::OVERLAY_PRIORITY + 10)
             .into_any_element(),
         )
     }
+}
+
+/// Best-effort filename extracted from a lightbox image source for the caption pill.
+fn caption_for(source: &ImageSource) -> Option<String> {
+    let ImageSource::Resource(resource) = source else {
+        return None;
+    };
+    let raw = match resource {
+        Resource::Path(path) => path.file_name()?.to_string_lossy().into_owned(),
+        Resource::Uri(uri) => {
+            let s = uri.as_ref();
+            if s.starts_with("data:") {
+                return None;
+            }
+            let without_query = s.split(['?', '#']).next().unwrap_or(s);
+            without_query.rsplit('/').next()?.to_string()
+        }
+        Resource::Embedded(path) => path.as_ref().rsplit('/').next()?.to_string(),
+    };
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// How far an opening that started `elapsed` ago has got, 0 to 1.

@@ -126,7 +126,12 @@ impl NotionEditor {
     fn snapshot(&self, caret: Option<usize>, cx: &Context<Self>) -> Snapshot {
         let caret = self.focused_id().and_then(|id| {
             let ix = self.index_of(id)?;
-            let at = caret.unwrap_or_else(|| self.blocks[ix].state.read(cx).cursor());
+            let at = caret.unwrap_or_else(|| {
+                self.blocks[ix]
+                    .state
+                    .as_ref()
+                    .map_or(0, |s| s.read(cx).cursor())
+            });
             Some((ix, at.min(self.blocks[ix].text.len())))
         });
         let threads = self
@@ -227,8 +232,10 @@ impl NotionEditor {
             self.focus_block(id, Caret::At(offset), window, cx);
             // The inputs were only just created, so they reach the window's
             // focus tree on the next frame; focus again once they are there.
-            if let Some(ix) = self.index_of(id) {
-                let handle = self.blocks[ix].state.focus_handle(cx);
+            if let Some(ix) = self.index_of(id)
+                && let Some(state) = self.blocks[ix].state.as_ref()
+            {
+                let handle = state.focus_handle(cx);
                 window.defer(cx, move |window, cx| handle.focus(window, cx));
             }
         } else if let Some((ix, at)) = snapshot.cell

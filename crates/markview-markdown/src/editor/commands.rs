@@ -140,7 +140,10 @@ impl NotionEditor {
         if let Some(stored) = &block.stored_marks {
             return stored.clone();
         }
-        block.marks.active(&block.state.read(cx).selected_range())
+        let Some(state) = block.state.as_ref() else {
+            return Vec::new();
+        };
+        block.marks.active(&state.read(cx).selected_range())
     }
 
     pub fn is_mark_active(&self, kind: &MarkKind, cx: &App) -> bool {
@@ -156,7 +159,10 @@ impl NotionEditor {
         if let Some(stored) = &block.stored_marks {
             return stored.iter().any(|k| k.id() == kind.id());
         }
-        block.marks.has(kind, &block.state.read(cx).selected_range())
+        let Some(state) = block.state.as_ref() else {
+            return false;
+        };
+        block.marks.has(kind, &state.read(cx).selected_range())
     }
 
     pub fn toggle_bold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -504,7 +510,13 @@ impl NotionEditor {
     pub fn split_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_index() else { return };
         self.record(Step::Structural, cx);
-        let range = self.blocks[ix].state.read(cx).selected_range();
+        let range = self.blocks[ix]
+            .state
+            .as_ref()
+            .map_or_else(|| {
+                let len = self.blocks[ix].text.len();
+                len..len
+            }, |s| s.read(cx).selected_range());
         // markview: the input's selection can run ahead of the block's text
         // (an IME composition is not reported until it is committed), so
         // keep the split inside the text instead of slicing past its end.
@@ -968,14 +980,15 @@ impl NotionEditor {
         self.blocks[ix].text = text.clone();
         self.blocks[ix].marks.clamp(text.len());
 
-        let state = self.blocks[ix].state.clone();
-        state.update(cx, |state, cx| {
-            state.replace_all(text.clone(), window, cx);
-            if let Some(caret) = caret {
-                let caret = caret.min(text.len());
-                state.set_selected_range(caret..caret, cx);
-            }
-        });
+        if let Some(state) = self.blocks[ix].state.clone() {
+            state.update(cx, |state, cx| {
+                state.replace_all(text.clone(), window, cx);
+                if let Some(caret) = caret {
+                    let caret = caret.min(text.len());
+                    state.set_selected_range(caret..caret, cx);
+                }
+            });
+        }
         self.remeasure(id, cx);
         self.apply_decorations(id, cx);
         self.document_changed(cx);
@@ -1101,8 +1114,9 @@ impl NotionEditor {
         self.record(Step::Structural, cx);
         let language = language.into();
         self.blocks[ix].attrs.language = Some(language.clone());
-        let state = self.blocks[ix].state.clone();
-        state.update(cx, |state, cx| state.set_highlighter(language, cx));
+        if let Some(state) = self.blocks[ix].state.clone() {
+            state.update(cx, |state, cx| state.set_highlighter(language, cx));
+        }
         self.document_changed(cx);
         cx.notify();
     }
@@ -1117,7 +1131,8 @@ impl NotionEditor {
     /// Insert plain text at the caret, as a paste of unformatted text does.
     pub fn insert_content(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_index() else { return };
-        let range = self.blocks[ix].state.read(cx).selected_range();
+        let state = self.ensure_block_state(ix, window, cx);
+        let range = state.read(cx).selected_range();
         let caret = range.start + text.len();
         self.edit_block_text(ix, range, text, Some(caret), window, cx);
     }

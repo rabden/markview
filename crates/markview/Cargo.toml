@@ -20,3 +20,4 @@ dirs = "6"
 # the proxy from the environment, like a browser.
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "gzip"] }
 futures = "0.3"
+async-io = "2"

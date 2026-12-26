@@ -9,9 +9,10 @@
 //! the same way in both modes.
 
 pub mod image;
+pub use image::clear_image_cache;
 mod math;
 pub mod markdown;
-mod mermaid;
+pub mod mermaid;
 mod selection;
 
 use std::cell::RefCell;
@@ -19,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gpui_kit::component::highlighter::SyntaxHighlighter;
@@ -41,10 +43,17 @@ struct Diagram {
     height: f32,
 }
 
+const MAX_EDITOR_DIAGRAMS: usize = 6;
+static DIAGRAM_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DIAGRAM_TOUCH_GEN: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
     /// Diagrams drawn for the editor's Mermaid blocks, by appearance and
     /// source. `None` while one is being drawn.
     static EDITOR_DIAGRAMS: RefCell<HashMap<(bool, String), Option<Result<Diagram, String>>>> =
+        RefCell::new(HashMap::new());
+    /// Monotonic touch generation per diagram key for oldest-first eviction.
+    static DIAGRAM_ORDER: RefCell<HashMap<(bool, String), u64>> =
         RefCell::new(HashMap::new());
     /// markview: the views that drew each diagram.
     static DIAGRAMS_DRAWN_BY: RefCell<HashMap<(bool, String), HashSet<EntityId>>> =
@@ -52,12 +61,38 @@ thread_local! {
 }
 
 /// markview: let go of the textures of diagrams dropped from the cache.
-fn drop_diagrams(dropped: impl IntoIterator<Item = Option<Result<Diagram, String>>>, cx: &mut App) {
+fn drop_diagrams(
+    dropped: impl IntoIterator<Item = Option<Result<Diagram, String>>>,
+    mut window: Option<&mut Window>,
+    cx: &mut App,
+) {
     for diagram in dropped {
         if let Some(Ok(diagram)) = diagram {
-            cx.drop_image(diagram.image, None);
+            cx.drop_image(diagram.image, window.as_deref_mut());
         }
     }
+}
+
+/// Immediately evict all cached Mermaid raster diagrams and drop their GPU textures.
+pub fn clear_diagram_cache(window: Option<&mut Window>, cx: &mut App) {
+    DIAGRAM_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    let dropped: Vec<_> = EDITOR_DIAGRAMS.with(|c| {
+        let mut map = c.borrow_mut();
+        let vals: Vec<_> = map.drain().map(|(_, v)| v).collect();
+        map.shrink_to_fit();
+        vals
+    });
+    DIAGRAM_ORDER.with(|c| {
+        let mut map = c.borrow_mut();
+        map.clear();
+        map.shrink_to_fit();
+    });
+    DIAGRAMS_DRAWN_BY.with(|c| {
+        let mut map = c.borrow_mut();
+        map.clear();
+        map.shrink_to_fit();
+    });
+    drop_diagrams(dropped, window, cx);
 }
 
 /// markview: drop every diagram no open document drew (see
@@ -79,7 +114,13 @@ pub(crate) fn release_unshown_diagrams(cx: &mut App) {
         let mut d = d.borrow_mut();
         unshown.iter().filter_map(|key| d.remove(key)).collect()
     });
-    drop_diagrams(dropped, cx);
+    DIAGRAM_ORDER.with(|o| {
+        let mut o = o.borrow_mut();
+        for key in &unshown {
+            o.remove(key);
+        }
+    });
+    drop_diagrams(dropped, None, cx);
 }
 
 thread_local! {
@@ -142,6 +183,10 @@ pub(crate) fn render_for_editor(
         crate::edit::markdown::kinds::MERMAID => {
             let key = (theme.dark, source.to_string());
             let view = window.current_view();
+            let touch_gen = DIAGRAM_TOUCH_GEN.fetch_add(1, Ordering::Relaxed);
+            DIAGRAM_ORDER.with(|order| {
+                order.borrow_mut().insert(key.clone(), touch_gen);
+            });
             DIAGRAMS_DRAWN_BY.with(|drawn| {
                 let mut drawn = drawn.borrow_mut();
                 match drawn.get_mut(&key) {
@@ -169,31 +214,70 @@ pub(crate) fn render_for_editor(
                 None => {
                     let dropped: Vec<_> = EDITOR_DIAGRAMS.with(|d| {
                         let mut d = d.borrow_mut();
-                        // Keep the cache small: past 48, let go of the
-                        // diagrams no open view draws; only past twice that
-                        // (a file of many diagrams) start over.
                         let mut dropped = Vec::new();
-                        if d.len() > 48 {
+                        let mut evicted_keys = Vec::new();
+                        if d.len() >= MAX_EDITOR_DIAGRAMS {
                             let shown: HashSet<(bool, String)> =
                                 DIAGRAMS_DRAWN_BY.with(|drawn| drawn.borrow().keys().cloned().collect());
                             let gone: Vec<_> = d.keys().filter(|k| !shown.contains(*k)).cloned().collect();
-                            dropped.extend(gone.iter().filter_map(|k| d.remove(k)));
+                            for k in gone {
+                                if let Some(val) = d.remove(&k) {
+                                    dropped.push(val);
+                                    evicted_keys.push(k);
+                                }
+                            }
                         }
-                        if d.len() > 96 {
-                            dropped.extend(d.drain().map(|(_, v)| v));
+                        while d.len() >= MAX_EDITOR_DIAGRAMS {
+                            let oldest_key = DIAGRAM_ORDER.with(|order| {
+                                let order = order.borrow();
+                                d.keys()
+                                    .filter(|k| *k != &key)
+                                    .min_by_key(|k| order.get(*k).copied().unwrap_or(0))
+                                    .cloned()
+                            });
+                            let Some(oldest_key) = oldest_key else {
+                                break;
+                            };
+                            if let Some(val) = d.remove(&oldest_key) {
+                                dropped.push(val);
+                                evicted_keys.push(oldest_key);
+                            }
+                        }
+                        if !evicted_keys.is_empty() {
+                            DIAGRAM_ORDER.with(|order| {
+                                let mut order = order.borrow_mut();
+                                for k in &evicted_keys {
+                                    order.remove(k);
+                                }
+                            });
+                            DIAGRAMS_DRAWN_BY.with(|drawn| {
+                                let mut drawn = drawn.borrow_mut();
+                                for k in &evicted_keys {
+                                    drawn.remove(k);
+                                }
+                            });
                         }
                         d.insert(key.clone(), None);
                         dropped
                     });
-                    drop_diagrams(dropped, cx);
+                    drop_diagrams(dropped, Some(window), cx);
                     let palette = mermaid::Palette::from_theme(&theme);
                     let svg_renderer = cx.svg_renderer();
+                    let epoch = DIAGRAM_CACHE_EPOCH.load(Ordering::Acquire);
                     let job = cx
                         .background_executor()
                         .spawn(async move { draw_diagram(&key.1, &palette, svg_renderer) });
                     let key2 = (theme.dark, source.to_string());
                     cx.spawn(async move |cx| {
                         let result = job.await;
+                        if DIAGRAM_CACHE_EPOCH.load(Ordering::Acquire) != epoch {
+                            if let Ok(diagram) = result {
+                                let _ = cx.update(|cx| {
+                                    cx.drop_image(diagram.image, None);
+                                });
+                            }
+                            return;
+                        }
                         EDITOR_DIAGRAMS.with(|d| d.borrow_mut().insert(key2, Some(result)));
                         let _ = cx.update(|cx| cx.refresh_windows());
                     })
@@ -414,11 +498,7 @@ fn draw_diagram(
     let tree = resvg::usvg::Tree::from_str(&svg, &svg_options()).map_err(|e| e.to_string())?;
     let (width, height) = (tree.size().width(), tree.size().height());
     // Keep the raster bounded whatever the diagram's size.
-    let scale = 2.0f32.min(4096.0 / width.max(height).max(1.0));
-    let (w, h) = (
-        (width * scale).ceil().max(1.0) as u32,
-        (height * scale).ceil().max(1.0) as u32,
-    );
+    let (scale, w, h) = mermaid::bounded_raster_size(width, height);
     let mut pixmap =
         resvg::tiny_skia::Pixmap::new(w, h).ok_or_else(|| "Diagram is too large".to_string())?;
     resvg::render(
@@ -445,10 +525,10 @@ fn svg_options() -> resvg::usvg::Options<'static> {
             // looked for in the order faces were added.
             // markview: the faces are read where they sit in the binary;
             // `load_font_data` would copy all of them (~16 MB) to the heap.
-            for face in crate::theme::bundled_fonts() {
+            for face in crate::theme::core_ui_fonts() {
                 db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(face)));
             }
-            db.load_system_fonts();
+            // Bundled Geist Sans/Mono fonts cover Mermaid diagrams without loading all system fonts (~60+ MB).
             db.set_sans_serif_family(crate::theme::FONT_SANS);
             db.set_serif_family(crate::theme::FONT_SANS);
             db.set_monospace_family(crate::theme::FONT_MONO);

@@ -22,7 +22,7 @@ use gpui_kit::*;
 use markview_markdown::spring::Spring;
 
 use crate::assets::Icons;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_PILL};
 
 actions!(markview_stepper, [StepDown, StepUp, StepMin, StepMax]);
 
@@ -43,11 +43,11 @@ pub fn init(cx: &mut App) {
 }
 
 /// The track: as the segmented controls.
-const HEIGHT: f32 = 30.0;
-const RADIUS: f32 = 9.0;
+const HEIGHT: f32 = 34.0;
+const RADIUS: f32 = RADIUS_PILL;
 const INSET: f32 = 2.0;
-const BUTTON_WIDTH: f32 = 32.0;
-const VALUE_WIDTH: f32 = 58.0;
+const BUTTON_WIDTH: f32 = HEIGHT - INSET * 2.0;
+const VALUE_WIDTH: f32 = 66.0;
 const LINE: f32 = 18.0;
 /// Holding a button: the pause before it repeats, then the repeat rate.
 const HOLD_DELAY: Duration = Duration::from_millis(420);
@@ -71,6 +71,7 @@ pub struct Stepper {
     /// stops.
     hold: Rc<Cell<u64>>,
     pressed: Option<isize>,
+    hovered: Option<isize>,
     wheel: f32,
 }
 
@@ -93,9 +94,10 @@ impl Stepper {
             focus: cx.focus_handle(),
             previous: 0,
             direction: 1.0,
-            roll: Spring::with(1.0, 520.0, 0.78),
+            roll: Spring::with(1.0, 380.0, 0.8),
             hold: Rc::new(Cell::new(0)),
             pressed: None,
+            hovered: None,
             wheel: 0.0,
         }
     }
@@ -180,27 +182,54 @@ impl Stepper {
     fn button(&self, delta: isize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = if delta < 0 { self.current > 0 } else { self.current + 1 < self.values.len() };
         let held = self.pressed == Some(delta) && enabled;
-        let raised = if p.dark { hsla(0.0, 0.0, 1.0, 0.13) } else { white() };
-        let sunk = p.ink(if p.dark { 0.05 } else { 0.06 });
-        let shadow = vec![
-            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.10 }))
-                .blur_radius(px(2.0)),
-        ];
+        let is_hovered = self.hovered == Some(delta) && enabled;
+        let btn_scale = if held { 1.12 } else { 1.0 };
+        let btn_light = if held { 1.0 } else { 0.0 };
+        let height = p.ui_f32(HEIGHT);
+        let inset = p.ui_f32(INSET);
+        let button_width = p.ui_f32(BUTTON_WIDTH);
         div()
             .id(SharedString::from(format!("{}-{}", self.id, if delta < 0 { "down" } else { "up" })))
+            .relative()
             .flex_none()
-            .w(px(BUTTON_WIDTH))
-            .h(px(HEIGHT - INSET * 2.0))
-            .rounded(px(RADIUS - INSET))
+            .w(px(button_width))
+            .h(px(height - inset * 2.0))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.6) })
-            .when(held, |el| el.bg(sunk))
-            .when(enabled && !held, |el| {
-                el.cursor_pointer().hover(move |s| s.bg(raised).shadow(shadow.clone()))
+            .text_color(if enabled { p.text } else { p.text_faint.opacity(0.62) })
+            .when(!enabled, |el| el.cursor_default())
+            .when(enabled, |el| el.cursor_pointer())
+            // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
+            .when(is_hovered || held, |el| {
+                el.child(crate::liquid_glass::glass_button_backdrop_animated(
+                    p.dark,
+                    btn_scale,
+                    btn_light,
+                ))
             })
-            .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(px(14.0)))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let next = if *h { Some(delta) } else if this.hovered == Some(delta) { None } else { this.hovered };
+                if this.hovered != next {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(if delta < 0 { Icons::Minus } else { Icons::Plus }).size(p.ui_px(14.0))),
+            )
+            .when(is_hovered || held, |el| {
+                el.when_some(
+                    crate::liquid_glass::glass_button_press_lens(p.dark, btn_scale, btn_light),
+                    |el, lens| el.child(lens),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -222,43 +251,65 @@ impl Render for Stepper {
         let ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let value = self.values.get(self.current).copied().unwrap_or_default();
 
+        let height = p.ui_f32(HEIGHT);
+        let inset = p.ui_f32(INSET);
+        let value_width = p.ui_f32(VALUE_WIDTH);
+        let line = p.ui_f32(LINE);
+
         // The roll: the old number leaves one way while the new one arrives
         // from the other; both in flow, each giving its line back.
-        let travel = LINE * 0.9;
+        let travel = line * 0.9;
+        let t_clamped = t.clamp(0.0, 1.0);
         let number = |text: SharedString, y: f32, alpha: f32| {
             div()
                 .flex_none()
-                .h(px(LINE))
+                .h(px(line))
                 .mt(px(y))
-                .mb(px(-LINE - y))
+                .mb(px(-line - y))
                 .w_full()
                 .text_center()
                 .opacity(alpha.clamp(0.0, 1.0))
                 .child(text)
         };
         let rolling = h_flex()
-            .w(px(VALUE_WIDTH))
+            .w(px(value_width))
             .h_full()
             .justify_center()
             .items_center()
-            .gap(px(3.0))
+            .gap(p.ui_px(3.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(22.0))
-                    .h(px(LINE))
+                    .w(p.ui_px(34.0))
+                    .h(px(line))
                     .overflow_hidden()
-                    .text_size(px(13.5))
-                    .line_height(px(LINE))
+                    .font_family(p.font_mono.clone())
+                    .text_size(p.ui_px(13.5))
+                    .line_height(px(line))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .when(t < 1.0, |el| {
-                        el.child(number(self.number(self.previous), -self.direction * travel * t, 1.0 - t * 1.4))
+                    .when(t_clamped < 1.0, |el| {
+                        el.child(number(
+                            self.number(self.previous),
+                            -self.direction * travel * t,
+                            (1.0 - t_clamped * 1.4).clamp(0.0, 1.0),
+                        ))
                     })
-                    .child(number(self.number(self.current), self.direction * travel * (1.0 - t), t * 1.4)),
+                    .child(number(
+                        self.number(self.current),
+                        self.direction * travel * (1.0 - t),
+                        (t_clamped * 1.4).clamp(0.0, 1.0),
+                    )),
             )
-            .child(div().text_size(px(12.0)).text_color(p.text_muted).child(self.unit.clone()));
+            .child(
+                div()
+                    .h(px(line))
+                    .line_height(px(line))
+                    .text_size(p.ui_px(12.0))
+                    .text_color(p.text_muted)
+                    .child(self.unit.clone()),
+            );
 
         div()
             .relative()
@@ -286,10 +337,12 @@ impl Render for Stepper {
                     .on_scroll_wheel(cx.listener(Self::on_wheel))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)))
-                    .h(px(HEIGHT))
-                    .px(px(INSET))
+                    .h(px(height))
+                    .px(px(inset))
                     .rounded(px(RADIUS))
-                    .bg(p.ink(if p.dark { 0.08 } else { 0.055 }))
+                    .bg(p.ink(0.06))
+                    .border_1()
+                    .border_color(p.ink(if p.dark { 0.10 } else { 0.08 }))
                     .child(self.button(-1, &p, cx))
                     .child(rolling)
                     .child(self.button(1, &p, cx)),

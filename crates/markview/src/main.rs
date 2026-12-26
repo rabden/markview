@@ -11,6 +11,7 @@ mod frame_stats;
 mod fsio;
 mod hover;
 mod instance;
+mod liquid_glass;
 #[allow(dead_code)] // vendored from zeron; not every helper is used yet
 mod motion;
 mod select;
@@ -40,7 +41,57 @@ Options:
   -V, --version  show the version
   --             everything after is a file, even if it starts with -";
 
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn mallopt(param: i32, value: i32) -> i32;
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+/// Tune glibc heap retention so freed pages return promptly to the OS.
+#[cfg(target_os = "linux")]
+fn tune_glibc_allocator() {
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_ARENA_MAX: i32 = -8;
+    // SAFETY: valid glibc mallopt parameters called single-threaded at startup.
+    unsafe {
+        let _ = mallopt(M_ARENA_MAX, 2);
+        let _ = mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Ask glibc to return freed top-of-heap pages to the OS (no-op on non-Linux).
+#[allow(dead_code)]
+pub fn trim_process_memory() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: malloc_trim(0) is thread-safe in glibc.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
 fn main() {
+    // Cap software renderer / worker pools before any threads, GPUI, or Mesa init.
+    // SAFETY: called at the very start of main() before any threads are spawned.
+    unsafe {
+        if std::env::var_os("LP_NUM_THREADS").is_none() {
+            std::env::set_var("LP_NUM_THREADS", "1");
+        }
+        if std::env::var_os("MESA_SHADER_CACHE_DISABLE").is_none() {
+            std::env::set_var("MESA_SHADER_CACHE_DISABLE", "true");
+        }
+        if std::env::var_os("MESA_GLSL_CACHE_DISABLE").is_none() {
+            std::env::set_var("MESA_GLSL_CACHE_DISABLE", "true");
+        }
+        if std::env::var_os("BLOCKING_MAX_THREADS").is_none() {
+            std::env::set_var("BLOCKING_MAX_THREADS", "1");
+        }
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+            std::env::set_var("RAYON_NUM_THREADS", "2");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    tune_glibc_allocator();
+
     let openings = match parse_args(std::env::args_os().skip(1)) {
         Ok(Args::Open(openings)) => openings,
         Ok(Args::Help) => {
@@ -85,10 +136,7 @@ fn main() {
         select::init(cx);
         stepper::init(cx);
         let settings = settings::Settings::load();
-        let system_dark = matches!(
-            cx.window_appearance(),
-            gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
-        );
+        let system_dark = if settings.dark.is_some() { false } else { theme::detect_system_dark(cx) };
         // The editor first, so applying the appearance can dress it too.
         markview_markdown::editor::init(cx);
         // Markdown has nowhere to keep comments, mentions or text colors.
@@ -117,6 +165,17 @@ fn main() {
         for opening in openings {
             workspace::open_window(opening, cx);
         }
+        // Return transient startup and shader-compilation heap pages to the OS
+        // once the first frame has settled.
+        let trim_timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800));
+        cx.background_executor()
+            .spawn(async move {
+                trim_timer.await;
+                crate::trim_process_memory();
+            })
+            .detach();
         if let Some(listener) = listener {
             instance::serve(listener, cx);
         }

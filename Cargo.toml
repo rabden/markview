@@ -18,8 +18,9 @@ opt-level = 2
 debug = false
 
 [profile.release]
+opt-level = "z"
 lto = "thin"
-codegen-units = 4
+codegen-units = 1
 strip = true
 
 [patch.crates-io]
@@ -29,3 +30,5 @@ gpui-base = { path = "vendor/gpui-base" }
 # GPUI Kit's components, patched so a toast can draw its own card. See
 # vendor/gpui-component/MARKVIEW.md.
 gpui-component = { path = "vendor/gpui-component" }
+gpui-pre = { path = "vendor/gpui-pre-0.3.11" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu-0.3.11" }

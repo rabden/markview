@@ -5,10 +5,10 @@
 //! Escape closes, leaving the typed text alone.
 
 use super::history::Step;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
+    Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseMoveEvent,
+    ParentElement as _, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    deferred, div, px,
 };
 
 use super::block::{BlockId, BlockRegistry};
@@ -96,8 +96,9 @@ impl NotionEditor {
         if !self.spec_at(ix, cx).caps().input_rules {
             return;
         }
+        let state = self.ensure_block_state(ix, window, cx);
         let character = trigger.character();
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = state.read(cx).cursor();
         let present = self.blocks[ix].text[..caret].ends_with(character);
         if !present {
             let mut typed = String::new();
@@ -109,7 +110,8 @@ impl NotionEditor {
             let caret_after = caret + typed.len();
             self.edit_block_text(ix, caret..caret, &typed, Some(caret_after), window, cx);
         }
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = state.read(cx).cursor();
+        self.reset_suggestion_visuals();
         self.suggestion = Some(SuggestionMenu {
             trigger,
             block: self.blocks[ix].id,
@@ -120,10 +122,14 @@ impl NotionEditor {
         cx.notify();
     }
 
-    pub fn close_suggestion_menu(&mut self, cx: &mut Context<Self>) {
+    fn reset_suggestion_visuals(&self) {
         self.suggestion_scrolled.set(None);
         self.suggestion_plate.replace(None);
         self.suggestion_spans.borrow_mut().clear();
+    }
+
+    pub fn close_suggestion_menu(&mut self, cx: &mut Context<Self>) {
+        self.reset_suggestion_visuals();
         if self.suggestion.take().is_some() {
             cx.notify();
         }
@@ -132,10 +138,16 @@ impl NotionEditor {
     /// Called after every edit: open on a fresh trigger, or re-read the query.
     pub(crate) fn sync_suggestion_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_index() else {
+            self.reset_suggestion_visuals();
             self.suggestion = None;
             return;
         };
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let Some(state) = self.blocks[ix].state.as_ref() else {
+            self.reset_suggestion_visuals();
+            self.suggestion = None;
+            return;
+        };
+        let caret = state.read(cx).cursor();
         let text = self.blocks[ix].text.clone();
         let id = self.blocks[ix].id;
 
@@ -146,19 +158,24 @@ impl NotionEditor {
                 && text[menu.start..].starts_with(trigger)
                 && menu.start < text.len();
             if !still_open {
+                self.reset_suggestion_visuals();
                 self.suggestion = None;
                 cx.notify();
                 return;
             }
             let query = text[menu.start + trigger.len_utf8()..caret].to_string();
-            if query != menu.query {
+            let query_changed = query != menu.query;
+            if query_changed {
                 menu.query = query;
                 menu.selected = 0;
             }
             // A query that matches nothing ends the menu, as the suggestion
             // plugin does, so ordinary prose is not held hostage by a `:`.
             if self.suggestion_items(cx).is_empty() {
+                self.reset_suggestion_visuals();
                 self.suggestion = None;
+            } else if query_changed {
+                self.reset_suggestion_visuals();
             }
             cx.notify();
             return;
@@ -182,6 +199,7 @@ impl NotionEditor {
             return;
         }
 
+        self.reset_suggestion_visuals();
         self.suggestion = Some(SuggestionMenu {
             trigger,
             block: id,
@@ -357,15 +375,17 @@ impl NotionEditor {
     ) -> Option<AnyElement> {
         let menu = self.suggestion.as_ref()?;
         let ix = self.index_of(menu.block)?;
-        let state = self.blocks[ix].state.read(cx);
+        let state = self.blocks[ix].state.as_ref()?.read(cx);
         let (caret, line_height) = state.cursor_layout()?;
         let theme = cx.editor_theme().clone();
-        let position = caret.origin + Point::new(px(0.), line_height + theme.rems(0.375));
+        let p = crate::theme::Palette::current(cx);
+        let position = caret.origin + Point::new(px(0.), line_height + theme.ui_rems(0.375));
 
         let items = self.suggestion_items(cx);
         if items.is_empty() {
             return None;
         }
+        let selected_ix = menu.selected.min(items.len() - 1);
 
         // markview: where the chosen row sits, from the rows measured on the
         // last paint. The row index is the position in `rows` below, which
@@ -379,7 +399,7 @@ impl NotionEditor {
                     row += if group.is_empty() { 1 } else { 2 };
                     group = item.group();
                 }
-                if index == menu.selected {
+                if index == selected_ix {
                     found = row;
                 }
                 row += 1;
@@ -388,7 +408,7 @@ impl NotionEditor {
         };
         let (plate_y, plate_h) = {
             let span = self.suggestion_spans.borrow().get(selected_row_guess).copied().flatten();
-            let reduce = crate::theme::Palette::current(cx).reduce_motion;
+            let reduce = p.reduce_motion;
             let mut plate = self.suggestion_plate.borrow_mut();
             match span {
                 Some((top, height)) => {
@@ -405,20 +425,39 @@ impl NotionEditor {
                     }
                     out
                 }
-                // Not measured yet (the first frame): draw nothing, and come
-                // back once the rows have been laid out.
+                // Not measured yet (the first frame): seed from `menu_row`
+                // height and estimated preceding header/row heights so the
+                // highlight plate renders immediately on frame 0.
                 None => {
+                    let row_h = f32::from(theme.ui_rems(2.));
+                    let sep_h = 1.0 + f32::from(theme.ui_rems(0.375));
+                    let header_h = f32::from(theme.ui_rems(0.75)) + p.ui_f32(2.0) + f32::from(theme.ui_small_text_size) * 1.4;
+                    let mut est_y = 0.0;
+                    let mut g = "";
+                    for (index, item) in items.iter().enumerate() {
+                        if item.group() != g {
+                            if !g.is_empty() {
+                                est_y += sep_h;
+                            }
+                            est_y += header_h;
+                            g = item.group();
+                        }
+                        if index == selected_ix {
+                            break;
+                        }
+                        est_y += row_h;
+                    }
                     cx.notify();
-                    (0.0, 0.0)
+                    (est_y, row_h)
                 }
             }
         };
-        let lit = |row: usize| -> f32 {
+        let lit = |row: usize, selected: bool| -> f32 {
             let Some(Some((y, h))) = self.suggestion_spans.borrow().get(row).copied() else {
-                return 0.0;
+                return if selected { 1.0 } else { 0.0 };
             };
             if h <= 0.0 || plate_h <= 0.0 {
-                return 0.0;
+                return if selected { 1.0 } else { 0.0 };
             }
             (((plate_y + plate_h).min(y + h) - plate_y.max(y)).max(0.0) / h).clamp(0.0, 1.0)
         };
@@ -436,46 +475,50 @@ impl NotionEditor {
                 if !group.is_empty() {
                     rows.push(
                         div()
+                            .flex_none()
                             .h(px(1.))
-                            .my(theme.rems(0.25))
-                            .mx(theme.rems(0.25))
-                            .bg(cx.theme().border)
+                            .mt(theme.ui_rems(0.125))
+                            .mb(theme.ui_rems(0.25))
+                            .mx(theme.ui_rems(0.375))
+                            .bg(p.border.opacity(0.35))
                             .into_any_element(),
                     );
                 }
                 group = item.group();
                 rows.push(
                     div()
-                        .px(theme.rems(0.5))
-                        .pt(theme.rems(0.5))
-                        .pb(theme.rems(0.25))
+                        .flex_none()
+                        .px(theme.ui_rems(0.5))
+                        .pt(theme.ui_rems(0.5))
+                        .pb(theme.ui_rems(0.25) + p.ui_px(2.))
                         .text_size(theme.ui_small_text_size)
-                        .text_color(cx.theme().muted_foreground)
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text_muted.opacity(0.85))
                         .child(group.to_string())
                         .into_any_element(),
                 );
             }
 
-            let selected = index == menu.selected;
+            let selected = index == selected_ix;
             let row_ix = rows.len();
             if selected {
                 selected_row = row_ix;
             }
-            let on = lit(row_ix);
+            let on = lit(row_ix, selected);
             let leading = match item {
                 SuggestionItem::Block { icon, .. } => ui::icon(
                     icon,
-                    theme.text_size,
-                    mix(cx.theme().muted_foreground, cx.theme().accent_foreground, on),
+                    theme.ui_text_size,
+                    mix(p.text_muted, p.text, on),
                 )
                 .into_any_element(),
                 SuggestionItem::Emoji(emoji) => div()
-                    .w(theme.text_size)
+                    .w(theme.ui_text_size)
                     .child(emoji.character.to_string())
                     .into_any_element(),
                 SuggestionItem::Mention(mention) => div()
-                    .w(theme.text_size)
-                    .text_color(cx.theme().muted_foreground)
+                    .w(theme.ui_text_size)
+                    .text_color(mix(p.text_muted, p.text, on))
                     .child(
                         mention
                             .name
@@ -512,14 +555,44 @@ impl NotionEditor {
             .top_0()
             .left_0()
             .size_full();
+            // Build the row without `ui::menu_row`'s separate `.hover(bg)` fill:
+            // pointer movement moves the single active selection plate instead,
+            // so keyboard and hover never show two competing bright pills.
             rows.push(
-                ui::menu_row(false, cx)
+                div()
                     .relative()
                     .id(("suggestion", index))
-                    .text_color(mix(cx.theme().foreground, cx.theme().accent_foreground, on))
+                    .flex_none()
+                    .h(theme.ui_rems(2.))
+                    .px(theme.ui_rems(0.5))
+                    .flex()
+                    .items_center()
+                    .gap(theme.ui_rems(0.5))
+                    .rounded(px(crate::theme::RADIUS_PILL))
+                    .cursor_pointer()
+                    .text_size(theme.ui_text_size)
+                    .text_color(p.text)
                     .child(leading)
                     .child(item.title())
                     .child(measure)
+                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                        let changed = if let Some(menu) = &mut this.suggestion {
+                            if menu.selected != index {
+                                menu.selected = index;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if changed {
+                            // Do not trigger scroll_to_item when the pointer selects a row,
+                            // so hovering near the edge never jumps the list under the cursor.
+                            this.suggestion_scrolled.set(Some(row_ix));
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_suggestion_item(index, window, cx)
                     }))
@@ -537,53 +610,72 @@ impl NotionEditor {
             self.suggestion_scroll.scroll_to_item(target + 1);
         }
 
+        let plate_bg = if p.dark {
+            gpui_kit::hsla(0.0, 0.0, 1.0, 0.11)
+        } else {
+            gpui_kit::hsla(0.0, 0.0, 0.0, 0.09)
+        };
+        let radius = crate::theme::RADIUS_CARD;
+
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::TopLeft, position)
-                    .margin(theme.rems(0.5))
+                    .margin(theme.ui_rems(0.5))
                     .occlude()
                     .child(ui::pop_in(
                         "suggestion-menu-enter",
-                        div().child(
-                            ui::popover_surface(cx)
-                                .w(theme.rems(20.))
-                                .max_h(theme.rems(22.5))
-                                .id("suggestion-menu")
-                                .overflow_y_scroll()
-                                .track_scroll(&self.suggestion_scroll)
-                                // markview: the plate hangs from a
-                                // zero-height first row, so it paints under
-                                // the rows and scrolls with them.
-                                .child({
-                                    let top = self.suggestion_top.clone();
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .h(px(0.))
-                                        .flex_none()
-                                        .child(
-                                            gpui_kit::canvas(
-                                                move |bounds, _, _| top.set(f32::from(bounds.origin.y)),
-                                                |_, _, _, _| {},
-                                            )
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .size_full(),
-                                        )
-                                        .child(
-                                            div()
+                        div()
+                            .relative()
+                            .w(theme.ui_rems(20.))
+                            .rounded(px(radius))
+                            .text_color(p.text)
+                            .child(crate::liquid_glass::glass_popover_backdrop(radius, p.dark))
+                            .child(
+                                div()
+                                    .id("suggestion-menu")
+                                    .relative()
+                                    .w_full()
+                                    .max_h(theme.ui_rems(22.5))
+                                    .rounded(px(radius))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.suggestion_scroll)
+                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .flex()
+                                    .flex_col()
+                                    .p(p.ui_px(6.))
+                                    // markview: the plate hangs from a
+                                    // zero-height first row, so it paints under
+                                    // the rows and scrolls with them.
+                                    .child({
+                                        let top = self.suggestion_top.clone();
+                                        div()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(0.))
+                                            .flex_none()
+                                            .child(
+                                                gpui_kit::canvas(
+                                                    move |bounds, _, _| top.set(f32::from(bounds.origin.y)),
+                                                    |_, _, _, _| {},
+                                                )
                                                 .absolute()
+                                                .top_0()
                                                 .left_0()
-                                                .right_0()
-                                                .top(px(plate_y))
-                                                .h(px(plate_h))
-                                                .rounded(theme.radius)
-                                                .bg(cx.theme().accent),
-                                        )
-                                })
-                                .children(rows),
-                        ),
+                                                .size_full(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .top(px(plate_y))
+                                                    .h(px(plate_h))
+                                                    .rounded(px(crate::theme::RADIUS_PILL))
+                                                    .bg(plate_bg),
+                                            )
+                                    })
+                                    .children(rows),
+                            ),
                         -4.,
                         cx,
                     )),

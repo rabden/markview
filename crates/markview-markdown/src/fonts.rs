@@ -160,6 +160,32 @@ pub(crate) const FILES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/reading/WorkSans-SemiBold.ttf"),
 ];
 
+/// Returns only the bundled font slices for a specific document font family
+/// (empty for Geist / Geist Mono, which are already loaded at startup).
+pub(crate) fn files_for_family(family: &str) -> &'static [&'static [u8]] {
+    match family {
+        "Anthropic Serif Display" => &FILES[0..6],
+        "Crimson Pro" => &FILES[6..11],
+        "DM Sans" => &FILES[11..16],
+        "Fira Code" => &FILES[16..19],
+        "Fraunces" => &FILES[19..24],
+        "Inconsolata" => &FILES[24..27],
+        "Inter" => &FILES[27..32],
+        "JetBrains Mono" => &FILES[32..37],
+        "Literata" => &FILES[37..42],
+        "Manrope" => &FILES[42..45],
+        "Newsreader" => &FILES[45..50],
+        "Noto Sans" => &FILES[50..55],
+        "Noto Serif" => &FILES[55..60],
+        "Plus Jakarta Sans" => &FILES[60..65],
+        "Public Sans" => &FILES[65..70],
+        "Roboto Mono" => &FILES[70..75],
+        "Spectral" => &FILES[75..80],
+        "Work Sans" => &FILES[80..85],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

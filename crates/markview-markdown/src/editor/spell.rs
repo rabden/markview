@@ -118,7 +118,7 @@ pub struct SpellLayer {
     checked: HashMap<BlockId, Checked>,
     /// Each block's underline collection, and the input it lives in (a
     /// block that gets a new input needs a new collection).
-    collections: HashMap<BlockId, (EntityId, TextDecorationCollection)>,
+    pub(crate) collections: HashMap<BlockId, (EntityId, TextDecorationCollection)>,
     /// Words and problems ignored for this document, until it closes.
     ignored: HashSet<String>,
     task: Option<Task<()>>,
@@ -274,7 +274,7 @@ impl NotionEditor {
     /// Draw a block's underlines from its last check.
     fn spell_paint(&mut self, id: BlockId, cx: &mut Context<Self>) {
         let Some(block) = self.block(id) else { return };
-        let state = block.state.clone();
+        let Some(state) = block.state.clone() else { return };
         let text = block.text.clone();
         let Some(checked) = self.spell.checked.get(&id) else { return };
         let decorations: Vec<TextDecoration> = checked
@@ -357,7 +357,7 @@ impl NotionEditor {
     /// pointer, if spelling is on and there is one, then Cut, Copy and Paste.
     pub(crate) fn open_text_menu(&mut self, id: BlockId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.block(id) else { return };
-        let state = block.state.clone();
+        let Some(state) = block.state.clone() else { return };
         let offset = state.read(cx).cursor();
         let config = SpellConfig::of(cx);
         let issue = (config.enabled && self.editable).then(|| self.issue_at(id, offset, &config.options)).flatten();

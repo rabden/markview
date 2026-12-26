@@ -68,7 +68,7 @@ impl Spring {
             self.value += self.velocity * h;
             dt -= h;
         }
-        if (self.target - self.value).abs() < 0.001 && self.velocity.abs() < 0.01 {
+        if (self.target - self.value).abs() < 0.008 && self.velocity.abs() < 0.03 {
             self.snap(self.target);
         }
         self.value

@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::tooltip::{ManagedTooltipExt as _, Tooltip};
+use gpui_kit::component::{ActiveTheme as _, Icon, Placement, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -31,23 +31,23 @@ mod sidebar;
 mod outline;
 #[path = "drafts_menu.rs"]
 mod drafts_menu;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, RADIUS_SEGMENT_INNER, RADIUS_SHEET};
 
-/// zeron's title bar height.
-const HEADER_HEIGHT: f32 = 38.;
+/// zeron's title bar height, raised for concentric clearance inside RADIUS_SHEET.
+const HEADER_HEIGHT: f32 = 44.;
 /// The recents card's geometry, from zeron's session card: its width, inset
 /// from the right edge, and the least gap the reading column keeps from it.
 const RECENTS_CARD_WIDTH: f32 = 272.0;
 const RECENTS_CARD_INSET: f32 = 12.0;
 const RECENTS_CARD_GAP: f32 = 24.0;
 /// The card's inset below the header.
-const RECENTS_TOP_OFFSET: f32 = 12.0;
+const RECENTS_TOP_OFFSET: f32 = HEADER_HEIGHT + 8.0;
 /// The preview's own side gutters (48 px each side, gpui-notion's page padding).
 const PREVIEW_GUTTER: f32 = 96.0;
 
 actions!(
     markview,
-    [Open, NewFile, Save, SaveAs, ToggleMode, ShowPreview, ShowEditor, ToggleTheme, OpenSettings, CloseWindow, Quit, ZoomIn, ZoomOut, ZoomReset, ToggleSidebar]
+    [Open, NewFile, Save, SaveAs, ToggleMode, ShowPreview, ShowEditor, ToggleTheme, OpenSettings, CloseWindow, Quit, ZoomIn, ZoomOut, ZoomReset, ToggleSidebar, TogglePalette, PaletteUp, PaletteDown, PaletteConfirm, PaletteCancel]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -62,6 +62,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseWindow, None),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-\\", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", TogglePalette, None),
+        KeyBinding::new("ctrl-p", TogglePalette, None),
+        KeyBinding::new("cmd-k", TogglePalette, None),
+        KeyBinding::new("cmd-p", TogglePalette, None),
+        KeyBinding::new("up", PaletteUp, Some("CommandPalette")),
+        KeyBinding::new("down", PaletteDown, Some("CommandPalette")),
+        KeyBinding::new("enter", PaletteConfirm, Some("CommandPalette")),
+        KeyBinding::new("escape", PaletteCancel, Some("CommandPalette")),
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
@@ -86,10 +94,7 @@ fn zoom(step: Option<isize>, cx: &mut App) {
         None => DEFAULT_MD_FONT_SIZE,
     };
     settings.save();
-    let system_dark = matches!(
-        cx.window_appearance(),
-        WindowAppearance::Dark | WindowAppearance::VibrantDark
-    );
+    let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
     crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
     cx.refresh_windows();
 }
@@ -103,6 +108,10 @@ pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-e", ToggleMode, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-s", SaveAs, Some(CONTEXT)),
+        KeyBinding::new("ctrl-k", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("ctrl-p", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("cmd-k", TogglePalette, Some(CONTEXT)),
+        KeyBinding::new("cmd-p", TogglePalette, Some(CONTEXT)),
         KeyBinding::new("ctrl-`", ToggleCode, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-x", ToggleStrike, Some(CONTEXT)),
     ]);
@@ -225,6 +234,7 @@ fn is_markdown(path: &Path) -> bool {
 #[derive(Clone, Copy)]
 enum RecentAction {
     Open,
+    TogglePin,
     Rename,
     ShowInFolder,
     CopyPath,
@@ -251,15 +261,16 @@ impl Render for LibraryDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         h_flex()
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(34.))
+            .px(px(12.))
             .gap(px(8.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS_PILL))
             .border_1()
-            .border_color(p.border)
+            .border_color(p.accent.opacity(0.45))
             .bg(p.surface_overlay)
-            .shadow_md()
+            .shadow(p.elevation_popover())
             .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
             .child(Icon::new(Icons::FileText).size(px(14.)).text_color(p.text_muted))
             .child(self.name.clone())
@@ -354,34 +365,98 @@ fn library_name(path: &Path) -> String {
     name.map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// Split a filename into `(stem, Some(".md"))` for Markdown files so headers
+/// can render the extension subtly muted alongside the bold stem.
+pub(super) fn split_md_extension(name: &str) -> (&str, Option<&str>) {
+    if let Some((stem, ext)) = name.rsplit_once('.') {
+        if !stem.is_empty()
+            && MARKDOWN_EXTENSIONS
+                .iter()
+                .any(|m| ext.eq_ignore_ascii_case(m))
+        {
+            return (stem, Some(&name[stem.len()..]));
+        }
+    }
+    (name, None)
+}
+
+/// Render a document filename with any Markdown extension subtly muted.
+pub(super) fn render_doc_filename(name: &str, p: &Palette) -> AnyElement {
+    let (stem, ext) = split_md_extension(name);
+    h_flex()
+        .min_w_0()
+        .items_center()
+        .text_size(p.ui_px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(p.text)
+                .child(stem.to_string()),
+        )
+        .when_some(ext, |el, ext| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_color(p.text_faint)
+                    .child(ext.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
 /// A library row's box, the same for drafts and files: a fixed height that
-/// a long list never squeezes, and the accent wash on the open one. The
-/// hover wash is drawn under it by the list's hover layer (`crate::hover`),
-/// so it is relatively placed and carries no hover style of its own.
+/// a long list never squeezes, and the accent wash on the open one. Carries
+/// an immediate M3 hover wash for non-active rows.
 pub(crate) fn library_row_shell(id: ElementId, current: bool, p: &Palette) -> Stateful<Div> {
+    let hover = p.element_hover;
     h_flex()
         .id(id)
         .relative()
         .flex_none()
-        .h(px(30.0))
-        .px(px(8.0))
+        .h(p.ui_px(34.0))
+        .px(px(12.0))
         .gap(px(9.0))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_PILL))
         .cursor_pointer()
-        .when(current, |this| this.bg(p.accent_wash))
+        .when(!current, |this| this.hover(move |style| style.bg(hover)))
+        .active(|style| style.opacity(0.84))
+        .when(current, |this| this.bg(p.secondary_container))
 }
 
-/// A small heading inside the library: "Drafts", "Files".
+/// A small heading inside the library: "Pinned", "Drafts", "Files".
 fn library_section(label: &'static str, p: &Palette) -> Div {
+    h_flex()
+        .flex_none()
+        .px(px(12.0))
+        .pt(px(14.0))
+        .pb(px(5.0))
+        .items_center()
+        .child(
+            div()
+                .text_size(p.ui_px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_muted)
+                .child(label),
+        )
+}
+
+/// A compact monospace keycap chip for shortcut hints.
+fn kbd_chip(label: impl Into<SharedString>, p: &Palette) -> Div {
     div()
         .flex_none()
-        .px(px(8.0))
-        .pt(px(10.0))
-        .pb(px(4.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_faint)
-        .child(label)
+        .h(p.ui_px(20.0))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .bg(p.ink(0.06))
+        .font_family(p.font_mono.clone())
+        .text_size(p.ui_px(10.5))
+        .text_color(p.text_muted)
+        .child(label.into())
 }
 
 /// A name to save as gets `.md` unless it already ends in a Markdown or
@@ -406,6 +481,30 @@ fn expand_home(path: &str) -> PathBuf {
 
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Compact relative timestamp (`just now`, `12m`, `3h`, `2d`) for cards and drafts.
+pub(super) fn relative_time(time: SystemTime) -> String {
+    let secs = SystemTime::now()
+        .duration_since(time)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+/// Word count and estimated reading time in minutes (at ~220 wpm).
+fn reading_stats(text: &str) -> (usize, usize) {
+    let words = text.split_whitespace().count();
+    let mins = if words == 0 { 0 } else { (words + 219) / 220 };
+    (words, mins)
 }
 
 pub struct Workspace {
@@ -435,6 +534,7 @@ pub struct Workspace {
     /// The card's gpui-motion history: reveal opacity plus the entry offset
     /// (slides from the right when docked, drops from above when floating).
     recents_motion: Animator,
+    recents_effects: Animator,
     /// The body's entrance, replayed when another document opens: the new
     /// content fades in and settles, as zeron's panes do. Switching modes
     /// does not replay it; the document stays as it is.
@@ -467,22 +567,29 @@ pub struct Workspace {
     outline: Vec<outline::OutlineEntry>,
     /// The text the outline was taken from.
     outline_source: String,
+    /// Cached `(byte_len, hash)` of `outline_source` for fast-path skip in `refresh_outline`.
+    outline_source_meta: Option<(usize, u64)>,
+    /// Last active outline heading index observed from the editor.
+    last_outline_active: Option<usize>,
+    /// Last dirty state observed from the editor/document.
+    last_editor_dirty: bool,
     /// Typing holds the outline back until it pauses; reading the whole
     /// file again on every key was most of a keystroke's work.
     outline_held: bool,
     outline_hold: Task<()>,
-    /// The pointer is over the outline rail, which shows its list.
-    outline_hover: bool,
-    /// The outline list's entrance, 0 (the dashes) to 1 (the list open).
-    outline_reveal: markview_markdown::spring::Spring,
-    /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit).
-    mode_thumb: std::cell::RefCell<markview_markdown::spring::Spring>,
+    /// Bumped whenever `outline` changes so `outline_rail` only clones on edits.
+    outline_rev: u64,
+    last_synced_outline_rev: u64,
+    /// Standalone GPUI view for the outline rail and hover popover.
+    outline_rail: Entity<outline::OutlineRail>,
+    /// The Preview / Edit thumb's position, 0 (Preview) to 1 (Edit), split into
+    /// spatial geometry (bouncy corner morph) and effects (color mix, zero bounce).
+    mode_seg_state: std::rc::Rc<std::cell::RefCell<crate::liquid_glass::LiquidGlassSegmentedState>>,
     /// When the welcome screen came up, for its staggered entrance.
     welcome_since: Option<std::time::Instant>,
     /// The library's and the outline's rows, kept drawn so that a hover
     /// redraws one wash rather than the window (see `crate::hover`).
     library_list: crate::hover::HoverList,
-    outline_list: crate::hover::HoverList,
     /// Redraws on the views' scrolling, so the outline rail follows.
     _scroll_observers: Vec<Subscription>,
     /// The pending write of a new file's draft, a moment after typing stops.
@@ -492,6 +599,32 @@ pub struct Workspace {
     /// The drafts menu: the menu, its dismiss subscription, and where.
     drafts_menu: Option<(Entity<PopupMenu>, Subscription)>,
     drafts_menu_at: Point<Pixels>,
+    /// Files pinned to the top of the library (mirrors `Settings::pinned`).
+    pinned: Vec<PathBuf>,
+    /// Instant Library Search & Quick Switcher (Command Palette).
+    palette_open: bool,
+    palette_input: Option<Entity<InputState>>,
+    palette_input_sub: Option<Subscription>,
+    palette_selected: usize,
+    palette_query: String,
+    palette_focus: FocusHandle,
+    palette_scroll: ScrollHandle,
+    palette_rail: ScrollbarState,
+    /// Quantized top/bottom edge-fade bucket for the command palette scroll area.
+    palette_fade_bucket: (u8, u8),
+    /// Cached reading metadata for the open document.
+    word_count: usize,
+    reading_mins: usize,
+    /// External file drag-drop overlay state.
+    external_drag_over: bool,
+    external_drag_clear: Task<()>,
+    /// Scroll handle for the sidebar library list (drives scroll-aware edge fades).
+    sidebar_scroll: ScrollHandle,
+    /// Quantized top/bottom edge-fade bucket for the sidebar scroll area.
+    sidebar_fade_bucket: (u8, u8),
+    /// In-place copy confirmation state for the top-bar filename pill.
+    path_copied: bool,
+    path_copied_task: Task<()>,
 }
 
 impl Focusable for Workspace {
@@ -558,12 +691,11 @@ pub fn open_window(opening: Opening, cx: &mut App) {
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
                 });
-                if let Some(backup) = crate::settings::take_recovered() {
+                if let Some(_backup) = crate::settings::take_recovered() {
                     window.push_notification(
-                        markview_markdown::toast::warning(format!(
-                            "Your settings file couldn't be read, so markview started with the defaults. The old file is kept as {}",
-                            backup.display()
-                        )),
+                        markview_markdown::toast::warning(
+                            "Settings couldn't be read — using defaults (backup saved).",
+                        ),
                         cx,
                     );
                 }
@@ -612,7 +744,18 @@ impl Workspace {
                 }
             }
         });
+        window
+            .observe_window_appearance(|window, cx| {
+                let settings = Settings::load();
+                if settings.dark.is_none() {
+                    let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
+                    crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
+                    window.refresh();
+                }
+            })
+            .detach();
         let settings = Settings::load();
+        let weak_ws = cx.entity().downgrade();
         Self {
             doc: None,
             mode: Mode::Preview,
@@ -627,6 +770,7 @@ impl Workspace {
             recents_shown: false,
             recents_fits: false,
             recents_motion: Animator::new(),
+            recents_effects: Animator::new(),
             body_motion: Animator::new(),
             scrim_motion: Animator::new(),
             recent_menu: None,
@@ -642,19 +786,42 @@ impl Workspace {
             sidebar_animating: false,
             outline: Vec::new(),
             outline_source: String::new(),
+            outline_source_meta: None,
+            last_outline_active: None,
+            last_editor_dirty: false,
             outline_held: false,
             outline_hold: Task::ready(()),
-            outline_hover: false,
-            outline_reveal: markview_markdown::spring::Spring::with(0.0, 620.0, 0.86),
-            mode_thumb: std::cell::RefCell::new(markview_markdown::spring::Spring::with(0.0, 520.0, 0.8)),
+            outline_rev: 0,
+            last_synced_outline_rev: 0,
+            outline_rail: cx.new(|_| outline::OutlineRail::new(weak_ws)),
+            mode_seg_state: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::liquid_glass::LiquidGlassSegmentedState::default(),
+            )),
             welcome_since: None,
-            library_list: crate::hover::HoverList::new(px(6.0)),
-            outline_list: crate::hover::HoverList::new(px(6.0)),
+            library_list: crate::hover::HoverList::new(px(RADIUS_PILL)),
             _scroll_observers: Vec::new(),
             draft_write: Task::ready(()),
             drafts: drafts_menu::entries(),
             drafts_menu: None,
             drafts_menu_at: Point::default(),
+            pinned: settings.pinned_files(),
+            palette_open: false,
+            palette_input: None,
+            palette_input_sub: None,
+            palette_selected: 0,
+            palette_query: String::new(),
+            palette_focus: cx.focus_handle(),
+            palette_scroll: ScrollHandle::new(),
+            palette_rail: ScrollbarState::default(),
+            palette_fade_bucket: (0, 0),
+            word_count: 0,
+            reading_mins: 0,
+            external_drag_over: false,
+            external_drag_clear: Task::ready(()),
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_fade_bucket: (0, 0),
+            path_copied: false,
+            path_copied_task: Task::ready(()),
         }
     }
 
@@ -797,6 +964,31 @@ impl Workspace {
         self.refresh_drafts(cx);
     }
 
+    /// Update the cached word count and reading time from the open document.
+    fn refresh_reading_stats(&mut self) {
+        let (words, mins) = self
+            .doc
+            .as_ref()
+            .map(|d| reading_stats(&d.text))
+            .unwrap_or((0, 0));
+        self.word_count = words;
+        self.reading_mins = mins;
+    }
+
+    /// Copy the active document's full path and show a 1.6s in-place check confirmation.
+    pub(super) fn copy_doc_path(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.path_copied = true;
+        self.path_copied_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            _ = this.update(cx, |this, cx| {
+                this.path_copied = false;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
     /// Write the draft a moment after the last change, so typing stays
     /// smooth and a crash loses at most that moment.
     fn schedule_draft_write(&mut self, cx: &mut Context<Self>) {
@@ -813,7 +1005,11 @@ impl Workspace {
                     .background_executor()
                     .spawn(async move { gate.run(|| edits::keep(&path, &base, &text)) })
                     .await;
-                _ = this.update(cx, |this, cx| this.note_kept(result, cx));
+                _ = this.update(cx, |this, cx| {
+                    this.refresh_reading_stats();
+                    this.note_kept(result, cx);
+                    cx.notify();
+                });
             });
             return;
         }
@@ -823,6 +1019,7 @@ impl Workspace {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             let result = cx.background_executor().spawn(async move { gate.run(|| drafts::save(&id, &text)) }).await;
             _ = this.update(cx, |this, cx| {
+                this.refresh_reading_stats();
                 this.note_kept(result, cx);
                 this.refresh_drafts(cx);
             });
@@ -840,7 +1037,23 @@ impl Workspace {
 
     /// Build the open document's view, in the current mode.
     fn load_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Release previous document's editor, images, and diagrams before allocating the new view.
+        self.editor = None;
+        self._editor_subscription = None;
+        self._scroll_observers.clear();
+        markview_markdown::render::clear_image_cache(Some(window), cx);
+        markview_markdown::render::mermaid::clear_mermaid_cache();
+        markview_markdown::render::clear_diagram_cache(Some(window), cx);
+        crate::trim_process_memory();
+        window.on_next_frame(|window, _| {
+            crate::trim_process_memory();
+            window.on_next_frame(|_, _| {
+                crate::trim_process_memory();
+            });
+        });
+        self.refresh_reading_stats();
         let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        markview_markdown::theme::ensure_emoji_font_for_text(&text, cx);
         let base = self.base_dir();
         let editable = self.mode == Mode::Edit;
         let editor = cx.new(|cx| MarkdownEditor::new(&text, base.as_deref(), editable, window, cx));
@@ -857,7 +1070,20 @@ impl Workspace {
             }
             MarkdownEditorEvent::OpenLink(url) => this.follow_link(url, window, cx),
         });
-        self._scroll_observers = vec![cx.observe(&editor, |_, _, cx| cx.notify())];
+        self.last_outline_active = None;
+        self.last_editor_dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
+        self._scroll_observers = vec![cx.observe(&editor, |this, _, cx| {
+            let active = this.active_outline_entry(cx);
+            let dirty = this.doc.as_ref().is_some_and(Doc::is_dirty);
+            if active != this.last_outline_active {
+                this.last_outline_active = active;
+                this.outline_rail.update(cx, |rail, cx| rail.set_active(active, cx));
+            }
+            if dirty != this.last_editor_dirty {
+                this.last_editor_dirty = dirty;
+                cx.notify();
+            }
+        })];
         self.editor = Some(editor);
         self._editor_subscription = Some(subscription);
     }
@@ -941,6 +1167,7 @@ impl Workspace {
                 }
             }
         }
+        self.refresh_reading_stats();
         self.update_title(window);
         cx.notify();
     }
@@ -1121,7 +1348,9 @@ impl Workspace {
     /// Every other window lists the library as it now is.
     fn refresh_library_everywhere(&self, cx: &mut Context<Self>) {
         self.in_other_windows(cx, |this, _, cx| {
-            this.library = Settings::load().library_files();
+            let settings = Settings::load();
+            this.library = settings.library_files();
+            this.pinned = settings.pinned_files();
             cx.notify();
         });
     }
@@ -1136,6 +1365,10 @@ impl Workspace {
         self.editor = None;
         self._editor_subscription = None;
         self.keep_error = None;
+        self.word_count = 0;
+        self.reading_mins = 0;
+        self.path_copied = false;
+        self.path_copied_task = Task::ready(());
         self.mode = Mode::Preview;
         self.update_title(window);
         cx.notify();
@@ -1167,6 +1400,7 @@ impl Workspace {
         if let Some(editor) = self.editor.clone() {
             editor.update(cx, |editor, cx| editor.reload(&text, window, cx));
         }
+        self.refresh_reading_stats();
         self.update_title(window);
         cx.notify();
     }
@@ -1313,6 +1547,7 @@ impl Workspace {
         let last = ix.is_some_and(|ix| ix + 1 == self.library.len());
         let open_here = self.doc.as_ref().filter(|d| d.path.as_ref() == Some(&path));
         let changed = open_here.map_or_else(|| edits::has(&path), Doc::is_dirty);
+        let is_pinned = self.pinned.contains(&path);
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let item = |label: &'static str, action: RecentAction| {
                 let this = this.clone();
@@ -1325,17 +1560,39 @@ impl Workspace {
                     });
                 })
             };
-            menu.item(item("Open", RecentAction::Open))
+            let menu = menu
+                .item(item("Open", RecentAction::Open))
+                .item(item(if is_pinned { "Unpin" } else { "Pin to top" }, RecentAction::TogglePin))
                 .item(item("Rename…", RecentAction::Rename))
                 .item(item("Show in folder", RecentAction::ShowInFolder))
                 .item(item("Copy path", RecentAction::CopyPath))
                 .separator()
                 .item(item("Move up", RecentAction::MoveUp).disabled(first))
                 .item(item("Move down", RecentAction::MoveDown).disabled(last))
+                .separator();
+            let menu = if changed {
+                menu.item(item("Discard unsaved changes…", RecentAction::DiscardChanges))
+            } else {
+                menu
+            };
+            menu.item(item("Remove from library", RecentAction::RemoveFromList))
                 .separator()
-                .item(item("Discard unsaved changes…", RecentAction::DiscardChanges).disabled(!changed))
-                .item(item("Remove from library", RecentAction::RemoveFromList))
-                .item(item("Delete file…", RecentAction::Delete))
+                .item(
+                    PopupMenuItem::element(|_, cx| {
+                        div().text_color(Palette::of(cx).danger).child("Delete file…")
+                    })
+                    .on_click({
+                        let this = this.clone();
+                        let path = menu_path.clone();
+                        move |_, window, cx| {
+                            let this = this.clone();
+                            let path = path.clone();
+                            window.defer(cx, move |window, cx| {
+                                _ = this.update(cx, |this, cx| this.recent_action(RecentAction::Delete, path, window, cx));
+                            });
+                        }
+                    }),
+                )
         });
         let dismiss = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.recent_menu = None;
@@ -1348,7 +1605,7 @@ impl Workspace {
     }
 
     /// The open right-click menu, placed at the pointer and kept on screen.
-    fn render_recent_menu(&self) -> Option<AnyElement> {
+    fn render_recent_menu(&self, dark: bool) -> Option<AnyElement> {
         let (_, menu, _) = self.recent_menu.as_ref()?;
         Some(
             deferred(
@@ -1363,9 +1620,19 @@ impl Workspace {
         )
     }
 
+    fn toggle_pin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let mut settings = Settings::load();
+        settings.toggle_pin(path);
+        settings.save();
+        self.pinned = settings.pinned_files();
+        self.refresh_library_everywhere(cx);
+        cx.notify();
+    }
+
     fn recent_action(&mut self, action: RecentAction, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             RecentAction::Open => self.open_recent(path, window, cx),
+            RecentAction::TogglePin => self.toggle_pin(&path, cx),
             RecentAction::Rename => {
                 let initial = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let from = path.clone();
@@ -1431,6 +1698,7 @@ impl Workspace {
         settings.rename_in_library(&from, &to);
         settings.save();
         self.library = settings.library_files();
+        self.pinned = settings.pinned_files();
         self.refresh_library_everywhere(cx);
         let follow = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             if let Some(doc) = this.doc.as_mut()
@@ -1542,14 +1810,22 @@ impl Workspace {
     fn library_list(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = self.doc.as_ref().and_then(|d| d.path.clone());
         let drop = self.library_drop.filter(|_| cx.has_active_drag());
-        let key = crate::hover::key((
-            in_card,
-            &self.library,
-            &current,
-            self.drafts.iter().map(|d| (d.id.as_str(), d.title.as_str())).collect::<Vec<_>>(),
-            self.current_draft(),
-            drop,
-        ));
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            in_card.hash(&mut hasher);
+            self.pinned.hash(&mut hasher);
+            self.library.hash(&mut hasher);
+            current.hash(&mut hasher);
+            self.drafts.len().hash(&mut hasher);
+            for d in &self.drafts {
+                d.id.hash(&mut hasher);
+                d.title.hash(&mut hasher);
+            }
+            self.current_draft().hash(&mut hasher);
+            drop.hash(&mut hasher);
+            hasher.finish()
+        };
         let rows = self.library_list.rows(key, StyleRefinement::default().size_full(), cx, move |this, _, cx| {
             this.library_rows(in_card, cx)
         });
@@ -1565,7 +1841,28 @@ impl Workspace {
     fn library_rows(&mut self, in_card: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::of(cx).clone();
         let current = self.doc.as_ref().and_then(|d| d.path.clone());
-        let mut rows: Vec<Stateful<Div>> = self
+        let mut pinned_rows: Vec<Stateful<Div>> = Vec::new();
+        let mut file_rows: Vec<Stateful<Div>> = Vec::new();
+        let library = self.library.clone();
+        let pinned_set: Vec<PathBuf> = self.pinned.clone();
+        for (i, path) in library.into_iter().enumerate() {
+            let is_pinned = pinned_set.contains(&path);
+            let row_path = path.clone();
+            let row = self
+                .library_row(i, &path, Some(&path) == current.as_ref(), is_pinned, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_recent(row_path.clone(), window, cx);
+                    if in_card && !this.recents_fits {
+                        this.recents_overlay = false;
+                    }
+                }));
+            if is_pinned {
+                pinned_rows.push(row);
+            } else {
+                file_rows.push(row);
+            }
+        }
+        let draft_rows: Vec<Stateful<Div>> = self
             .draft_rows(cx)
             .into_iter()
             .map(|row| {
@@ -1576,51 +1873,54 @@ impl Workspace {
                 }))
             })
             .collect();
-        rows.extend(self.library.clone().into_iter().enumerate().map(|(i, path)| {
-            self.library_row(i, &path, Some(&path) == current.as_ref(), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_recent(path.clone(), window, cx);
-                    // Choosing from the popup dismisses it; the docked card
-                    // and the sidebar stay for browsing.
-                    if in_card && !this.recents_fits {
-                        this.recents_overlay = false;
-                    }
-                }))
-        }));
-        let drafts = self.drafts.len();
-        let mut rows: Vec<AnyElement> = rows
+        let pinned_count = pinned_rows.len();
+        let draft_count = draft_rows.len();
+        let file_count = file_rows.len();
+        let mut all_rows: Vec<Stateful<Div>> = Vec::with_capacity(pinned_count + draft_count + file_count);
+        all_rows.extend(pinned_rows);
+        all_rows.extend(draft_rows);
+        all_rows.extend(file_rows);
+
+        let mut elements: Vec<AnyElement> = all_rows
             .into_iter()
             .enumerate()
             .map(|(ix, row)| self.library_list.row(ix, row, cx).into_any_element())
             .collect();
-        // With drafts listed, the two kinds get a heading each.
-        if drafts > 0 {
-            rows.insert(drafts, library_section("Files", &p).into_any_element());
-            rows.insert(0, library_section("Drafts", &p).mt(px(-6.)).into_any_element());
+
+        // Insert section headers from bottom to top so indices stay valid.
+        let show_headers = pinned_count > 0 || draft_count > 0;
+        if show_headers {
+            let files_start = pinned_count + draft_count;
+            if files_start < elements.len() {
+                elements.insert(files_start, library_section("Files", &p).into_any_element());
+            }
+            if draft_count > 0 {
+                elements.insert(
+                    pinned_count,
+                    library_section("Drafts", &p)
+                        .when(pinned_count == 0, |el| el.pt(px(4.)))
+                        .into_any_element(),
+                );
+            }
+            if pinned_count > 0 {
+                elements.insert(0, library_section("Pinned", &p).pt(px(4.)).into_any_element());
+            }
         }
         let list = |id: &'static str| v_flex().id(id).size_full().overflow_y_scroll().gap(px(1.));
         if in_card {
             list("recents-list")
                 .track_scroll(&self.recents_scroll)
-                .px(px(6.))
-                .pb(px(6.))
-                .children(rows)
+                .px(px(12.))
+                .pb(px(8.))
+                .children(elements)
                 .into_any_element()
         } else {
             list("sidebar-library")
-                .px(px(8.))
+                .track_scroll(&self.sidebar_scroll)
+                .px(px(12.))
                 .pb(px(8.))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(14.))
-                        .pb(px(4.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_faint)
-                        .child("Library"),
-                )
-                .children(rows)
+                .when(!show_headers, |el| el.child(library_section("Library", &p)))
+                .children(elements)
                 .into_any_element()
         }
     }
@@ -1633,41 +1933,80 @@ impl Workspace {
         ix: usize,
         path: &Path,
         current: bool,
+        pinned: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = Palette::of(cx).clone();
         let name: SharedString = library_name(path).into();
+        let group: SharedString = format!("library-file-row-{ix}").into();
+        let pin_path = path.to_path_buf();
+        let btn_hover = p.ink(0.08);
         let line = |below: bool| {
-            div()
+            h_flex()
                 .absolute()
                 .left(px(4.))
                 .right(px(4.))
-                .h(px(2.))
-                .rounded_full()
-                .bg(p.accent)
-                .map(|el| if below { el.bottom(px(-1.5)) } else { el.top(px(-1.5)) })
+                .items_center()
+                .map(|el| if below { el.bottom(px(-3.)) } else { el.top(px(-3.)) })
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(p.accent))
+                .child(div().flex_1().h(px(2.)).rounded_full().bg(p.accent))
         };
         let drop_line = self
             .library_drop
             .filter(|(at, _)| *at == ix && cx.has_active_drag())
             .map(|(_, below)| line(below));
         library_row_shell(("library-file", ix).into(), current, &p)
+            .group(group.clone())
             .child(
-                Icon::new(Icons::FileText)
+                Icon::new(if pinned { Icons::Pin } else { Icons::FileText })
                     .flex_none()
-                    .size(px(15.0))
-                    .text_color(if current { p.accent } else { p.text_muted }),
+                    .size(p.ui_px(15.0))
+                    .text_color(if current {
+                        p.on_secondary_container
+                    } else {
+                        p.text_muted
+                    }),
             )
             .child(
                 div()
-                    .flex_shrink_0()
-                    .max_w(relative(0.7))
+                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
-                    .text_color(p.text)
-                    .when(current, |this| this.font_weight(FontWeight::MEDIUM))
+                    .text_size(p.ui_px(13.0))
+                    .text_color(if current { p.on_secondary_container } else { p.text })
+                    .when(current, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .child(name.clone()),
+            )
+            .child(
+                div()
+                    .id(("library-pin-btn", ix))
+                    .flex_none()
+                    .size(p.ui_px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .opacity(0.0)
+                    .group_hover(group, |s| s.opacity(1.0))
+                    .hover(move |s| s.bg(btn_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_pin(&pin_path, cx);
+                    }))
+                    .managed_tooltip_at(Placement::Right, move |window, cx| {
+                        Tooltip::new(if pinned { "Unpin" } else { "Pin to top" }).build(window, cx)
+                    })
+                    .child(
+                        Icon::new(Icons::Pin)
+                            .size(px(12.5))
+                            .text_color(if current {
+                                p.on_secondary_container
+                            } else {
+                                p.text_muted
+                            }),
+                    ),
             )
             .children(drop_line)
             .on_drag(LibraryDrag { path: path.to_path_buf(), name: name.clone() }, |drag, _, _, cx| {
@@ -1704,6 +2043,7 @@ impl Workspace {
         settings.remove_from_library(path);
         settings.save();
         self.library = settings.library_files();
+        self.pinned = settings.pinned_files();
         self.refresh_library_everywhere(cx);
         cx.notify();
     }
@@ -1815,10 +2155,7 @@ impl Workspace {
         let mut settings = Settings::load();
         settings.dark = Some(dark);
         settings.save();
-        let system_dark = matches!(
-            cx.window_appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
+        let system_dark = if settings.dark.is_some() { false } else { crate::theme::detect_system_dark(cx) };
         crate::theme::apply_settings(&settings, system_dark, cx.reduce_motion(), cx);
         window.refresh();
     }
@@ -1837,9 +2174,8 @@ impl Workspace {
         self.doc.as_ref()?.path.as_ref()?.parent().map(Path::to_path_buf)
     }
 
-    /// A small square icon button in zeron's chrome style, on gpui-kit's
-    /// `Button`: ghost variant, icon-only, tooltip with optional keybinding,
-    /// and the toggled treatment for controls whose panel is open.
+    /// A 32x32 circular icon button (kept signature-compatible with `sidebar.rs`).
+    /// Completely bare at rest (no bg/border/shadow/rim — just the crisp icon).
     fn icon_button(
         id: &'static str,
         icon: Icons,
@@ -1847,18 +2183,201 @@ impl Workspace {
         action: Option<Box<dyn Action>>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         toggled: bool,
+        p: &Palette,
     ) -> impl IntoElement {
-        let button = Button::new(id).ghost().icon(icon).toggled(toggled);
-        let button = match &action {
-            Some(action) => button.tooltip_with_action(tooltip, action.as_ref(), None),
-            None => button.tooltip(tooltip),
+        let fg = if toggled {
+            p.on_secondary_container
+        } else {
+            p.text_muted
         };
+        let hover_bg = p.element_hover;
+        let hover_fg = p.text;
+        let active_bg = p.ink(if p.dark { 0.12 } else { 0.08 });
         // A press on the button stays with it: the title bar under it would
         // otherwise turn the slightest jitter into a window move, and the
         // compositor's move grab swallows the click.
         div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .w(px(32.))
+            .h(px(32.))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .text_color(fg)
+            .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+            .active(move |style| style.bg(active_bg).text_color(hover_fg))
+            .child(Icon::new(icon).size(px(16.5)))
+            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                let tip = Tooltip::new(tooltip);
+                let tip = match &action {
+                    Some(a) => tip.action(a.as_ref(), None),
+                    None => tip,
+                };
+                tip.build(window, cx)
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button.on_click(on_click))
+            .on_click(on_click)
+    }
+
+    /// Ghost Liquid Glass 34x34 circular icon button for topbar & panel controls:
+    /// completely bare at rest (no refraction, shadow, rim, glass, blur, or fill),
+    /// painting `glass_button_backdrop_animated` behind the icon on hover or press.
+    #[allow(clippy::too_many_arguments)]
+    fn ghost_icon_button(
+        &self,
+        id: &'static str,
+        icon: Icons,
+        tooltip: &'static str,
+        action: Option<Box<dyn Action>>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        toggled: bool,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        #[derive(Default)]
+        struct GhostIconBtnState {
+            hovered: bool,
+            pressed: bool,
+            btn: crate::liquid_glass::LiquidGlassButtonState,
+        }
+
+        let state = window.use_keyed_state(
+            SharedString::from(format!("workspace-ghost-btn-{id}")),
+            cx,
+            |_, _| GhostIconBtnState::default(),
+        );
+        let (is_hovered, is_pressed, scale, light, moving) = state.update(cx, |s, _| {
+            let (scale, light, moving) = s.btn.step(p.reduce_motion);
+            (s.hovered, s.pressed, scale, light, moving)
+        });
+        if moving && !p.reduce_motion {
+            window.request_animation_frame();
+        }
+        let show_glass = is_hovered || is_pressed;
+        let fg = if show_glass {
+            p.text
+        } else if toggled {
+            p.on_secondary_container
+        } else {
+            p.text_muted
+        };
+        let action = Rc::new(action);
+        let state_hover = state.clone();
+        let state_down = state.clone();
+        let state_up = state.clone();
+        let state_up_out = state.clone();
+        let state_click = state.clone();
+
+        // A press on the button stays with it: the title bar under it would
+        // otherwise turn the slightest jitter into a window move, and the
+        // compositor's move grab swallows the click.
+        let btn_size = p.ui_px(34.);
+        let button = div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .w(btn_size)
+            .h(btn_size)
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .text_color(fg)
+            // Ghost Liquid Glass: completely bare at rest; glass backdrop appears on hover/press.
+            .when(show_glass, |el| {
+                el.child(crate::liquid_glass::glass_button_backdrop_animated(
+                    p.dark,
+                    scale,
+                    light,
+                ))
+            })
+            .on_hover(move |h: &bool, _, cx| {
+                let hovered = *h;
+                state_hover.update(cx, |s, cx| {
+                    if s.hovered != hovered {
+                        s.hovered = hovered;
+                        if !hovered {
+                            s.pressed = false;
+                            s.btn.set_held(false);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).size(p.ui_px(16.5))),
+            )
+            .when(show_glass, |el| {
+                el.when_some(
+                    crate::liquid_glass::glass_button_press_lens(p.dark, scale, light),
+                    |el, lens| el.child(lens),
+                )
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                state_down.update(cx, |s, cx| {
+                    s.pressed = true;
+                    s.btn.set_held(true);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                state_up.update(cx, |s, cx| {
+                    s.pressed = false;
+                    s.btn.set_held(false);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                state_up_out.update(cx, |s, cx| {
+                    s.pressed = false;
+                    s.btn.set_held(false);
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .on_click(move |ev, window, cx| {
+                state_click.update(cx, |s, cx| {
+                    if s.pressed {
+                        s.pressed = false;
+                        s.btn.set_held(false);
+                        cx.notify();
+                    }
+                });
+                on_click(ev, window, cx);
+            });
+
+        if tooltip.is_empty() {
+            return button.into_any_element();
+        }
+
+        // Keep managed_tooltip_at on an outer wrapper because it installs its own
+        // `.on_hover(...)`, which would otherwise overwrite the button's hover handler.
+        div()
+            .id(SharedString::from(format!("{id}-tip")))
+            .flex_none()
+            .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                let mut tip = Tooltip::new(tooltip);
+                if let Some(a) = action.as_deref() {
+                    tip = tip.action(a, None);
+                }
+                tip.build(window, cx)
+            })
+            .child(button)
+            .into_any_element()
     }
 
     /// Whether a header this wide has room for the tabs' names.
@@ -1866,143 +2385,32 @@ impl Workspace {
         width >= px(820.)
     }
 
-    /// The Preview / Edit switch, an Apple segmented control like the ones
-    /// in Settings: a recessed track and a raised thumb that springs between
-    /// the two halves. Each half's icon and name blend from muted to full
-    /// strength by how much of the thumb is under them, so the colour moves
-    /// with the thumb rather than jumping at the end; the chosen icon takes
-    /// the accent. Icons with their names when the header has room, icons
-    /// alone when it is narrow (the name then lives in the tooltip).
+    /// The Preview / Edit switch as a calm M3 tonal segmented pill:
+    /// a quiet `p.ink(0.05)` track holding two buttons where the active side
+    /// fills with `p.secondary_container` / `p.on_secondary_container` and
+    /// the inactive side stays transparent.
     pub(super) fn mode_tabs(&self, labeled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const HEIGHT: f32 = 28.0;
-        const INSET: f32 = 2.0;
-        const RADIUS: f32 = 8.0;
-        const TEXT: f32 = 13.0;
-        const ICON: f32 = 14.0;
-        const GAP: f32 = 6.0;
-        const PAD_X: f32 = 11.0;
-        const SQUARE: f32 = 32.0;
-
         let p = Palette::of(cx).clone();
         let selected = if self.mode == Mode::Edit { 1usize } else { 0 };
-        let at = {
-            let mut spring = self.mode_thumb.borrow_mut();
-            let at = spring.step(selected as f32, p.reduce_motion);
-            if spring.moving() {
-                window.request_animation_frame();
-                cx.notify();
-            }
-            at
-        };
-
         let tabs: [(Icons, &'static str); 2] = [(Icons::Eye, "Preview"), (Icons::Pencil, "Edit")];
-        // Both halves as wide as the wider one, measured in the medium face
-        // the chosen half is drawn in, so the thumb never changes size.
-        let segment = if labeled {
-            let font = Font { family: p.font_sans.clone(), weight: FontWeight::MEDIUM, ..Font::default() };
-            let widest = tabs
-                .iter()
-                .map(|(_, label)| {
-                    let run = TextRun {
-                        len: label.len(),
-                        font: font.clone(),
-                        color: p.text,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    window
-                        .text_system()
-                        .shape_line(SharedString::from(*label), px(TEXT), &[run], None)
-                        .width
-                        .as_f32()
-                })
-                .fold(0.0_f32, f32::max);
-            (ICON + GAP + widest + PAD_X * 2.0).ceil()
-        } else {
-            SQUARE
-        };
-        let inner_h = HEIGHT - INSET * 2.0;
-
-        let track_bg = p.ink(if p.dark { 0.08 } else { 0.055 });
-        let thumb_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.15) } else { white() };
-        let thumb_border = if p.dark { hsla(0.0, 0.0, 1.0, 0.06) } else { hsla(0.0, 0.0, 0.0, 0.05) };
-        let thumb_shadow = vec![
-            BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.10 }))
-                .blur_radius(px(2.5)),
-            BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, if p.dark { 0.20 } else { 0.06 }))
-                .blur_radius(px(8.0))
-                .spread_radius(px(-2.0)),
-        ];
-
-        let thumb = div()
-            .absolute()
-            .top(px(INSET))
-            .left(px(INSET + at * segment))
-            .w(px(segment))
-            .h(px(inner_h))
-            .rounded(px(RADIUS - INSET))
-            .bg(thumb_bg)
-            .border_1()
-            .border_color(thumb_border)
-            .shadow(thumb_shadow);
-
-        let halves = tabs.into_iter().enumerate().map(|(ix, (icon, label))| {
-            let chosen = ix == selected;
-            // How much of the thumb sits under this half, 0 to 1.
-            let under = (1.0 - (at - ix as f32).abs()).clamp(0.0, 1.0);
-            let ink = crate::select::mix(p.text_muted, p.text, under);
-            let icon_ink = crate::select::mix(p.text_muted, p.accent, under);
-            let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
-            div()
-                .id(("mode-tab", ix))
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_toggled(if chosen { accesskit::Toggled::True } else { accesskit::Toggled::False })
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(GAP))
-                .w(px(segment))
-                .h(px(inner_h))
-                .flex_none()
-                .rounded(px(RADIUS - INSET))
-                .text_size(px(TEXT))
-                .font_weight(if under > 0.5 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(ink)
-                .when(!chosen, |el| {
-                    el.cursor_pointer()
-                        .hover(|style| style.text_color(p.text))
-                        .active(|style| style.bg(p.ink(0.05)))
-                })
-                .child(Icon::new(icon).size(px(ICON)).text_color(icon_ink))
-                .when(labeled, |el| el.child(label))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(label)
-                        .action(&ToggleMode, None)
-                        .build(window, cx)
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
-        });
-
-        h_flex()
-            .id("mode-tabs")
-            .role(Role::RadioGroup)
-            .aria_label("Mode")
-            .relative()
-            .flex_none()
-            .h(px(HEIGHT))
-            .w(px(segment * 2.0 + INSET * 2.0))
-            .rounded(px(RADIUS))
-            .bg(track_bg)
-            // A press anywhere on the track stays with it, as on the icon
-            // buttons, so the title bar does not start a window move.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(thumb)
-            // After the thumb, so the labels paint over it as it slides.
-            .child(h_flex().absolute().top(px(INSET)).left(px(INSET)).children(halves))
-            .into_any_element()
+        let this = cx.entity().downgrade();
+        crate::liquid_glass::liquid_glass_mode_tabs(
+            "mode-tabs",
+            self.mode_seg_state.clone(),
+            &tabs,
+            selected,
+            labeled,
+            p.ui_scale(),
+            &p,
+            window,
+            move |ix, window, cx| {
+                let mode = if ix == 1 { Mode::Edit } else { Mode::Preview };
+                let this = this.clone();
+                window.defer(cx, move |window, cx| {
+                    _ = this.update(cx, |this, cx| this.set_mode(mode, window, cx));
+                });
+            },
+        )
     }
 
     /// Open a recent file in this window.
@@ -2010,63 +2418,382 @@ impl Workspace {
         self.show(Next::File(path), window, cx);
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Platform-native window controls (Minimize, Maximize/Restore, Close):
+    /// macOS keeps its native traffic lights on the left, Windows uses flush
+    /// full-height rectangular controls with red close hover, and Linux uses
+    /// rounded button-like circular controls.
+    fn render_window_controls(window: &Window, p: &Palette) -> Option<AnyElement> {
+        if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return None;
+        }
+
+        let is_linux = cfg!(target_os = "linux");
+        let is_windows = cfg!(target_os = "windows");
+        let supported = window.window_controls();
+        let on_left = is_linux
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+        let traffic_light = is_linux
+            && p.window_controls_style == crate::theme::WindowControlsStyle::TrafficLight;
+        let rest_fg = p.text_muted;
+        let hover_fg = p.text;
+        let (rest_bg, hover_bg, active_bg, close_hover_bg, close_active_bg, close_fg): (
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+            Hsla,
+        ) = if is_windows {
+            (
+                transparent_black(),
+                p.element_hover,
+                p.ink(if p.dark { 0.14 } else { 0.10 }),
+                rgb(0xc42b1c).into(),
+                rgb(0xb02619).into(),
+                white(),
+            )
+        } else {
+            (
+                p.ink(if p.dark { 0.075 } else { 0.055 }),
+                p.ink(if p.dark { 0.14 } else { 0.10 }),
+                p.ink(if p.dark { 0.20 } else { 0.14 }),
+                p.danger.opacity(0.18),
+                p.danger.opacity(0.28),
+                p.danger,
+            )
+        };
+
+        let is_maximized = window.is_maximized();
+        let make_btn = move |id: &'static str,
+                             icon: gpui_kit::component::IconName,
+                             icon_size: f32,
+                             _tooltip: &'static str,
+                             area: WindowControlArea,
+                             is_close: bool| {
+            if traffic_light {
+                let (dot_bg, dot_border, dot_active, glyph_fg): (Hsla, Hsla, Hsla, Hsla) =
+                    match area {
+                        WindowControlArea::Close => (
+                            rgb(0xff5f57).into(),
+                            rgb(0xe0443e).into(),
+                            rgb(0xbf4943).into(),
+                            rgb(0x3a0000).into(),
+                        ),
+                        WindowControlArea::Min => (
+                            rgb(0xfebc2e).into(),
+                            rgb(0xd89e24).into(),
+                            rgb(0xbf8e22).into(),
+                            rgb(0x6b3800).into(),
+                        ),
+                        _ => (
+                            rgb(0x28c840).into(),
+                            rgb(0x1aab29).into(),
+                            rgb(0x1d9730).into(),
+                            rgb(0x004d00).into(),
+                        ),
+                    };
+                return div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .w(px(13.))
+                    .h(px(13.))
+                    .rounded_full()
+                    .bg(gpui_kit::linear_gradient(
+                        180.0,
+                        gpui_kit::linear_color_stop(dot_bg, 0.0),
+                        gpui_kit::linear_color_stop(dot_border, 1.0),
+                    ))
+                    .border_1()
+                    .border_color(dot_border.opacity(if p.dark { 0.45 } else { 0.72 }))
+                    .items_center()
+                    .justify_center()
+                    .cursor_default()
+                    .active(move |style| style.bg(dot_active))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            WindowControlArea::Drag => {}
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.0)
+                            .group_hover("topbar-traffic-lights", |s| s.opacity(1.0))
+                            .text_color(glyph_fg)
+                            .child(
+                                svg()
+                                    .path(match area {
+                                        WindowControlArea::Close => "icons/traffic-close.svg",
+                                        WindowControlArea::Min => "icons/traffic-minimize.svg",
+                                        WindowControlArea::Max if is_maximized => "icons/traffic-restore.svg",
+                                        _ => "icons/traffic-maximize.svg",
+                                    })
+                                    .size(px(9.5))
+                                    .text_color(glyph_fg),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            let h_bg = if is_close { close_hover_bg } else { hover_bg };
+            let a_bg = if is_close { close_active_bg } else { active_bg };
+            let h_fg = if is_close { close_fg } else { hover_fg };
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .when(is_windows, |el| el.w(px(46.)).h_full().rounded_none())
+                .when(!is_windows, |el| {
+                    el.w(px(28.)).h(px(28.)).rounded_full().bg(rest_bg)
+                })
+                .items_center()
+                .justify_center()
+                .cursor_default()
+                .text_color(rest_fg)
+                .hover(move |style| style.bg(h_bg).text_color(h_fg))
+                .active(move |style| style.bg(a_bg).text_color(h_fg))
+                .when(is_windows, |el| el.window_control_area(area))
+                .when(is_linux, |el| {
+                    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            WindowControlArea::Drag => {}
+                        }
+                    })
+                })
+                .child(Icon::new(icon).size(px(icon_size)))
+                .into_any_element()
+        };
+
+        let (max_icon, max_tooltip) = if window.is_maximized() {
+            (gpui_kit::component::IconName::WindowRestore, "Restore")
+        } else {
+            (gpui_kit::component::IconName::WindowMaximize, "Maximize")
+        };
+
+        let min_btn = supported.minimize.then(|| {
+            make_btn(
+                "window-minimize",
+                gpui_kit::component::IconName::WindowMinimize,
+                14.0,
+                "Minimize",
+                WindowControlArea::Min,
+                false,
+            )
+        });
+        let max_btn = supported.maximize.then(|| {
+            make_btn(
+                "window-maximize",
+                max_icon,
+                14.0,
+                max_tooltip,
+                WindowControlArea::Max,
+                false,
+            )
+        });
+        let close_btn = make_btn(
+            "window-close",
+            gpui_kit::component::IconName::WindowClose,
+            15.0,
+            "Close",
+            WindowControlArea::Close,
+            true,
+        );
+
+        let row = h_flex()
+            .id("window-controls")
+            .when(traffic_light, |el| el.group("topbar-traffic-lights"))
+            .flex_none()
+            .items_center()
+            .when(is_windows, |el| el.h_full().gap(px(0.)).ml(px(4.)))
+            .when(!is_windows && traffic_light, |el| {
+                el.gap(px(8.))
+                    .when(on_left, |el| el.mr(px(12.)))
+                    .when(!on_left, |el| el.ml(px(14.)))
+            })
+            .when(!is_windows && !traffic_light, |el| {
+                el.gap(px(6.))
+                    .when(on_left, |el| el.mr(px(10.)))
+                    .when(!on_left, |el| el.ml(px(12.)))
+            });
+
+        let row = if on_left {
+            row.child(close_btn).children(min_btn).children(max_btn)
+        } else {
+            row.children(min_btn).children(max_btn).child(close_btn)
+        };
+
+        Some(row.into_any_element())
+    }
+
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        struct HeaderDragState {
+            should_move: bool,
+        }
+
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
         let dirty = self.doc.as_ref().is_some_and(Doc::is_dirty);
-        let mode_tabs = self.mode_tabs(Self::roomy(window.viewport_size().width), window, cx);
-        TitleBar::new()
-            .h(px(HEADER_HEIGHT))
-            .pl(px(10.))
-            .bg(p.bg)
-            .border_b_0()
+        let roomy = Self::roomy(window.viewport_size().width);
+        let mode_tabs = self.mode_tabs(roomy, window, cx);
+        let name_hover = p.element_hover;
+        let is_macos = cfg!(target_os = "macos");
+        let is_linux = cfg!(target_os = "linux");
+        let is_web = cfg!(target_family = "wasm");
+        let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+        let controls_on_left = is_linux
+            && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+        let window_controls = Self::render_window_controls(window, &p);
+        let (left_controls, right_controls) = if controls_on_left {
+            (window_controls, None)
+        } else {
+            (None, window_controls)
+        };
+        let left_pad = if is_macos {
+            px(80.)
+        } else if left_controls.is_some() {
+            px(12.)
+        } else {
+            px(14.)
+        };
+        let right_pad = if right_controls.is_some() && cfg!(target_os = "windows") {
+            px(0.)
+        } else if right_controls.is_some() {
+            px(10.)
+        } else {
+            px(14.)
+        };
+        let drag_state = window.use_state(cx, |_, _| HeaderDragState { should_move: false });
+
+        h_flex()
+            .id("title-bar")
+            .flex_none()
+            .w_full()
+            .h(p.ui_px(HEADER_HEIGHT))
+            .occlude()
+            .pl(left_pad)
+            .pr(right_pad)
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .items_center()
+            .justify_between()
+            .when(is_linux, |this| {
+                this.on_double_click(|_, window, _| window.zoom_window())
+            })
+            .when(is_macos, |this| {
+                this.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
+            .on_mouse_down_out(window.listener_for(&drag_state, |state, _, _, _| {
+                state.should_move = false;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(&drag_state, |state, _, _, _| {
+                    state.should_move = true;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&drag_state, |state, _, _, _| {
+                    state.should_move = false;
+                }),
+            )
+            .on_mouse_move(window.listener_for(&drag_state, |state, _, window, _| {
+                if state.should_move {
+                    state.should_move = false;
+                    window.start_window_move();
+                }
+            }))
+            .children(left_controls)
             .child(
                 h_flex()
-                    .w_full()
+                    .id("header-drag-area")
+                    .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
                     .h_full()
-                    .pr(px(6.))
                     .gap(px(8.))
                     .justify_between()
-                    // Left: open, new and save.
+                    .when(!is_web, |this| {
+                        this.window_control_area(WindowControlArea::Drag)
+                            .when(window.is_fullscreen(), |this| this.pl_3())
+                            .when(is_linux && is_client_decorated, |this| {
+                                this.on_mouse_down(MouseButton::Right, |ev, window, _| {
+                                    window.show_window_menu(ev.position);
+                                })
+                            })
+                    })
+                    // Left: open, new and save. Equal flex weight with the right
+                    // slot keeps the filename locked to the horizontal center.
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
+                            .justify_start()
                             .gap(px(2.))
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-open",
                                 Icons::FolderOpen,
                                 "Open Markdown file",
                                 Some(Box::new(Open)),
                                 cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
                                 false,
+                                &p,
+                                window,
+                                cx,
                             ))
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-new",
                                 Icons::FilePlus,
                                 "New Markdown file",
                                 Some(Box::new(NewFile)),
                                 cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx)),
                                 false,
+                                &p,
+                                window,
+                                cx,
                             ))
                             .when(dirty, |this| {
-                                this.child(Self::icon_button(
+                                this.child(self.ghost_icon_button(
                                     "header-save",
                                     Icons::Save,
                                     "Save",
                                     Some(Box::new(Save)),
                                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                                     false,
+                                    &p,
+                                    window,
+                                    cx,
                                 ))
                             })
                     )
                     // Center: the file name, truncated to the room between
-                    // the two groups. Hover shows the full path; clicking
-                    // copies it and confirms with a toast.
+                    // the two groups. Hover shows the full path and Copy icon;
+                    // clicking copies it and confirms with a toast.
                     .child(
                         h_flex()
-                            .flex_1()
                             .min_w_0()
                             .h_full()
                             .items_center()
@@ -2074,42 +2801,74 @@ impl Workspace {
                             .gap(px(7.))
                             .map(|this| match &self.doc {
                                 Some(doc) => {
-                                    // The name carries the tooltip and the
-                                    // copy-to-clipboard click; the untitled
-                                    // draft only says so.
                                     let filename = match doc.path.clone() {
                                         Some(path) => {
                                             let shown = path.display().to_string();
-                                            let in_tooltip = shown.clone();
-                                            div()
+                                            let in_tooltip = if self.path_copied {
+                                                "Path copied".to_string()
+                                            } else {
+                                                shown.clone()
+                                            };
+                                            let copied = self.path_copied;
+                                            let group: SharedString = "header-filename-pill".into();
+                                            h_flex()
                                                 .id("header-filename")
+                                                .group(group.clone())
                                                 .max_w_full()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text)
+                                                .px(px(8.))
+                                                .py(px(3.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .rounded(px(RADIUS_PILL))
                                                 .cursor_pointer()
-                                                .child(doc.name())
-                                                .tooltip(move |window, cx| {
+                                                .when(copied, |style| style.bg(p.success.opacity(0.10)))
+                                                .when(!copied, |style| style.hover(move |style| style.bg(name_hover)))
+                                                .active(|style| style.opacity(0.84))
+                                                .child(render_doc_filename(&doc.name(), &p))
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .when(!copied, |el| {
+                                                            el.opacity(0.0).group_hover(group, |style| style.opacity(1.0))
+                                                        })
+                                                        .child(
+                                                            Icon::new(if copied { Icons::Check } else { Icons::Copy })
+                                                                .size(p.ui_px(12.))
+                                                                .text_color(if copied { p.success } else { p.text_faint }),
+                                                        ),
+                                                )
+                                                .managed_tooltip_at(Placement::Bottom, move |window, cx| {
                                                     Tooltip::new(in_tooltip.clone()).build(window, cx)
                                                 })
-                                                .on_click(move |_, window, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(shown.clone()));
-                                                    window.push_notification(markview_markdown::toast::done("File path copied"), cx);
-                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.copy_doc_path(shown.clone(), window, cx);
+                                                }))
                                                 .into_any_element()
                                         }
-                                        None => div()
+                                        None => h_flex()
                                             .id("header-filename")
                                             .max_w_full()
                                             .min_w_0()
-                                            .truncate()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child(doc.name())
-                                            .tooltip(|window, cx| {
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .gap(px(7.))
+                                            .items_center()
+                                            .child(render_doc_filename(&doc.name(), &p))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(7.))
+                                                    .py(px(1.5))
+                                                    .rounded(px(RADIUS_PILL))
+                                                    .bg(p.ink(0.06))
+                                                    .text_size(p.ui_px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text_muted)
+                                                    .child("Draft"),
+                                            )
+                                            .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                                 Tooltip::new("Kept in markview as a draft. Save to make it a file.").build(window, cx)
                                             })
                                             .into_any_element(),
@@ -2123,31 +2882,51 @@ impl Workspace {
                                                     .flex_none()
                                                     .rounded_full()
                                                     .bg(p.accent)
-                                                    .tooltip(|window, cx| {
+                                                    .managed_tooltip_at(Placement::Bottom, |window, cx| {
                                                         Tooltip::new("Unsaved changes").build(window, cx)
                                                     }),
                                             )
                                         })
                                         .child(filename)
                                 }
-                                None => this.child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text)
-                                        .child("markview"),
-                                ),
+                                None => this,
                             }),
                     )
-                    // Right: the Preview / Edit switch, recents and
+                    // Right: reading stats, Preview / Edit switch, recents and
                     // settings.
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
+                            .justify_end()
                             .gap(px(2.))
                             .when(self.doc.is_some(), |this| {
-                                this.child(h_flex().mr(px(6.)).child(mode_tabs))
+                                this.child(
+                                    h_flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .mr(px(6.))
+                                        .when(roomy && self.word_count > 0, |el| {
+                                            let words = self.word_count;
+                                            let mins = self.reading_mins;
+                                            let stats_tip = format!("{words} words · ~{mins} min read (220 wpm)");
+                                            el.child(
+                                                h_flex()
+                                                    .id("header-reading-stats")
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .text_size(p.ui_px(12.0))
+                                                    .text_color(p.text_muted)
+                                                    .managed_tooltip_at(Placement::Bottom, move |window, cx| {
+                                                        Tooltip::new(stats_tip.clone()).build(window, cx)
+                                                    })
+                                                    .child(format!("~{mins} min · {words} w")),
+                                            )
+                                        })
+                                        .child(mode_tabs),
+                                )
                             })
                             .when(self.has_library(), |this| {
                                 this.child(
@@ -2162,7 +2941,7 @@ impl Workspace {
                                         .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                                             this.recents_pressed_open = Some(this.recents_shown);
                                         }))
-                                        .child(Self::icon_button(
+                                        .child(self.ghost_icon_button(
                                             "header-recent",
                                             Icons::Library,
                                             if self.recents_shown {
@@ -2175,19 +2954,26 @@ impl Workspace {
                                                 this.toggle_recents(cx)
                                             }),
                                             self.recents_shown,
+                                            &p,
+                                            window,
+                                            cx,
                                         )),
                                 )
                             })
-                            .child(Self::icon_button(
+                            .child(self.ghost_icon_button(
                                 "header-settings",
                                 Icons::Settings,
                                 "Settings",
                                 Some(Box::new(OpenSettings)),
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                                 false,
+                                &p,
+                                window,
+                                cx,
                             )),
                     ),
             )
+            .children(right_controls)
     }
 
     /// The recents panel on the right, opened and closed through one
@@ -2229,29 +3015,45 @@ impl Workspace {
 
         let reduced = motion::reduced_motion(cx);
         // Docked slides in from the right; floating drops in from above.
-        // zeron's geometry: the offsets ride the reveal's ease.
-        let declaration = if fits {
-            Motion::new(MotionTarget::default().x(0.0).opacity(1.0))
-                .initial(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
-                .exit(MotionTarget::default().x(RECENTS_CARD_INSET).opacity(0.0))
+        // Separate spatial (bounce 0.18) and effects (opacity, zero bounce).
+        let spatial_declaration = if fits {
+            Motion::new(MotionTarget::default().x(0.0))
+                .initial(MotionTarget::default().x(RECENTS_CARD_INSET))
+                .exit(MotionTarget::default().x(RECENTS_CARD_INSET))
         } else {
-            Motion::new(MotionTarget::default().y(0.0).opacity(1.0))
-                .initial(MotionTarget::default().y(-6.0).opacity(0.0))
-                .exit(MotionTarget::default().y(-6.0).opacity(0.0))
+            Motion::new(MotionTarget::default().y(0.0))
+                .initial(MotionTarget::default().y(-6.0))
+                .exit(MotionTarget::default().y(-6.0))
         }
         .present(shown)
-        .transition(motion::spring());
-        let frame = self.recents_motion.sample(declaration, reduced);
-        if !frame.is_mounted() {
+        .transition(motion::spatial());
+        let effects_declaration = Motion::new(MotionTarget::default().opacity(1.0))
+            .initial(MotionTarget::default().opacity(0.0))
+            .exit(MotionTarget::default().opacity(0.0))
+            .present(shown)
+            .transition(motion::effects());
+        let spatial_frame = self.recents_motion.sample(spatial_declaration, reduced);
+        let effects_frame = self.recents_effects.sample(effects_declaration, reduced);
+        if !effects_frame.is_mounted() && !spatial_frame.is_mounted() {
             return (None, 0.0);
         }
-        if frame.is_animating() {
+        let target_alpha = if shown { 1.0 } else { 0.0 };
+        let target_x = if shown { 0.0 } else if fits { RECENTS_CARD_INSET } else { 0.0 };
+        let target_y = if shown { 0.0 } else if fits { 0.0 } else { -6.0 };
+        let raw_alpha = effects_frame.target().alpha();
+        let raw_dx = spatial_frame.target().x_px();
+        let raw_dy = spatial_frame.target().y_px();
+        let effects_settled = (raw_alpha - target_alpha).abs() <= 0.01;
+        let spatial_settled = (raw_dx - target_x).abs() < 0.5 && (raw_dy - target_y).abs() < 0.5;
+        let reveal = if effects_settled { target_alpha } else { raw_alpha };
+        let dx = if spatial_settled { target_x } else { raw_dx };
+        let dy = if spatial_settled { target_y } else { raw_dy };
+        if (!spatial_settled && motion::is_animating(spatial_frame, reduced))
+            || (!effects_settled && motion::is_animating(effects_frame, reduced))
+        {
             window.request_animation_frame();
             cx.notify();
         }
-        let reveal = frame.target().alpha();
-        let dx = frame.target().x_px();
-        let dy = frame.target().y_px();
         let reserve_px = if fits {
             reserve.unwrap_or(0.0) * reveal
         } else {
@@ -2263,23 +3065,11 @@ impl Workspace {
         let card = div()
             .id("recents-card")
             .absolute()
-            .top(px(RECENTS_TOP_OFFSET + dy))
+            .top(px(p.ui_f32(HEADER_HEIGHT) + 8.0 + dy))
             .right(px(RECENTS_CARD_INSET - dx))
             .bottom(px(RECENTS_CARD_INSET))
-            .w(px(RECENTS_CARD_WIDTH))
-            .flex()
-            .flex_col()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface_overlay)
-            // The surface every floating panel shares (menus, the outline
-            // list): a hairline and a soft two-layer shadow.
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., if p.dark { 0.40 } else { 0.10 })).blur_radius(px(24.)),
-                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.06 })).blur_radius(px(3.)),
-            ])
-            .opacity(reveal)
+            .w(p.ui_px(RECENTS_CARD_WIDTH))
+            .rounded(px(RADIUS_SHEET))
             .occlude()
             // Over the document it is a popup: a press elsewhere dismisses
             // it. Docked, it stays until toggled.
@@ -2288,44 +3078,65 @@ impl Workspace {
                     cx.listener(|this, _, _, cx| this.close_recents_overlay(cx)),
                 )
             })
+            // Unclipped outer Liquid Glass backdrop so its drop shadow & rim render cleanly.
+            .child(crate::liquid_glass::glass_menu_backdrop(
+                RADIUS_SHEET,
+                p.dark,
+                reveal,
+            ))
             .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(40.0))
-                    // The title lines up with the rows' icons.
-                    .pl(px(14.))
-                    .pr(px(6.))
-                    .justify_between()
-                    .items_center()
+                v_flex()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .rounded(px(RADIUS_SHEET))
+                    .opacity(reveal)
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .h(p.ui_px(52.0))
+                            // Balanced concentric inset inside RADIUS_SHEET matching Settings modal.
+                            .pl(px(18.))
+                            .pr(px(10.))
+                            .pt(px(6.))
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(p.ui_px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("Library"),
+                            )
+                            .child(self.ghost_icon_button(
+                                "recents-close",
+                                Icons::X,
+                                "",
+                                None,
+                                cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
+                                false,
+                                &p,
+                                window,
+                                cx,
+                            )),
+                    )
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("Library"),
-                    )
-                    .child(Self::icon_button(
-                        "recents-close",
-                        Icons::X,
-                        if fits { "Hide library" } else { "Close" },
-                        None,
-                        cx.listener(|this, _, _, cx| this.toggle_recents(cx)),
-                        false,
-                    )),
-            )
-            .child(
-                div()
-                    .id("recents-scroll-area")
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if this.recents_rail.set_list_hovered(*hovered) {
-                            cx.notify();
-                        }
-                    }))
-                    .child(list)
-                    .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
+                            .id("recents-scroll-area")
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .mt(px(2.))
+                            .mb(px(8.))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if this.recents_rail.set_list_hovered(*hovered) {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(list)
+                            .children(scrollbar::rail(self, "recents-scrollbar", &p, cx)),
+                    ),
             );
 
         (Some(card.into_any_element()), reserve_px)
@@ -2355,151 +3166,409 @@ impl Workspace {
         }
     }
 
-    fn render_welcome(&self, progress: impl Fn(usize) -> f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_welcome(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx).clone();
-        // A part rises 8px into place while it fades up; the margins give
-        // the space back, so the rest of the layout never moves.
-        let settle = |part: usize, el: Div| {
-            let t = progress(part);
-            let d = 8. * (1. - t);
-            el.opacity(t).mt(px(d)).mb(px(-d))
-        };
-        // The actions are gpui-kit buttons (primary / secondary variants);
-        // the shortcut chips are its `Kbd`.
-        let key = |stroke: &'static str, label: &'static str| {
-            h_flex()
-                .gap(px(6.))
-                .child(Kbd::new(
-                    gpui_kit::Keystroke::parse(stroke).unwrap_or_else(|_| gpui_kit::Keystroke::parse("ctrl-o").unwrap()),
-                ))
-                .child(div().text_size(px(12.5)).text_color(p.text_faint).child(label))
-        };
+        let top_bar = p.layout == Layout::TopBar;
+        let show_actions = top_bar || !self.sidebar_open;
+        let show_library = (top_bar && !self.recents_shown || !top_bar && !self.sidebar_open)
+            && !self.library.is_empty();
+        // Rise 8px into place while fading up; the margins give the space
+        // back so the rest of the layout never moves.
+        let d = 8. * (1. - progress);
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(28.))
             .p(px(32.))
-            .pb(px(64.))
-            .child(settle(
-                0,
+            .pb(px(56.))
+            .child(
                 v_flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(30.))
+                    .opacity(progress)
+                    .mt(px(d))
+                    .mb(px(-d))
                     .child(
-                        div()
-                            .size(px(52.))
-                            .rounded(px(14.))
-                            .bg(p.accent_wash)
-                            .border_1()
-                            .border_color(p.accent.opacity(0.16))
-                            .shadow(vec![BoxShadow::new(px(0.), px(2.), p.accent.opacity(0.14)).blur_radius(px(8.))])
-                            .flex()
+                        v_flex()
                             .items_center()
-                            .justify_center()
-                            .child(Icon::new(Icons::BookOpenText).size(px(26.)).text_color(p.accent)),
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .size(p.ui_px(64.))
+                                    .rounded(p.ui_px(20.))
+                                    .bg(p.primary_container)
+                                    .border_1()
+                                    .border_color(p.accent.opacity(0.22))
+                                    .shadow(p.elevation_popover())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_none()
+                                    .child(Icon::new(Icons::BookOpenText).size(p.ui_px(28.)).text_color(p.on_primary_container)),
+                            )
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(p.ui_px(36.))
+                                            .line_height(p.ui_px(40.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text)
+                                            .child("markview"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.ui_px(14.5))
+                                            .text_color(p.text_muted)
+                                            .text_center()
+                                            .child("Read Markdown cleanly. Edit it like a Notion page."),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .pt(px(8.))
+                                            .gap(px(12.))
+                                            .flex_wrap()
+                                            .justify_center()
+                                            .items_center()
+                                            .text_size(p.ui_px(12.))
+                                            .text_color(p.text_faint)
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" }, &p))
+                                                    .child("New"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" }, &p))
+                                                    .child("Open"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .child(kbd_chip(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }, &p))
+                                                    .child("Search"),
+                                            )
+                                            .child(div().text_color(p.text_faint).child("·"))
+                                            .child("Drop a .md file anywhere"),
+                                    ),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("markview"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(p.text_muted)
-                            .child("Read Markdown cleanly. Edit it like a Notion page."),
-                    ),
-            ))
-            .child(settle(
-                1,
-                h_flex()
-                    .gap(px(10.))
-                    .child(
-                        Button::new("welcome-open")
-                            .primary()
-                            .label("Open Markdown file")
-                            .icon(Icons::FolderOpen)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
-                    )
-                    .child(
-                        Button::new("welcome-new")
-                            .secondary()
-                            .label("New file")
-                            .icon(Icons::FilePlus)
-                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
-                    ),
-            ))
-            .child(settle(
-                2,
-                h_flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(16.))
-                    .child(key("ctrl-o", "open"))
-                    .child(key("ctrl-n", "new"))
-                    .child(key("ctrl-e", "preview / edit"))
-                    .child(key("ctrl-s", "save")),
-            ))
-            .children(self.render_welcome_drafts(cx).map(|drafts| settle(3, div().child(drafts))))
-            .when(!self.library.is_empty(), |this| {
-                let hover = p.element_hover;
-                this.child(settle(
-                    3,
-                    v_flex()
-                        .w(px(440.))
-                        .max_w_full()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .px(px(10.))
-                                .pb(px(4.))
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text_faint)
-                                .child("Library"),
-                        )
-                        .children(self.library.iter().take(6).cloned().enumerate().map(|(i, path)| {
-                            let name = library_name(&path);
-                            let dir = path.parent().map(short_dir).unwrap_or_default();
-                            let group = SharedString::from(format!("welcome-recent-{i}"));
+                    .when(show_actions, |this| {
+                        this.child(
                             h_flex()
-                                .id(("recent", i))
-                                .group(group.clone())
-                                .h(px(34.))
-                                .px(px(10.))
-                                .gap(px(10.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(hover))
-                                .child(Icon::new(Icons::FileText).size(px(15.)).text_color(p.text_muted))
-                                .child(div().flex_none().max_w(px(220.)).truncate().text_size(px(13.5)).child(name))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .w(px(0.))
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_faint)
-                                        .child(dir),
-                                )
-                                // An arrow shows the row opens, under the
-                                // pointer only.
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .opacity(0.)
-                                        .group_hover(group, |style| style.opacity(1.))
-                                        .child(Icon::new(Icons::ChevronRight).size(px(14.)).text_color(p.text_faint)),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_recent(path.clone(), window, cx)
-                                }))
-                        })),
-                ))
-            })
+                                .p(px(5.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.surface_card)
+                                .when(top_bar, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .id("welcome-open")
+                                            .h(p.ui_px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.accent)
+                                            .text_color(p.on_accent)
+                                            .text_size(p.ui_px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FolderOpen).size(p.ui_px(16.)).text_color(p.on_accent))
+                                            .child("Open Markdown file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("welcome-new")
+                                            .h(p.ui_px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.primary_container)
+                                            .text_color(p.on_primary_container)
+                                            .text_size(p.ui_px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FilePlus).size(p.ui_px(16.)).text_color(p.on_primary_container))
+                                            .child("New file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                                    )
+                                })
+                                .when(!top_bar, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .id("welcome-new")
+                                            .h(p.ui_px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.primary_container)
+                                            .text_color(p.on_primary_container)
+                                            .text_size(p.ui_px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FilePlus).size(p.ui_px(16.)).text_color(p.on_primary_container))
+                                            .child("New file")
+                                            .on_click(cx.listener(|this, _, window, cx| this.on_new(&NewFile, window, cx))),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("welcome-open")
+                                            .h(p.ui_px(40.))
+                                            .px(px(18.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_PILL))
+                                            .bg(p.surface_raised)
+                                            .text_color(p.text)
+                                            .text_size(p.ui_px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.92))
+                                            .active(|style| style.opacity(0.84))
+                                            .child(Icon::new(Icons::FolderOpen).size(p.ui_px(16.)).text_color(p.text))
+                                            .child("Open")
+                                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(show_library, |this| {
+                        let hover = p.element_hover;
+                        let pinned_paths: Vec<PathBuf> = self.pinned.clone();
+                        let unpinned: Vec<PathBuf> = self
+                            .library
+                            .iter()
+                            .filter(|p| !pinned_paths.contains(*p))
+                            .cloned()
+                            .collect();
+                        let visible: Vec<PathBuf> = unpinned.iter().take(6).cloned().collect();
+                        let count = visible.len();
+                        let overflow = unpinned.len().saturating_sub(count);
+                        let first_dir = visible.first().and_then(|path| path.parent()).map(short_dir);
+                        let shared_dir = first_dir.filter(|dir| {
+                            visible
+                                .iter()
+                                .all(|path| path.parent().map(short_dir).as_deref() == Some(dir.as_str()))
+                        });
+                        let show_row_dir = shared_dir.is_none();
+                        this.when(!pinned_paths.is_empty(), |this| {
+                            let pcount = pinned_paths.len();
+                            this.child(
+                                v_flex()
+                                    .w(p.ui_px(460.))
+                                    .max_w_full()
+                                    .gap(px(3.))
+                                    .child(
+                                        h_flex()
+                                            .px(px(14.))
+                                            .pb(px(5.))
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .child(Icon::new(Icons::Pin).size(p.ui_px(11.5)).text_color(p.accent))
+                                            .child(
+                                                div()
+                                                    .text_size(p.ui_px(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text_faint)
+                                                    .child("Pinned"),
+                                            ),
+                                    )
+                                    .children(pinned_paths.into_iter().enumerate().map(|(i, path)| {
+                                        let name = library_name(&path);
+                                        let rel = mtime(&path).map(relative_time);
+                                        let group = SharedString::from(format!("welcome-pinned-{i}"));
+                                        let single = pcount == 1;
+                                        let first = i == 0;
+                                        let last = i == pcount - 1;
+                                        h_flex()
+                                            .id(("welcome-pinned", i))
+                                            .group(group.clone())
+                                            .h(p.ui_px(42.))
+                                            .px(px(16.))
+                                            .gap(px(12.))
+                                            .when(single, |el| el.rounded(px(20.)))
+                                            .when(!single && first, |el| {
+                                                el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .when(!single && last, |el| {
+                                                el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
+                                            })
+                                            .when(!single && !first && !last, |el| {
+                                                el.rounded(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .bg(p.surface_card)
+                                            .cursor_pointer()
+                                            .hover(move |style| style.bg(hover))
+                                            .child(Icon::new(Icons::Pin).size(p.ui_px(14.)).text_color(p.accent))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(p.ui_px(13.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child(name),
+                                            )
+                                            .children(rel.map(|ts| {
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(p.ui_px(11.))
+                                                    .text_color(p.text_faint)
+                                                    .child(ts)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .opacity(0.)
+                                                    .group_hover(group, |style| style.opacity(1.))
+                                                    .child(Icon::new(Icons::ChevronRight).size(p.ui_px(14.)).text_color(p.text_faint)),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_recent(path.clone(), window, cx)
+                                            }))
+                                    })),
+                            )
+                        })
+                        .when(!visible.is_empty(), |this| {
+                            this.child(
+                                v_flex()
+                                    .w(p.ui_px(460.))
+                                    .max_w_full()
+                                    .gap(px(3.))
+                                    .child(
+                                        h_flex()
+                                            .px(px(14.))
+                                            .pb(px(5.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(p.ui_px(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text_faint)
+                                                    .child("Library"),
+                                            ),
+                                    )
+                                    .children(visible.into_iter().enumerate().map(|(i, path)| {
+                                        let name = library_name(&path);
+                                        let dir = path.parent().map(short_dir).unwrap_or_default();
+                                        let rel = mtime(&path).map(relative_time);
+                                        let group = SharedString::from(format!("welcome-recent-{i}"));
+                                        let single = count == 1;
+                                        let first = i == 0;
+                                        let last = i == count - 1;
+                                        h_flex()
+                                            .id(("recent", i))
+                                            .group(group.clone())
+                                            .h(p.ui_px(42.))
+                                            .px(px(16.))
+                                            .gap(px(12.))
+                                            .when(single, |el| el.rounded(px(20.)))
+                                            .when(!single && first, |el| {
+                                                el.rounded_t(px(20.)).rounded_b(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .when(!single && last, |el| {
+                                                el.rounded_t(px(RADIUS_SEGMENT_INNER)).rounded_b(px(20.))
+                                            })
+                                            .when(!single && !first && !last, |el| {
+                                                el.rounded(px(RADIUS_SEGMENT_INNER))
+                                            })
+                                            .bg(p.surface_card)
+                                            .cursor_pointer()
+                                            .hover(move |style| style.bg(hover))
+                                            .child(Icon::new(Icons::FileText).size(p.ui_px(15.)).text_color(p.text_muted))
+                                            .child(
+                                                div()
+                                                    .when(show_row_dir, |el| el.flex_none().max_w(px(200.)))
+                                                    .when(!show_row_dir, |el| el.flex_1().min_w_0())
+                                                    .truncate()
+                                                    .text_size(p.ui_px(13.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child(name),
+                                            )
+                                            .when(show_row_dir, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_right()
+                                                        .text_size(p.ui_px(12.))
+                                                        .text_color(p.text_faint)
+                                                        .child(dir),
+                                                )
+                                            })
+                                            .children(rel.map(|ts| {
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(p.ui_px(11.))
+                                                    .text_color(p.text_faint)
+                                                    .child(ts)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .opacity(0.)
+                                                    .group_hover(group, |style| style.opacity(1.))
+                                                    .child(Icon::new(Icons::ChevronRight).size(p.ui_px(14.)).text_color(p.text_faint)),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_recent(path.clone(), window, cx)
+                                            }))
+                                    }))
+                                    .when(overflow > 0, |el| {
+                                        let hover_more = p.element_hover;
+                                        el.child(
+                                            h_flex()
+                                                .id("welcome-more-chip")
+                                                .mt(px(4.))
+                                                .px(px(12.))
+                                                .py(px(4.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .self_start()
+                                                .rounded(px(RADIUS_PILL))
+                                                .text_size(p.ui_px(12.))
+                                                .text_color(p.text_faint)
+                                                .cursor_pointer()
+                                                .hover(move |style| style.bg(hover_more).text_color(p.text))
+                                                .child(Icon::new(Icons::Search).size(p.ui_px(12.)).text_color(p.text_faint))
+                                                .child(format!("+{overflow} more"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_palette(window, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                        })
+                    }),
+            )
     }
 
     fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -2536,6 +3605,819 @@ impl Workspace {
             window.remove_window();
         }
     }
+
+    fn on_toggle_palette(&mut self, _: &TogglePalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette(window, cx);
+    }
+
+    pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(window, cx);
+            return;
+        }
+        self.refresh_outline();
+        self.palette_open = true;
+        self.palette_selected = 0;
+        self.palette_query.clear();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search files, drafts, headings, or actions…")
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.palette_query = input.read(cx).value().to_string();
+                    this.palette_selected = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.activate_selected_palette_item(window, cx);
+                }
+                _ => {}
+            }
+        });
+        input.focus_handle(cx).focus(window, cx);
+        self.palette_input = Some(input);
+        self.palette_input_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        self.palette_input = None;
+        self.palette_input_sub = None;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn palette_scroll_index(items: &[PaletteItem], selected: usize) -> usize {
+        if selected == 0 {
+            return 0;
+        }
+        let mut last_group: Option<&'static str> = None;
+        let mut headers = 0usize;
+        for (ix, item) in items.iter().enumerate() {
+            if last_group != Some(item.group) {
+                last_group = Some(item.group);
+                headers += 1;
+            }
+            if ix == selected {
+                return ix + headers;
+            }
+        }
+        selected
+    }
+
+    fn on_palette_up(&mut self, _: &PaletteUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        if self.palette_selected > 0 {
+            self.palette_selected -= 1;
+            let items = self.palette_items(cx);
+            self.palette_scroll
+                .scroll_to_item(Self::palette_scroll_index(&items, self.palette_selected));
+            cx.notify();
+        }
+    }
+
+    fn on_palette_down(&mut self, _: &PaletteDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        let items = self.palette_items(cx);
+        let count = items.len();
+        if count > 0 && self.palette_selected + 1 < count {
+            self.palette_selected += 1;
+            self.palette_scroll
+                .scroll_to_item(Self::palette_scroll_index(&items, self.palette_selected));
+            cx.notify();
+        }
+    }
+
+    fn on_palette_confirm(&mut self, _: &PaletteConfirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.activate_selected_palette_item(window, cx);
+        }
+    }
+
+    fn on_palette_cancel(&mut self, _: &PaletteCancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+    }
+
+    fn activate_selected_palette_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.palette_items(cx);
+        let Some(item) = items.get(self.palette_selected).cloned() else {
+            return;
+        };
+        self.close_palette(window, cx);
+        match item.target {
+            PaletteTarget::File(path) => self.show(Next::File(path), window, cx),
+            PaletteTarget::Draft(id) => self.show(Next::Draft(id), window, cx),
+            PaletteTarget::Heading(offset) => {
+                if let Some(editor) = self.editor.clone() {
+                    let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+                    editor.update(cx, |editor, cx| {
+                        editor.scroll_to_source(&text, offset, px(0.), window, cx);
+                    });
+                }
+            }
+            PaletteTarget::NewDraft => self.show(Next::New, window, cx),
+            PaletteTarget::OpenFile => self.open_dialog(window, cx),
+            PaletteTarget::ToggleMode => {
+                let mode = if self.mode == Mode::Edit { Mode::Preview } else { Mode::Edit };
+                self.set_mode(mode, window, cx);
+            }
+            PaletteTarget::OpenSettings => self.open_settings(window, cx),
+            PaletteTarget::ToggleSidebar => {
+                if Palette::of(cx).layout == Layout::Sidebar {
+                    self.toggle_sidebar(cx);
+                }
+            }
+        }
+    }
+
+    fn palette_items(&self, cx: &App) -> Vec<PaletteItem> {
+        let q = self.palette_query.trim().to_ascii_lowercase();
+        let mut files: Vec<(u8, bool, PaletteItem)> = Vec::new();
+        let mut drafts: Vec<(u8, PaletteItem)> = Vec::new();
+        let mut headings: Vec<(u8, PaletteItem)> = Vec::new();
+        let mut actions_out: Vec<(u8, PaletteItem)> = Vec::new();
+
+        // (a) Library files (pinned first on ties).
+        for path in &self.pinned {
+            let name = library_name(path);
+            let dir = path.parent().map(short_dir).unwrap_or_default();
+            if let Some((score, highlights)) = palette_match(&name, &q) {
+                files.push((
+                    score,
+                    true,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::Pin,
+                        label: name,
+                        detail: None,
+                        highlights,
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            } else if palette_match(&dir, &q).is_some() {
+                files.push((
+                    4,
+                    true,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::Pin,
+                        label: name,
+                        detail: Some(dir),
+                        highlights: Vec::new(),
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            }
+        }
+        for path in &self.library {
+            if self.pinned.contains(path) {
+                continue;
+            }
+            let name = library_name(path);
+            let dir = path.parent().map(short_dir).unwrap_or_default();
+            if let Some((score, highlights)) = palette_match(&name, &q) {
+                files.push((
+                    score,
+                    false,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::FileText,
+                        label: name,
+                        detail: None,
+                        highlights,
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            } else if palette_match(&dir, &q).is_some() {
+                files.push((
+                    4,
+                    false,
+                    PaletteItem {
+                        group: "Files",
+                        icon: Icons::FileText,
+                        label: name,
+                        detail: Some(dir),
+                        highlights: Vec::new(),
+                        target: PaletteTarget::File(path.clone()),
+                    },
+                ));
+            }
+        }
+        if !q.is_empty() {
+            files.sort_by_key(|(score, pinned, _)| (*score, !*pinned));
+        }
+
+        // (b) Drafts.
+        for d in &self.drafts {
+            if let Some((score, highlights)) = palette_match(&d.title, &q) {
+                drafts.push((
+                    score,
+                    PaletteItem {
+                        group: "Drafts",
+                        icon: Icons::FilePen,
+                        label: d.title.clone(),
+                        detail: Some(relative_time(d.modified)),
+                        highlights,
+                        target: PaletteTarget::Draft(d.id.clone()),
+                    },
+                ));
+            }
+        }
+        if !q.is_empty() {
+            drafts.sort_by_key(|(score, _)| *score);
+        }
+
+        // (c) Active document outline headings.
+        if self.doc.is_some() {
+            for h in &self.outline {
+                if let Some((score, highlights)) = palette_match(&h.text, &q) {
+                    headings.push((
+                        score,
+                        PaletteItem {
+                            group: "Outline",
+                            icon: Icons::Hash,
+                            label: h.text.clone(),
+                            detail: Some(format!("H{}", h.level)),
+                            highlights,
+                            target: PaletteTarget::Heading(h.start),
+                        },
+                    ));
+                }
+            }
+            if !q.is_empty() {
+                headings.sort_by_key(|(score, _)| *score);
+            }
+        }
+
+        // (d) Quick actions.
+        let actions: [(&str, Icons, Option<&str>, PaletteTarget); 5] = [
+            ("New Draft", Icons::FilePlus, Some("Ctrl+N"), PaletteTarget::NewDraft),
+            ("Open File…", Icons::FolderOpen, Some("Ctrl+O"), PaletteTarget::OpenFile),
+            (
+                if self.mode == Mode::Edit { "Switch to Preview" } else { "Switch to Edit" },
+                if self.mode == Mode::Edit { Icons::Eye } else { Icons::Pencil },
+                Some("Ctrl+E"),
+                PaletteTarget::ToggleMode,
+            ),
+            ("Appearance Settings…", Icons::Settings, Some("Ctrl+,"), PaletteTarget::OpenSettings),
+            ("Toggle Sidebar", Icons::PanelLeft, Some("Ctrl+\\"), PaletteTarget::ToggleSidebar),
+        ];
+        let is_sidebar = Palette::of(cx).layout == Layout::Sidebar;
+        for (label, icon, hint, target) in actions {
+            if matches!(target, PaletteTarget::ToggleSidebar) && !is_sidebar {
+                continue;
+            }
+            if let Some((score, highlights)) = palette_match(label, &q) {
+                actions_out.push((
+                    score,
+                    PaletteItem {
+                        group: "Actions",
+                        icon,
+                        label: label.to_string(),
+                        detail: hint.map(str::to_string),
+                        highlights,
+                        target,
+                    },
+                ));
+            }
+        }
+        if !q.is_empty() {
+            actions_out.sort_by_key(|(score, _)| *score);
+        }
+
+        let mut items = Vec::with_capacity(files.len() + drafts.len() + headings.len() + actions_out.len());
+        items.extend(files.into_iter().map(|(_, _, item)| item));
+        items.extend(drafts.into_iter().map(|(_, item)| item));
+        items.extend(headings.into_iter().map(|(_, item)| item));
+        items.extend(actions_out.into_iter().map(|(_, item)| item));
+        items
+    }
+
+    fn render_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.palette_open {
+            return None;
+        }
+        let input = self.palette_input.as_ref()?.clone();
+        let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
+        let items = self.palette_items(cx);
+        let selected = self.palette_selected.min(items.len().saturating_sub(1));
+        self.palette_selected = selected;
+
+        let active_path = self.doc.as_ref().and_then(|d| d.path.as_deref());
+        let mut last_group: Option<&'static str> = None;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (ix, item) in items.iter().enumerate() {
+            if last_group != Some(item.group) {
+                last_group = Some(item.group);
+                rows.push(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .pt(px(if ix == 0 { 4. } else { 10. }))
+                        .pb(px(3.))
+                        .text_size(p.ui_px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_faint)
+                        .child(item.group)
+                        .into_any_element(),
+                );
+            }
+            let is_selected = ix == selected;
+            let is_open_doc = match &item.target {
+                PaletteTarget::File(path) => active_path == Some(path.as_path()),
+                _ => false,
+            };
+            let hover_bg = if p.dark { hsla(0.0, 0.0, 1.0, 0.07) } else { hsla(0.0, 0.0, 0.0, 0.055) };
+            let selected_bg = p.secondary_container;
+            let base_color = p.text;
+            let base_weight = if is_selected { FontWeight::MEDIUM } else { FontWeight::NORMAL };
+            let label_el = highlighted_label(&item.label, &item.highlights, base_color, base_weight, &p);
+            let is_action = item.group == "Actions";
+            rows.push(
+                h_flex()
+                    .id(("palette-item", ix))
+                    .flex_none()
+                    .h(p.ui_px(38.))
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(RADIUS_CONTROL))
+                    .cursor_pointer()
+                    .when(is_selected, |el| el.bg(selected_bg))
+                    .when(!is_selected, |el| el.hover(move |style| style.bg(hover_bg)))
+                    .child(
+                        Icon::new(item.icon)
+                            .flex_none()
+                            .size(p.ui_px(15.))
+                            .text_color(if is_selected { p.text } else { p.text_muted }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(p.ui_px(13.))
+                            .text_color(base_color)
+                            .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM))
+                            .child(label_el),
+                    )
+                    .when(is_open_doc, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(7.))
+                                .py(px(1.5))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(p.ink(if p.dark { 0.08 } else { 0.06 }))
+                                .text_size(p.ui_px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_muted)
+                                .child("Open"),
+                        )
+                    })
+                    .children(item.detail.clone().map(|detail| {
+                        if is_action {
+                            kbd_chip(detail, &p).into_any_element()
+                        } else {
+                            div()
+                                .flex_none()
+                                .text_size(p.ui_px(11.))
+                                .text_color(p.text_faint)
+                                .child(detail)
+                                .into_any_element()
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.palette_selected = ix;
+                        this.activate_selected_palette_item(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .flex_none()
+                    .py(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(p.ui_px(13.))
+                    .text_color(p.text_faint)
+                    .child("No matching files, headings, or actions")
+                    .into_any_element(),
+            );
+        }
+
+        Some(
+            div()
+                .id("command-palette-scrim")
+                .key_context("CommandPalette")
+                .track_focus(&self.palette_focus)
+                .on_action(cx.listener(Self::on_palette_up))
+                .on_action(cx.listener(Self::on_palette_down))
+                .on_action(cx.listener(Self::on_palette_confirm))
+                .on_action(cx.listener(Self::on_palette_cancel))
+                .absolute()
+                .inset_0()
+                .occlude()
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
+                .bg(hsla(0.0, 0.0, 0.0, if p.dark { 0.50 } else { 0.22 }))
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(88.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    div()
+                        .id("command-palette")
+                        .relative()
+                        .w(p.ui_px(560.))
+                        .max_h(p.ui_px(460.))
+                        .max_w_full()
+                        .rounded(px(RADIUS_DIALOG))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(crate::liquid_glass::glass_menu_backdrop(RADIUS_DIALOG, p.dark, 1.0))
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .max_h(p.ui_px(460.))
+                                .overflow_hidden()
+                                .rounded(px(RADIUS_DIALOG))
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .h(p.ui_px(56.))
+                                        .px(px(16.))
+                                        .gap(px(10.))
+                                        .items_center()
+                                        .border_b_1()
+                                        .border_color(p.ink(if p.dark { 0.10 } else { 0.10 }))
+                                        .child(Icon::new(Icons::Search).flex_none().size(p.ui_px(17.)).text_color(p.text_muted))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&input).appearance(false).text_size(p.ui_px(15.))),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("palette-esc")
+                                                .flex_none()
+                                                .cursor_pointer()
+                                                .rounded(px(5.0))
+                                                .hover({
+                                                    let hover = p.element_hover;
+                                                    move |style| style.bg(hover)
+                                                })
+                                                .active(|style| style.opacity(0.8))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_palette(window, cx);
+                                                }))
+                                                .child(kbd_chip("Esc", &p)),
+                                        ),
+                                )
+                                .child({
+                                    let palette_rail = self.render_palette_scrollbar(&p, cx);
+                                    div()
+                                        .id("command-palette-scroll-area")
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .max_h(p.ui_px(404.))
+                                        .overflow_hidden()
+                                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                            if this.palette_rail.set_list_hovered(*hovered) {
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                            this.palette_rail.note_scroll(&this.palette_scroll);
+                                            let scroll_y = f32::from(this.palette_scroll.offset().y);
+                                            let max_scroll = f32::from(this.palette_scroll.max_offset().y);
+                                            let top_alpha = (-scroll_y / 16.0).clamp(0.0, 1.0);
+                                            let bottom_alpha = ((max_scroll + scroll_y) / 16.0).clamp(0.0, 1.0);
+                                            let bucket = (
+                                                (top_alpha * 10.0).round() as u8,
+                                                (bottom_alpha * 10.0).round() as u8,
+                                            );
+                                            if bucket != this.palette_fade_bucket {
+                                                this.palette_fade_bucket = bucket;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            v_flex()
+                                                .id("command-palette-list")
+                                                .track_scroll(&self.palette_scroll)
+                                                .size_full()
+                                                .max_h(px(404.))
+                                                .overflow_y_scroll()
+                                                .p(px(8.))
+                                                .pb(px(12.))
+                                                .gap(px(1.))
+                                                .children(rows),
+                                        )
+                                        .children(palette_rail.map(|rail| {
+                                            div()
+                                                .absolute()
+                                                .top(px(4.0))
+                                                .bottom(px(4.0))
+                                                .right(px(4.0))
+                                                .w(px(scrollbar::HIT_WIDTH))
+                                                .child(rail)
+                                        }))
+                                }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Floating scrollbar rail for the command palette list, mirroring
+    /// `scrollbar::rail` in `appearance.rs` and `recents_rail` on `Workspace`.
+    fn render_palette_scrollbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.palette_rail.note_scroll(&self.palette_scroll);
+        let metrics = scrollbar::Metrics::from_handle(&self.palette_scroll)?;
+        scrollbar::schedule_hide(&mut self.palette_rail, cx);
+        let strip = self.palette_rail.render_strip(p, metrics)?;
+        Some(
+            strip
+                .id("palette-scrollbar")
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if this.palette_rail.set_bar_hovered(*hovered) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        let Some(metrics) = scrollbar::Metrics::from_handle(&this.palette_scroll)
+                        else {
+                            return;
+                        };
+                        let track_top = this.palette_scroll.bounds().top();
+                        this.palette_rail
+                            .begin_press(&metrics, track_top, event.position.y);
+                        if let Some(fraction) =
+                            this.palette_rail
+                                .drag_target(&metrics, track_top, event.position.y)
+                        {
+                            let offset = this.palette_scroll.offset();
+                            this.palette_scroll
+                                .set_offset(Point::new(offset.x, px(-fraction * metrics.max_scroll)));
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_drag(scrollbar::ScrollbarDrag, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| scrollbar::ScrollbarDragGhost)
+                })
+                .on_drag_move(cx.listener(
+                    |this, event: &DragMoveEvent<scrollbar::ScrollbarDrag>, _, cx| {
+                        let Some(metrics) = scrollbar::Metrics::from_handle(&this.palette_scroll)
+                        else {
+                            return;
+                        };
+                        let track_top = this.palette_scroll.bounds().top();
+                        if let Some(fraction) =
+                            this.palette_rail
+                                .drag_target(&metrics, track_top, event.event.position.y)
+                        {
+                            let offset = this.palette_scroll.offset();
+                            this.palette_scroll
+                                .set_offset(Point::new(offset.x, px(-fraction * metrics.max_scroll)));
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.palette_rail.end_press();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.palette_rail.end_press();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_drop_overlay(&self, corners: Corners<Pixels>, p: &Palette) -> Option<AnyElement> {
+        if !self.external_drag_over {
+            return None;
+        }
+        Some(
+            div()
+                .id("external-drop-overlay")
+                .absolute()
+                .inset_0()
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
+                .p(px(20.))
+                .bg(p.bg.opacity(0.82))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .size_full()
+                        .rounded(px(RADIUS_SHEET))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(p.accent)
+                        .bg(p.accent.opacity(if p.dark { 0.08 } else { 0.05 }))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(Icon::new(Icons::FilePlus).size(px(30.)).text_color(p.accent))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child("Drop Markdown file to open"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[derive(Clone)]
+enum PaletteTarget {
+    File(PathBuf),
+    Draft(String),
+    Heading(usize),
+    NewDraft,
+    OpenFile,
+    ToggleMode,
+    OpenSettings,
+    ToggleSidebar,
+}
+
+#[derive(Clone)]
+struct PaletteItem {
+    group: &'static str,
+    icon: Icons,
+    label: String,
+    detail: Option<String>,
+    highlights: Vec<std::ops::Range<usize>>,
+    target: PaletteTarget,
+}
+
+/// Match `query` (already trimmed and ASCII-lowercased) against `text`.
+/// Returns `(rank, byte_ranges)` where lower rank is stronger:
+/// 0 = exact, 1 = prefix, 2 = substring, 3 = subsequence.
+fn palette_match(text: &str, query: &str) -> Option<(u8, Vec<std::ops::Range<usize>>)> {
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let text_chars: Vec<(usize, char)> = text
+        .char_indices()
+        .map(|(i, c)| (i, c.to_ascii_lowercase()))
+        .collect();
+    let q_chars: Vec<char> = query.chars().collect();
+    let q_len = q_chars.len();
+    if q_len == 0 {
+        return Some((0, Vec::new()));
+    }
+
+    // Exact or prefix match.
+    if text_chars.len() >= q_len
+        && text_chars[..q_len].iter().zip(&q_chars).all(|((_, tc), qc)| tc == qc)
+    {
+        let end = if q_len < text_chars.len() {
+            text_chars[q_len].0
+        } else {
+            text.len()
+        };
+        let rank = if text_chars.len() == q_len { 0 } else { 1 };
+        return Some((rank, vec![0..end]));
+    }
+
+    // Contiguous substring match.
+    if text_chars.len() > q_len {
+        for start in 1..=(text_chars.len() - q_len) {
+            if text_chars[start..start + q_len]
+                .iter()
+                .zip(&q_chars)
+                .all(|((_, tc), qc)| tc == qc)
+            {
+                let start_b = text_chars[start].0;
+                let end_b = if start + q_len < text_chars.len() {
+                    text_chars[start + q_len].0
+                } else {
+                    text.len()
+                };
+                return Some((2, vec![start_b..end_b]));
+            }
+        }
+    }
+
+    // Subsequence fuzzy match (merges adjacent matched bytes into spans).
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut qi = 0usize;
+    for (idx, &(byte_start, tc)) in text_chars.iter().enumerate() {
+        if qi < q_len && tc == q_chars[qi] {
+            let byte_end = if idx + 1 < text_chars.len() {
+                text_chars[idx + 1].0
+            } else {
+                text.len()
+            };
+            if let Some(last) = ranges.last_mut()
+                && last.end == byte_start
+            {
+                last.end = byte_end;
+            } else {
+                ranges.push(byte_start..byte_end);
+            }
+            qi += 1;
+        }
+    }
+    if qi == q_len {
+        Some((3, ranges))
+    } else {
+        None
+    }
+}
+
+fn highlighted_label(
+    label: &str,
+    highlights: &[std::ops::Range<usize>],
+    base_color: Hsla,
+    base_weight: FontWeight,
+    p: &Palette,
+) -> StyledText {
+    let base_font = Font { family: p.font_sans.clone(), weight: base_weight, ..Font::default() };
+    let match_font = Font { family: p.font_sans.clone(), weight: FontWeight::SEMIBOLD, ..Font::default() };
+    let mut runs = Vec::new();
+    let mut cursor = 0usize;
+    for range in highlights {
+        if range.start < cursor || range.end > label.len() || range.start >= range.end {
+            continue;
+        }
+        if range.start > cursor {
+            runs.push(TextRun {
+                len: range.start - cursor,
+                font: base_font.clone(),
+                color: base_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        runs.push(TextRun {
+            len: range.end - range.start,
+            font: match_font.clone(),
+            color: p.accent,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+        cursor = range.end;
+    }
+    if cursor < label.len() {
+        runs.push(TextRun {
+            len: label.len() - cursor,
+            font: base_font,
+            color: base_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    StyledText::new(label.to_string()).with_runs(runs)
 }
 
 impl Workspace {
@@ -2601,6 +4483,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("doc-banner")
+                .occlude()
                 .flex_none()
                 .w_full()
                 .min_h(px(40.))
@@ -2728,14 +4611,37 @@ fn link_target(url: &str, base: Option<&Path>) -> Link {
     if safe { Link::Open(full) } else { Link::Ask(full) }
 }
 
-/// `dir` with the home folder shown as `~`.
+
+/// Concise parent directory for Library rows: the last 1–2 path segments
+/// (with the home folder shortened to `~`).
 fn short_dir(dir: &Path) -> String {
-    let dir = dir.display().to_string();
-    match dirs::home_dir() {
-        Some(home) if dir.starts_with(&*home.to_string_lossy()) => {
-            format!("~{}", &dir[home.to_string_lossy().len()..])
+    let display = dir.display().to_string();
+    let rel = match dirs::home_dir() {
+        Some(home) => {
+            let home_str = home.to_string_lossy();
+            if display == *home_str {
+                return "~".to_string();
+            }
+            display
+                .strip_prefix(&*home_str)
+                .map(|s| s.trim_start_matches(['/', '\\']))
         }
-        _ => dir,
+        None => None,
+    };
+    let source = rel.unwrap_or(&display);
+    let segments: Vec<&str> = source
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return if rel.is_some() { "~".to_string() } else { display };
+    }
+    let take = segments.len().min(2);
+    let tail = segments[segments.len() - take..].join("/");
+    if rel.is_some() && segments.len() == 1 {
+        format!("~/{tail}")
+    } else {
+        tail
     }
 }
 
@@ -2743,6 +4649,18 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_stats::tick();
         let p = Palette::of(cx).clone();
+        let corners = gpui_kit::component::window_inner_corner_radii(window);
+        let sidebar_layout = p.layout == Layout::Sidebar;
+        let paddings = window_paddings(window);
+        let content_width = (window.viewport_size().width - paddings.left - paddings.right).max(px(0.));
+        // The sidebar lists recent files itself; the card is the top bar's.
+        // Sampled before `render_welcome` so `self.recents_shown` is current
+        // on the very first frame when toggling the right-side Library panel.
+        let (recents, reserve) = if sidebar_layout {
+            (None, 0.0)
+        } else {
+            self.render_recents(window, cx)
+        };
         let body: AnyElement = match (&self.doc, &self.editor) {
             // markview: a cached view. The workspace redraws on its own for
             // the library card, the header, the dialog scrim and the sidebar;
@@ -2753,43 +4671,39 @@ impl Render for Workspace {
                 .child(editor.clone().cached(StyleRefinement::default().size_full()))
                 .into_any_element(),
             _ => {
-                // The welcome screen settles in, its parts one after another
-                // (icon and title, the buttons, the shortcuts, the lists).
+                // The welcome screen settles in smoothly on launch.
                 let since = *self.welcome_since.get_or_insert_with(std::time::Instant::now);
                 let elapsed = since.elapsed().as_secs_f32();
-                if elapsed < WELCOME_STAGGER * 4. + WELCOME_RISE && !p.reduce_motion {
+                let progress = welcome_progress(elapsed, p.reduce_motion);
+                if elapsed < WELCOME_RISE && !p.reduce_motion && (1.0 - progress).abs() > 0.01 {
                     window.request_animation_frame();
                     cx.notify();
                 }
-                let reduce = p.reduce_motion;
-                self.render_welcome(move |part| welcome_progress(elapsed, part, reduce), cx).into_any_element()
+                self.render_welcome(progress, cx).into_any_element()
             }
         };
         if self.doc.is_some() {
             self.welcome_since = None;
         }
-        let sidebar_layout = p.layout == Layout::Sidebar;
-        // The sidebar lists recent files itself; the card is the top bar's.
-        let (recents, reserve) = if sidebar_layout {
-            (None, 0.0)
-        } else {
-            self.render_recents(window, cx)
+        let sidebar_frame = sidebar_layout.then(|| self.sample_sidebar(content_width, window, cx));
+        let (docked_sidebar, overlay_sidebar) = match sidebar_frame {
+            Some(frame) => {
+                let panel = self.render_sidebar(frame, window, cx);
+                if frame.overlay { (None, panel) } else { (panel, None) }
+            }
+            None => {
+                self.sidebar_animating = false;
+                (None, None)
+            }
         };
-        let sidebar = if sidebar_layout {
-            self.render_sidebar(window, cx)
-        } else {
-            None
-        };
-        let body_width = window.viewport_size().width
-            - if sidebar_layout && self.sidebar_open { px(sidebar::SIDEBAR_WIDTH) } else { px(0.) };
+        let body_width = (content_width - px(sidebar_frame.map_or(0.0, |f| f.docked_width))).max(px(0.));
         // markview: while the sidebar springs open or shut, the document is
         // laid out at the width it ends at, centred in the room it has now
         // and clipped to it. Following the room frame by frame rewrapped and
         // re-shaped every line in view on every frame; this way the text
         // wraps once, when the spring starts, and only slides after that.
         let body = if sidebar_layout && self.sidebar_animating && self.editor.is_some() {
-            let paddings = window_paddings(window);
-            let settled = (body_width - paddings.left - paddings.right).max(px(0.));
+            let settled = (content_width - px(sidebar_frame.map_or(0.0, |f| f.settled_docked_width))).max(px(0.));
             div()
                 .size_full()
                 .flex()
@@ -2800,16 +4714,32 @@ impl Render for Workspace {
         } else {
             body
         };
-        let rail = self.render_outline_rail(body_width, reserve, window, cx);
+        self.refresh_outline();
+        let margin = (f32::from(body_width) - reserve - p.content_width) / 2.0;
+        let rail_visible = self.doc.is_some()
+            && !self.outline.is_empty()
+            && margin >= outline::RAIL_ROOM + outline::RAIL_INSET;
+        let active = if rail_visible { self.active_outline_entry(cx) } else { None };
+        let entries_changed = self.outline_rev != self.last_synced_outline_rev;
+        let entries_snapshot = entries_changed.then(|| self.outline.clone());
+        if entries_changed {
+            self.last_synced_outline_rev = self.outline_rev;
+        }
+        let rail_entity = self.outline_rail.clone();
+        let outline_slice = entries_snapshot.as_deref().unwrap_or(&[]);
+        let _ = rail_entity.update(cx, |rail, cx| {
+            rail.sync(outline_slice, entries_changed, active, rail_visible, cx);
+        });
+        let rail = rail_visible.then(|| self.outline_rail.clone());
         // What covers the body's right edge, which wide tables stay clear
         // of: the outline rail in the sidebar layout, or the docked recents
         // card where it reaches past the body's reserve. A card on its way
         // out no longer counts: its spring takes a second or more to come
         // to rest after it has faded, and the tables would wait for that.
         let obstacle = if sidebar_layout {
-            if rail.is_some() { outline::RAIL_RIGHT_EXTENT } else { 0.0 }
+            if rail_visible { outline::RAIL_RIGHT_EXTENT } else { 0.0 }
         } else if recents.is_some() && self.recents_fits && self.recents_shown {
-            (RECENTS_CARD_WIDTH + RECENTS_CARD_INSET + RECENTS_CARD_GAP - reserve).max(0.0)
+            (p.ui_f32(RECENTS_CARD_WIDTH) + RECENTS_CARD_INSET + RECENTS_CARD_GAP - reserve).max(0.0)
         } else {
             0.0
         };
@@ -2821,27 +4751,84 @@ impl Render for Workspace {
         {
             cx.defer(move |cx| editor.update(cx, |editor, cx| editor.set_right_obstacle(obstacle, cx)));
         }
-        let header = if sidebar_layout {
-            self.render_sidebar_header(window, cx).into_any_element()
-        } else {
-            self.render_header(window, cx).into_any_element()
+        let header = match sidebar_frame {
+            Some(frame) => self.render_sidebar_header(frame, content_width, window, cx).into_any_element(),
+            None => self.render_header(window, cx).into_any_element(),
         };
 
         let reduced = motion::reduced_motion(cx);
         let entrance = self.body_motion.sample(motion::enter(0), reduced);
-        let body = motion::apply_settle(div().size_full(), entrance).child(body);
+        let entrance_settled = entrance.target().y_px().abs() < 0.5
+            && (entrance.target().alpha() - 1.0).abs() <= 0.01;
+        let body = motion::apply_settle(div().size_full().min_w_0().overflow_hidden(), entrance).child(body);
+        let dialog_present = window.has_active_dialog(cx);
         let scrim = self.scrim_motion.sample(
             Motion::new(MotionTarget::default().opacity(1.0))
                 .initial(MotionTarget::default().opacity(0.0))
                 .exit(MotionTarget::default().opacity(0.0))
-                .present(window.has_active_dialog(cx))
+                .present(dialog_present)
                 .transition(motion::fade()),
             reduced,
         );
-        if entrance.is_animating() || scrim.is_animating() {
+        let scrim_target = if dialog_present { 1.0 } else { 0.0 };
+        let scrim_settled = (scrim.target().alpha() - scrim_target).abs() <= 0.01;
+        if (!entrance_settled && motion::is_animating(entrance, reduced))
+            || (!scrim_settled && motion::is_animating(scrim, reduced))
+        {
             window.request_animation_frame();
             cx.notify();
         }
+
+        let scroll_y = self
+            .editor
+            .as_ref()
+            .map_or(0.0, |e| e.read(cx).scroll_offset_y());
+        let _header_elev_t = (scroll_y / 28.0).clamp(0.0, 1.0);
+        let drop_overlay = self.render_drop_overlay(corners, &p);
+        let palette = self.render_palette(window, cx);
+        let fixed_sidebar_toggle = (p.layout == Layout::Sidebar).then(|| {
+            let tooltip = "";
+            let entity = cx.entity().downgrade();
+            let controls_on_left = cfg!(target_os = "linux")
+                && p.window_controls_position == crate::theme::WindowControlsPosition::Left;
+            let static_left_controls = if controls_on_left {
+                sidebar::render_window_controls("fixed-top-left", window, &p)
+            } else {
+                None
+            };
+            let cluster_left = if static_left_controls.is_some() {
+                px(12.0)
+            } else {
+                px(10.0)
+            };
+            h_flex()
+                .id("fixed-sidebar-toggle")
+                .absolute()
+                .top_0()
+                .left(cluster_left)
+                .h(p.ui_px(HEADER_HEIGHT))
+                .items_center()
+                .gap(px(10.0))
+                .occlude()
+                .children(static_left_controls)
+                .child(self.ghost_icon_button(
+                    "fixed-sidebar-toggle-btn",
+                    Icons::PanelLeft,
+                    tooltip,
+                    Some(Box::new(ToggleSidebar)),
+                    move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.toggle_sidebar(cx));
+                    },
+                    false,
+                    &p,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        });
+        let left_corner_r = f32::from(corners.top_left).max(f32::from(corners.bottom_left));
+        let main_rounds_left = docked_sidebar.is_none()
+            || sidebar_frame.is_some_and(|frame| frame.docked_width < left_corner_r);
 
         h_flex()
             .id("workspace")
@@ -2856,9 +4843,27 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_toggle_sidebar))
-            .children(self.render_recent_menu())
-            .children(self.render_drafts_menu())
+            .on_action(cx.listener(Self::on_toggle_palette))
+            .children(self.render_recent_menu(p.dark))
+            .children(self.render_drafts_menu(p.dark))
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.external_drag_over {
+                    this.external_drag_over = true;
+                    cx.notify();
+                }
+                this.external_drag_clear = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    _ = this.update(cx, |this, cx| {
+                        if this.external_drag_over {
+                            this.external_drag_over = false;
+                            cx.notify();
+                        }
+                    });
+                });
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.external_drag_over = false;
+                this.external_drag_clear = Task::ready(());
                 // Markdown or plain text only: a picture or a program
                 // dropped here is not a document to open.
                 let text = |p: &&PathBuf| {
@@ -2871,37 +4876,127 @@ impl Render for Workspace {
                     }
                     None => {}
                 }
+                cx.notify();
             }))
             .size_full()
+            .relative()
+            .overflow_hidden()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .items_start()
-            .bg(p.surface)
+            .bg(if main_rounds_left { p.bg } else { p.shell_bg })
             .text_color(p.text)
             .font_family(p.font_sans.clone())
-            .children(sidebar)
+            .children(docked_sidebar)
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
-                    .min_w_0()
                     .h_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded_tr(corners.top_right)
+                    .rounded_br(corners.bottom_right)
+                    .when(main_rounds_left, |el| {
+                        el.rounded_tl(corners.top_left)
+                            .rounded_bl(corners.bottom_left)
+                    })
                     .bg(p.bg)
-                    .child(header)
-                    .children(self.render_banner(cx))
-                    // The body host carries the docked card's reserve as
-                    // right padding — the reading column shifts left by it,
-                    // while the absolutely placed card anchors to the
-                    // padding box and keeps the window's right edge.
+                    // Full-height body host extends behind the floating topbar so
+                    // scrolling content glides underneath and dissolves cleanly
+                    // through the Apple-style soft top gradient fade.
                     .child(
                         div()
                             .id("body-host")
-                            .flex_1()
+                            .size_full()
+                            .min_w_0()
                             .min_h_0()
+                            .overflow_hidden()
+                            .rounded_tr(corners.top_right)
+                            .rounded_br(corners.bottom_right)
+                            .when(main_rounds_left, |el| {
+                                el.rounded_tl(corners.top_left)
+                                    .rounded_bl(corners.bottom_left)
+                            })
                             .relative()
                             .pr(px(reserve))
+                            .pb(px(16.))
                             .child(body)
-                            .children(rail)
-                            .children(recents),
-                    ),
+                            .children(rail),
+                    )
+                    // Apple ScrollEdgeEffectStyle.soft top fade using unzoid/liquid-glass
+                    // ProgressiveBlur.tsx's exact 20% hold + 8-stop eased curve
+                    // [1.0, 0.95, 0.82, 0.62, 0.38, 0.16, 0.04, 0.0] beneath the 44px header.
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(108.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(24.0))
+                                    .rounded_tr(corners.top_right)
+                                    .when(main_rounds_left, |el| el.rounded_tl(corners.top_left))
+                                    .bg(p.bg),
+                            )
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(1.0), 0.0),
+                                linear_color_stop(p.bg.opacity(0.95), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.95), 0.0),
+                                linear_color_stop(p.bg.opacity(0.82), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.82), 0.0),
+                                linear_color_stop(p.bg.opacity(0.62), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.62), 0.0),
+                                linear_color_stop(p.bg.opacity(0.38), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.38), 0.0),
+                                linear_color_stop(p.bg.opacity(0.16), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.16), 0.0),
+                                linear_color_stop(p.bg.opacity(0.04), 1.0),
+                            )))
+                            .child(div().w_full().h(px(12.0)).bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(p.bg.opacity(0.04), 0.0),
+                                linear_color_stop(p.bg.opacity(0.0), 1.0),
+                            ))),
+                    )
+                    // Floating transparent header + optional banner right below it
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .child(header)
+                            .children(self.render_banner(cx)),
+                    )
+                    .children(recents),
             )
+            .children(overlay_sidebar)
+            .children(fixed_sidebar_toggle)
+            .children(drop_overlay)
+            .children(palette)
             // markview's own dialog scrim. gpui-kit's backdrop paints across
             // the whole window surface — which, under client-side
             // decorations, includes the shadow margin outside the visible
@@ -2909,21 +5004,25 @@ impl Render for Workspace {
             // comes from here, where it is clipped to the real content.
             .when(scrim.is_mounted(), |this| {
                 let open = window.has_active_dialog(cx);
-                this.relative().child(
+                this.child(
                     div()
                         .id("dialog-scrim")
                         .absolute()
                         .inset_0()
+                        .rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right)
+                        .rounded_bl(corners.bottom_left)
+                        .rounded_br(corners.bottom_right)
                         .opacity(scrim.target().alpha())
                         .bg(hsla(
                             0.0,
                             0.0,
                             0.0,
-                            if p.dark { 0.55 } else { 0.25 },
+                            if p.dark { 0.45 } else { 0.25 },
                         ))
                         // While it fades out, clicks go through.
                         .when(open, |scrim| {
-                            scrim.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            scrim.occlude().on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.close_dialog(cx);
                                 window.refresh();
                             })
@@ -2998,17 +5097,15 @@ mod tests {
     }
 }
 
-/// The welcome screen's entrance: each part starts this long after the one
-/// before, and takes this long to settle.
-const WELCOME_STAGGER: f32 = 0.06;
+/// How long the welcome screen takes to settle in.
 const WELCOME_RISE: f32 = 0.38;
 
-/// How far part `part` of the welcome screen has settled, `elapsed` seconds
-/// after it came up (eased out, 0 to 1).
-fn welcome_progress(elapsed: f32, part: usize, reduce: bool) -> f32 {
+/// How far the welcome screen has settled, `elapsed` seconds after it came up
+/// (eased out, 0 to 1).
+fn welcome_progress(elapsed: f32, reduce: bool) -> f32 {
     if reduce {
         return 1.;
     }
-    let t = ((elapsed - part as f32 * WELCOME_STAGGER) / WELCOME_RISE).clamp(0., 1.);
+    let t = (elapsed / WELCOME_RISE).clamp(0., 1.);
     1. - (1. - t).powi(3)
 }

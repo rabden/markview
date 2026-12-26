@@ -109,19 +109,21 @@ impl NotionEditor {
             scan.tokens.retain(|(range, _)| !(range.start < open.end && open.start < range.end));
         }
         let tokens = scan.tokens;
-        let state = block.state.clone();
-        state.update(cx, |state, cx| {
-            if state.set_derived_tokens(tokens) {
-                cx.notify();
-            }
-        });
+        if let Some(state) = block.state.clone() {
+            state.update(cx, |state, cx| {
+                if state.set_derived_tokens(tokens) {
+                    cx.notify();
+                }
+            });
+        }
         scan.links
     }
 
     /// The source ranges of a block's atoms, as laid over its text.
     pub fn atom_ranges(&self, block: BlockId, cx: &App) -> Vec<Range<usize>> {
         self.block(block)
-            .map(|b| b.state.read(cx).derived_tokens().iter().map(|span| span.range()).collect())
+            .and_then(|b| b.state.as_ref())
+            .map(|state| state.read(cx).derived_tokens().iter().map(|span| span.range()).collect())
             .unwrap_or_default()
     }
 
@@ -174,7 +176,8 @@ impl NotionEditor {
         let Some((block, range)) = self.revealed_atom.clone() else { return };
         let inside = self.focused == Some(block)
             && self.block(block).is_some_and(|b| {
-                let caret = b.state.read(cx).selected_range();
+                let Some(state) = b.state.as_ref() else { return false };
+                let caret = state.read(cx).selected_range();
                 caret.start >= range.start && caret.end <= range.end
             });
         if inside {
@@ -187,7 +190,7 @@ impl NotionEditor {
         cx.defer(move |cx| {
             editor.update(cx, |editor, cx| {
                 // A caret left inside would read as the atom selected.
-                if let Some(state) = editor.block(block).map(|b| b.state.clone()) {
+                if let Some(state) = editor.block(block).and_then(|b| b.state.clone()) {
                     state.update(cx, |state, cx| {
                         let caret = state.selected_range();
                         let within = |at: usize| at > range.start && at < range.end;

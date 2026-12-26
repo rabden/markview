@@ -336,7 +336,7 @@ impl NotionEditor {
     pub fn thread_at_caret(&self, cx: &App) -> Option<ThreadId> {
         let id = self.focused_id()?;
         let ix = self.index_of(id)?;
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = self.blocks[ix].state.as_ref()?.read(cx).cursor();
         self.blocks[ix]
             .marks
             .active(&(caret..caret))
@@ -390,7 +390,7 @@ impl NotionEditor {
     /// The thread covering a block's caret, which is where a click just put it.
     fn thread_at_offset(&self, block: BlockId, cx: &App) -> Option<ThreadId> {
         let ix = self.index_of(block)?;
-        let caret = self.blocks[ix].state.read(cx).cursor();
+        let caret = self.blocks[ix].state.as_ref()?.read(cx).cursor();
         self.blocks[ix]
             .marks
             .active(&(caret..caret))
@@ -422,17 +422,17 @@ impl NotionEditor {
             .iter()
             .map(|comment| {
                 v_flex()
-                    .gap(theme.rems(0.125))
+                    .gap(theme.ui_rems(0.125))
                     .child(
                         div()
-                            .text_size(theme.rems(0.75))
+                            .text_size(theme.ui_rems(0.75))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
                             .child(comment.author.clone()),
                     )
                     .child(
                         div()
-                            .text_size(theme.rems(0.8125))
+                            .text_size(theme.ui_rems(0.8125))
                             .text_color(cx.theme().foreground)
                             .child(comment.body.clone()),
                     )
@@ -441,18 +441,18 @@ impl NotionEditor {
             .collect();
 
         let card = ui::popover_surface(cx)
-            .w(theme.rems(18.75))
+            .w(theme.ui_rems(18.75))
             .flex()
             .flex_col()
-            .gap(theme.rems(0.5))
-            .p(theme.rems(0.75))
+            .gap(theme.ui_rems(0.5))
+            .p(theme.ui_rems(0.75))
             .child(
                 div()
-                    .text_size(theme.rems(0.75))
+                    .text_size(theme.ui_rems(0.75))
                     .text_color(cx.theme().muted_foreground)
                     .border_l_2()
                     .border_color(theme.comment_accent)
-                    .pl(theme.rems(0.5))
+                    .pl(theme.ui_rems(0.5))
                     .child(SharedString::from(quote_preview(entry.quote()))),
             )
             .children(messages)
@@ -463,7 +463,7 @@ impl NotionEditor {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(theme.rems(0.375))
+                    .gap(theme.ui_rems(0.375))
                     .child(
                         Button::new("resolve-thread")
                             .ghost()
@@ -478,7 +478,7 @@ impl NotionEditor {
                         div()
                             .flex()
                             .flex_row()
-                            .gap(theme.rems(0.375))
+                            .gap(theme.ui_rems(0.375))
                             .child(
                                 Button::new("cancel-comment")
                                     .ghost()
@@ -504,7 +504,7 @@ impl NotionEditor {
         Some(
             deferred(
                 gpui_kit::base::Positioner::corner(Anchor::TopLeft, position)
-                    .margin(theme.rems(0.5))
+                    .margin(theme.ui_rems(0.5))
                     .occlude()
                     .child(card),
             )
@@ -524,11 +524,12 @@ impl NotionEditor {
             .map(|mark| mark.range.clone());
 
         if let Some(range) = range
-            && let Some(bounds) = self.blocks[ix].state.read(cx).range_to_bounds(&range)
+            && let Some(state) = self.blocks[ix].state.as_ref()
+            && let Some(bounds) = state.read(cx).range_to_bounds(&range)
         {
             return Some(
                 bounds.origin
-                    + Point::new(px(0.), bounds.size.height + cx.editor_theme().rems(0.375)),
+                    + Point::new(px(0.), bounds.size.height + cx.editor_theme().ui_rems(0.375)),
             );
         }
         let bounds = self.block_bounds(thread.block)?;
