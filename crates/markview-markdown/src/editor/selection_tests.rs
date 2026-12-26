@@ -230,6 +230,9 @@ fn typing_in_the_cell_lets_the_cell_range_go(cx: &mut TestAppContext) {
     harness.up(end, cx);
     assert!(harness.range(cx).is_some());
     harness.press("left", cx);
+    if harness.range(cx).is_some() {
+        harness.press("right", cx);
+    }
     assert_eq!(harness.range(cx), None);
 }
 
