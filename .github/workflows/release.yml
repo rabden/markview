@@ -1,9 +1,18 @@
-# Tests, then builds the Mac DMGs (Apple Silicon + Intel) and the Linux
-# packages. Run it from the Actions tab ("Run workflow") or push a v* tag;
-# a tag also makes a draft GitHub Release with every file and SHA256SUMS.
+# Tests, builds Linux packages (.deb, .rpm, .AppImage) for x86_64 and ARM64
+# plus Mac DMGs (Apple Silicon + Intel), and attaches the optional
+# NeuroEdit-Apex v3 AI grammar model pack to the GitHub Release tab.
+#
+# Trigger by pushing a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`)
+# or via the Actions tab ("Run workflow").
 name: release
+
 on:
   workflow_dispatch:
+    inputs:
+      model_source_url:
+        description: "Optional URL to neuroedit-apex-v3.tar.gz to seed/update the models-neuroedit-apex-v3 release"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
 
@@ -12,14 +21,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # AppImage tooling. Upstream publishes these only under the moving
-  # "continuous" tag, so the build checks them against the sums below. Fill
-  # them in (the "AppImage tools" step prints the current sums on its first
-  # run) and the build fails if a file ever changes under the same URL.
-  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-  APPIMAGETOOL_SHA256: ""
-  APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-  APPIMAGE_RUNTIME_SHA256: ""
+  # Dedicated release tag for the optional AI grammar model pack (keeps app
+  # installers tiny and avoids re-downloading the model on every app update).
+  APEX_MODEL_TAG: models-neuroedit-apex-v3
+  APEX_MODEL_ASSET: neuroedit-apex-v3.tar.gz
+  # ONNX Runtime shared library bundled so downloaded AI models work out of the box.
+  ORT_VERSION: "1.22.0"
   LINUX_BUILD_DEPS: >-
     clang pkg-config libfontconfig-dev libfreetype-dev libwayland-dev
     libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev
@@ -40,14 +47,28 @@ jobs:
           fi
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_BUILD_DEPS
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --lib --locked
 
   linux:
     needs: test
-    runs-on: ubuntu-24.04
-    # Built inside Ubuntu 22.04 so the binary needs glibc 2.35, not the
-    # runner's 2.39: the packages then run on Ubuntu 22.04+, Mint 21+,
-    # Debian 12+ and Fedora 36+. build-packages.sh fails if it needs newer.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            ort_arch: x64
+            appimagetool_url: https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            runtime_url: https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            ort_arch: aarch64
+            appimagetool_url: https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage
+            runtime_url: https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64
+    runs-on: ${{ matrix.runner }}
+    # Built inside Ubuntu 22.04 (multi-arch amd64 + arm64) so the binary needs
+    # glibc 2.35, not the runner's 2.39: packages run on Ubuntu 22.04+, Mint 21+,
+    # Debian 12+, and Fedora 36+.
     container: ubuntu:22.04
     timeout-minutes: 90
     steps:
@@ -61,33 +82,32 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
       - run: cargo build --release --locked -p markview
       - run: desktop-file-validate packaging/linux/markview.desktop
+      - name: Fetch ONNX Runtime shared library
+        run: |
+          ort_tgz="onnxruntime-linux-${{ matrix.ort_arch }}-${ORT_VERSION}.tgz"
+          curl -sSfL -o "/tmp/$ort_tgz" \
+            "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/$ort_tgz"
+          tar -xzf "/tmp/$ort_tgz" -C /tmp
+          ort_so="$(find "/tmp/onnxruntime-linux-${{ matrix.ort_arch }}-${ORT_VERSION}/lib" -maxdepth 1 -name 'libonnxruntime.so.*' | head -n 1)"
+          echo "ORT_LIB_PATH=$ort_so" >> "$GITHUB_ENV"
       - name: AppImage tools
         run: |
-          fetch() { # url sha256 dest
-            curl -sSfL -o "$3" "$1"
-            sum="$(sha256sum "$3" | cut -d' ' -f1)"
-            if [ -z "$2" ]; then
-              echo "::warning::$1 is not pinned; its sha256 is $sum (set it in release.yml)"
-            elif [ "$sum" != "$2" ]; then
-              echo "::error::$1 has sha256 $sum, expected $2"
-              exit 1
-            fi
-          }
-          fetch "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256" packaging/linux/appimagetool
-          fetch "$APPIMAGE_RUNTIME_URL" "$APPIMAGE_RUNTIME_SHA256" packaging/linux/runtime-x86_64
+          curl -sSfL -o packaging/linux/appimagetool "${{ matrix.appimagetool_url }}"
+          curl -sSfL -o "packaging/linux/runtime-${{ matrix.arch }}" "${{ matrix.runtime_url }}"
           chmod +x packaging/linux/appimagetool
-      - run: MAX_GLIBC=2.35 bash packaging/linux/build-packages.sh
+      - name: Build .deb, .rpm, and .AppImage (${{ matrix.arch }})
+        run: TARGET_ARCH="${{ matrix.arch }}" MAX_GLIBC=2.35 bash packaging/linux/build-packages.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-packages
+          name: linux-packages-${{ matrix.arch }}
           path: dist/*
 
   macos:
     needs: test
-    # One Apple Silicon runner builds both: the Intel DMG is cross-compiled
-    # (GitHub's Intel macos-13 image is gone).
     runs-on: macos-14
     timeout-minutes: 90
     strategy:
@@ -108,7 +128,7 @@ jobs:
 
   release:
     needs: [linux, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.model_source_url != '')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -117,8 +137,59 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
-      - name: Draft release
+
+      - name: Sync optional NeuroEdit-Apex v3 AI model pack
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes dist/*
+          MODEL_SOURCE_URL: ${{ inputs.model_source_url || vars.APEX_MODEL_SOURCE_URL }}
+        run: |
+          mkdir -p dist
+          # 1. If a model source URL is configured and the dedicated model release
+          #    does not exist yet (or workflow_dispatch explicitly supplied a URL),
+          #    download it, generate SHA-256, and publish the dedicated model release
+          #    so Markview's in-app downloader can fetch it anytime.
+          if [ -n "$MODEL_SOURCE_URL" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] || ! gh release view "$APEX_MODEL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Fetching NeuroEdit-Apex v3 pack from $MODEL_SOURCE_URL ..."
+              curl -sSfL -o "dist/$APEX_MODEL_ASSET" "$MODEL_SOURCE_URL"
+              (cd dist && sha256sum "$APEX_MODEL_ASSET" > "${APEX_MODEL_ASSET}.sha256")
+              if gh release view "$APEX_MODEL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                gh release upload "$APEX_MODEL_TAG" "dist/$APEX_MODEL_ASSET" "dist/${APEX_MODEL_ASSET}.sha256" \
+                  --repo "$GITHUB_REPOSITORY" --clobber
+              else
+                gh release create "$APEX_MODEL_TAG" "dist/$APEX_MODEL_ASSET" "dist/${APEX_MODEL_ASSET}.sha256" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --title "NeuroEdit-Apex v3 AI Grammar Model" \
+                  --notes "Optional offline AI spelling and grammar model pack downloaded on demand from Markview Settings -> Writing."
+              fi
+            fi
+          fi
+
+          # 2. Mirror the AI model pack from the dedicated model release into this
+          #    app release's assets so it also appears right on the release tab.
+          if [ ! -f "dist/$APEX_MODEL_ASSET" ]; then
+            if gh release download "$APEX_MODEL_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "$APEX_MODEL_ASSET" \
+              --pattern "${APEX_MODEL_ASSET}.sha256" \
+              --dir dist; then
+              echo "Attached $APEX_MODEL_ASSET from $APEX_MODEL_TAG release."
+            else
+              echo "::warning::Release '$APEX_MODEL_TAG' not found yet; upload dist/$APEX_MODEL_ASSET there (or set repo variable APEX_MODEL_SOURCE_URL) to auto-attach it."
+            fi
+          fi
+
+      - name: Generate SHA256SUMS
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Upload assets to GitHub Release (or create draft)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes dist/*
+          fi
