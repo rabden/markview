@@ -19,5 +19,7 @@ dirs = "6"
 # image loader needs an HTTP client, and ships none. System certificates and
 # the proxy from the environment, like a browser.
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "gzip"] }
+flate2 = "1"
+sha2 = "0.10"
 futures = "0.3"
 async-io = "2"

@@ -59,6 +59,8 @@ actions!(
         MoveBlockDown,
         SelectBlock,
         CopyBlock,
+        QuickFixSpell,
+        FixAllSpellInBlock,
     ]
 );
 
@@ -96,6 +98,8 @@ pub fn init(cx: &mut App) {
         binding("secondary-,", ToggleSubscript, Some(CONTEXT), cx),
         binding("secondary-shift-k", SetLink, Some(CONTEXT), cx),
         binding("secondary-/", OpenSlashMenu, Some(CONTEXT), cx),
+        binding("alt-.", QuickFixSpell, Some(CONTEXT), cx),
+        binding("alt-shift-.", FixAllSpellInBlock, Some(CONTEXT), cx),
         binding("secondary-shift-m", AddComment, Some(CONTEXT), cx),
         binding("secondary-shift-e", OpenEmojiMenu, Some(CONTEXT), cx),
         binding("secondary-shift-2", OpenMentionMenu, Some(CONTEXT), cx),

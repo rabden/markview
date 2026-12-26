@@ -829,6 +829,9 @@ impl NotionEditor {
         self.blocks[ix].subscriptions = subscriptions;
         self.blocks[ix].decorations = None;
         self.apply_decorations(id, cx);
+        if self.spell.shown && super::spell::SpellConfig::of(cx).enabled && self.editable {
+            self.spell_paint(id, cx);
+        }
         state
     }
 
@@ -1515,7 +1518,7 @@ impl NotionEditor {
             .state
             .as_ref()
             .and_then(|s| s.read(cx).text_bounds())
-            .map(|bounds| bounds.size.width - lead * 2. + self.width_change_since_layout(block.id))
+            .map(|bounds| bounds.size.width - px(10.) + self.width_change_since_layout(block.id))
             .filter(|width| *width > px(1.))
             .unwrap_or_else(|| {
                 self.wrap_width
@@ -1706,6 +1709,7 @@ impl NotionEditor {
         // the corner the layout gave it — beside the marker, inside the quote
         // bar, level with the block above.
         let lead = block.fit.lead();
+        let right_pad = cx.editor_theme().input_pad_x + px(10.);
         h_flex()
             .w_full()
             .items_start()
@@ -1716,6 +1720,7 @@ impl NotionEditor {
                     .flex_1()
                     .min_w(px(0.))
                     .ml(-lead.x)
+                    .mr(-right_pad)
                     .mt(-lead.y)
                     .mb(-(block.fit.inset() - lead.y))
                     .when_some(inline_sel_bounds, |this, sel_bounds| {

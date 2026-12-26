@@ -263,8 +263,8 @@ impl EditorTheme {
             radius: theme.radius,
             radius_lg: theme.radius_lg,
 
-            input_pad_x: rems(0.625),
-            input_pad_y: rems(0.5),
+            input_pad_x: px(10.),
+            input_pad_y: px(8.),
             max_input_inset: rems(4.),
 
             code_background: {

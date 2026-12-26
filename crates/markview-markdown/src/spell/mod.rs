@@ -1,37 +1,40 @@
 //! markview: spelling and grammar, checked on this computer.
 //!
-//! English goes through Harper (<https://writewithharper.com>, Apache-2.0),
-//! a grammar checker written in Rust that runs offline: it finds misspelled
-//! words and a few hundred grammar, punctuation and style problems, each
-//! with the edits that fix it. Harper only knows English (American,
-//! British, Canadian, Australian and Indian spelling), so any other
-//! language is checked for spelling only, with the Hunspell dictionaries
-//! the system already has (the ones LibreOffice and Firefox use), read by
-//! spellbook (MPL-2.0).
+//! English goes through a lightweight local neural checker (ELECTRA-small GEC
+//! INT8 ONNX via `ort` + compact SymSpell suggestion dictionary), keeping
+//! worker RSS well under 80 MiB while catching both misspellings and
+//! contextual grammar errors. Other languages use the system's Hunspell
+//! dictionaries (the ones LibreOffice and Firefox use), read by spellbook
+//! (MPL-2.0).
 //!
 //! Nothing here touches GPUI: [`check`] takes a block's text and returns
 //! what is wrong with it, and is meant to run off the main thread. The
 //! editor side is `editor::spell`.
 
 pub mod dictionary;
+mod apex;
+mod bpe;
+mod neural;
+mod symspell;
+mod wordpiece;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::{self, BufRead as _, Write as _};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use harper_core::linting::{LintGroup, LintKind, Linter as _, Suggestion};
-use harper_core::parsers::PlainEnglish;
-use harper_core::spell::FstDictionary;
-use harper_core::{Dialect, Document};
+use serde::{Deserialize, Serialize};
 
 /// The language used when the settings name none and the system's own
 /// isn't one markview can check.
 pub const DEFAULT_LANGUAGE: &str = "en-US";
 
 /// What should be checked, as Settings asks.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Options {
     /// A code from [`languages`], such as `en-GB` or `de_DE`.
     pub language: String,
@@ -53,14 +56,14 @@ impl Options {
 
 /// How serious a problem is, which decides its underline: red for
 /// spelling, blue for grammar, as in Google Docs and Word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssueKind {
     Spelling,
     Grammar,
 }
 
 /// One edit that would fix a problem.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fix {
     /// What the menu shows.
     pub label: String,
@@ -69,13 +72,13 @@ pub struct Fix {
 }
 
 /// A problem in a block's text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
     /// UTF-8 byte range in the text that was checked.
     pub range: Range<usize>,
     pub kind: IssueKind,
     /// A short name for the problem's kind ("Spelling", "Grammar", ...).
-    pub category: &'static str,
+    pub category: String,
     /// What is wrong, in a sentence.
     pub message: String,
     /// Fixes, best first. Empty for a misspelling checked with Hunspell:
@@ -93,30 +96,39 @@ pub struct Language {
     pub grammar: bool,
 }
 
-const ENGLISH: [(&str, &str, Dialect); 5] = [
-    ("en-US", "English (United States)", Dialect::American),
-    ("en-GB", "English (United Kingdom)", Dialect::British),
-    ("en-CA", "English (Canada)", Dialect::Canadian),
-    ("en-AU", "English (Australia)", Dialect::Australian),
-    ("en-IN", "English (India)", Dialect::Indian),
+const ENGLISH: [(&str, &str); 5] = [
+    ("en-US", "English (United States)"),
+    ("en-GB", "English (United Kingdom)"),
+    ("en-CA", "English (Canada)"),
+    ("en-AU", "English (Australia)"),
+    ("en-IN", "English (India)"),
 ];
 
-/// Every language that can be checked here: Harper's English, then each
+/// Every language that can be checked here: English (neural), then each
 /// Hunspell dictionary installed on the system that isn't English.
 pub fn languages() -> Vec<Language> {
-    let mut out: Vec<Language> = ENGLISH
-        .iter()
-        .map(|(code, name, _)| Language { code: code.to_string(), name: name.to_string(), grammar: true })
-        .collect();
-    let mut found: Vec<Language> = hunspell_dictionaries()
-        .into_iter()
-        .filter(|(code, _)| !code.starts_with("en"))
-        .map(|(code, _)| Language { name: language_name(&code), code, grammar: false })
-        .collect();
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found.dedup_by(|a, b| a.code == b.code);
-    out.extend(found);
-    out
+    static CACHED: OnceLock<Vec<Language>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let mut out: Vec<Language> = ENGLISH
+                .iter()
+                .map(|(code, name)| Language {
+                    code: code.to_string(),
+                    name: name.to_string(),
+                    grammar: true,
+                })
+                .collect();
+            let mut found: Vec<Language> = hunspell_dictionaries()
+                .into_iter()
+                .filter(|(code, _)| !code.starts_with("en"))
+                .map(|(code, _)| Language { name: language_name(&code), code, grammar: false })
+                .collect();
+            found.sort_by(|a, b| a.name.cmp(&b.name));
+            found.dedup_by(|a, b| a.code == b.code);
+            out.extend(found);
+            out
+        })
+        .clone()
 }
 
 /// The language to use when Settings names none: the system's, if it can be
@@ -135,7 +147,7 @@ pub fn system_language() -> String {
 /// `de_DE` or `fr`.
 pub fn resolve_language(code: &str) -> String {
     let dashed = code.replace('_', "-");
-    if let Some((code, _, _)) = ENGLISH.iter().find(|(c, _, _)| c.eq_ignore_ascii_case(&dashed)) {
+    if let Some((code, _)) = ENGLISH.iter().find(|(c, _)| c.eq_ignore_ascii_case(&dashed)) {
         return code.to_string();
     }
     if dashed.to_ascii_lowercase().starts_with("en") {
@@ -183,7 +195,6 @@ fn hunspell_dictionaries() -> Vec<(String, PathBuf)> {
                 continue;
             }
             let Some(code) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            // hyph_*, th_* and the like are not spelling dictionaries.
             if code.starts_with("hyph") || code.starts_with("th_") || code.contains("med") {
                 continue;
             }
@@ -281,22 +292,37 @@ fn language_name(code: &str) -> String {
 // ------------------------------------------------------------------ engine
 
 enum Engine {
-    Harper { linter: LintGroup, dictionary: Arc<FstDictionary> },
+    Apex(Box<apex::NeuroEditApexEngine>),
+    Neural(Box<neural::NeuralEngine>),
     Hunspell(spellbook::Dictionary),
-    /// The dictionary could not be read; nothing is flagged.
+    /// The model or dictionary could not be read; nothing is flagged.
     Missing,
 }
 
-/// The loaded engine and the language it was loaded for. Loading Harper
-/// takes about half a second, so it is kept between checks; a `Mutex`
-/// because checks run on the background executor.
 static ENGINE: Mutex<Option<(String, Engine)>> = Mutex::new(None);
 
 fn load(language: &str) -> Engine {
-    if let Some((_, _, dialect)) = ENGLISH.iter().find(|(code, _, _)| *code == language) {
-        let dictionary = FstDictionary::curated();
-        let linter = LintGroup::new_curated(dictionary.clone(), *dialect);
-        return Engine::Harper { linter, dictionary };
+    if ENGLISH.iter().any(|(code, _)| *code == language) {
+        if let Some(engine) = apex::NeuroEditApexEngine::load() {
+            return Engine::Apex(Box::new(engine));
+        }
+        if let Some(engine) = neural::NeuralEngine::load() {
+            return Engine::Neural(Box::new(engine));
+        }
+        // Fallback to system Hunspell English dictionary if neural model files aren't installed.
+        let underscored = language.replace('-', "_");
+        if let Some((_, dic)) = hunspell_dictionaries()
+            .into_iter()
+            .find(|(code, _)| code.eq_ignore_ascii_case(&underscored) || code.starts_with("en"))
+        {
+            let read = |path: PathBuf| std::fs::read(path).map(|bytes| decode(&bytes));
+            if let (Ok(aff), Ok(dic)) = (read(dic.with_extension("aff")), read(dic)) {
+                if let Ok(dict) = spellbook::Dictionary::new(&aff, &dic) {
+                    return Engine::Hunspell(dict);
+                }
+            }
+        }
+        return Engine::Missing;
     }
     let Some((_, dic)) = hunspell_dictionaries().into_iter().find(|(code, _)| code == language) else {
         return Engine::Missing;
@@ -308,9 +334,6 @@ fn load(language: &str) -> Engine {
     }
 }
 
-/// Hunspell files name their encoding in the `.aff`'s `SET` line; older
-/// ones are in ISO 8859-1 and similar. spellbook reads UTF-8, so anything
-/// else is widened byte for byte (exact for Latin-1, close for the rest).
 fn decode(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
@@ -318,31 +341,247 @@ fn decode(bytes: &[u8]) -> String {
     }
 }
 
-/// Load the engine for `language` ahead of the first check, so the first
-/// underline doesn't wait for it. Blocking; call it off the main thread.
-pub fn warm(language: &str) {
-    let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if engine.as_ref().is_none_or(|(loaded, _)| loaded != language) {
-        *engine = Some((language.to_string(), load(language)));
+#[derive(Serialize, Deserialize)]
+enum WorkerRequest {
+    Check { options: Options, text: String, skip: Vec<Range<usize>> },
+    Suggest { language: String, word: String },
+    Shutdown,
+}
+
+#[derive(Serialize, Deserialize)]
+enum WorkerResponse {
+    Issues(Vec<Issue>),
+    Fixes(Vec<Fix>),
+}
+
+struct WorkerClient {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: io::BufReader<ChildStdout>,
+}
+
+impl WorkerClient {
+    fn spawn() -> io::Result<Self> {
+        let exe = std::env::current_exe()?;
+        let mut child = Command::new(exe)
+            .arg("--spell-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "missing worker stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "missing worker stdout"))?;
+        Ok(Self { child, stdin, stdout: io::BufReader::new(stdout) })
+    }
+
+    fn request(&mut self, req: &WorkerRequest) -> io::Result<WorkerResponse> {
+        serde_json::to_writer(&mut self.stdin, req)?;
+        self.stdin.write_all(b"\n")?;
+        self.stdin.flush()?;
+        loop {
+            let mut line = String::new();
+            let n = self.stdout.read_line(&mut line)?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "spell worker exited"));
+            }
+            if !line.starts_with('{') {
+                // Skip any stray stdout output from native libraries so IPC never desyncs.
+                continue;
+            }
+            return serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+        }
+    }
+
+    fn shutdown(mut self) {
+        let _ = serde_json::to_writer(&mut self.stdin, &WorkerRequest::Shutdown);
+        let _ = self.stdin.write_all(b"\n");
+        let _ = self.stdin.flush();
+        drop(self.stdin);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-/// What is wrong with `text`. Problems overlapping `skip` (code, links,
-/// formulas and other source that isn't prose) are left out. The personal
-/// dictionary is not consulted here, so a word added to it or taken out
-/// shows without checking again (see [`dictionary::contains`]). Blocking;
-/// call it off the main thread.
-pub fn check(options: &Options, text: &str, skip: &[Range<usize>]) -> Vec<Issue> {
+/// Parent-side handle to the lazily spawned `--spell-worker` subprocess.
+static WORKER: Mutex<Option<WorkerClient>> = Mutex::new(None);
+
+fn call_worker(req: &WorkerRequest) -> Option<WorkerResponse> {
+    let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..2 {
+        if guard.is_none() {
+            *guard = Some(WorkerClient::spawn().ok()?);
+        }
+        let Some(client) = guard.as_mut() else { continue };
+        match client.request(req) {
+            Ok(resp) => return Some(resp),
+            Err(_) => {
+                if let Some(dead) = guard.take() {
+                    dead.shutdown();
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Run the out-of-process spellcheck worker reading newline-delimited JSON
+/// requests from stdin and writing responses to stdout.
+pub fn run_worker() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn prctl(option: i32, ...) -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGTERM: i32 = 15;
+        // SAFETY: valid prctl call requesting SIGTERM if the parent dies.
+        unsafe {
+            let _ = prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+        }
+    }
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<WorkerRequest>(&line) else { continue };
+        let resp = match req {
+            WorkerRequest::Check { options, text, skip } => {
+                WorkerResponse::Issues(check_local(&options, &text, &skip))
+            }
+            WorkerRequest::Suggest { language, word } => {
+                WorkerResponse::Fixes(suggest_local(&language, &word))
+            }
+            WorkerRequest::Shutdown => break,
+        };
+        if serde_json::to_writer(&mut out, &resp).is_err()
+            || out.write_all(b"\n").is_err()
+            || out.flush().is_err()
+        {
+            break;
+        }
+    }
+}
+
+/// No-op: the out-of-process worker loads strictly on demand in Edit mode.
+pub fn warm(_language: &str) {}
+
+/// Stop the `--spell-worker` subprocess (if running), reap it cleanly, and
+/// return freed heap pages to the OS on Linux. Safe to call when unloaded.
+pub fn unload() {
+    let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = guard.take();
+    drop(guard);
+    let mut unloaded = false;
+    if let Some(worker) = worker {
+        worker.shutdown();
+        unloaded = true;
+    }
+    #[cfg(test)]
+    {
+        let mut engine_guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        if engine_guard.take().is_some() {
+            unloaded = true;
+        }
+    }
+    if unloaded {
+        crate::trim_heap();
+    }
+}
+
+/// Required filenames inside an installed `neuroedit-apex` model directory.
+pub const APEX_REQUIRED_FILES: &[&str] = &[
+    "neuroedit_apex.onnx",
+    "neuroedit_apex.onnx.data",
+    "tokenizer.json",
+    "config.json",
+    "verb-form-vocab.txt",
+    "en_freq_82k.txt",
+];
+
+/// Optional files that enhance ranking when present in `neuroedit-apex`.
+pub const APEX_OPTIONAL_FILES: &[&str] = &["en_bigram_243k.txt"];
+
+/// User-writable directory where optional AI grammar model packs are installed
+/// (e.g. `~/.local/share/markview/models/neuroedit-apex`).
+pub fn apex_install_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|d| d.join("markview").join("models").join("neuroedit-apex"))
+}
+
+/// Active directory containing a complete `NeuroEdit-Apex v3` model pack, if any.
+pub fn apex_model_dir() -> Option<PathBuf> {
+    apex::find_apex_model_dir()
+}
+
+/// Whether `NeuroEdit-Apex v3` is currently installed and ready for use.
+pub fn is_apex_installed() -> bool {
+    apex::find_apex_model_dir().is_some()
+}
+
+/// Whether the installed `NeuroEdit-Apex v3` model lives in the user's writable
+/// data folder and can be removed from Settings to reclaim disk space.
+pub fn is_apex_removable() -> bool {
+    match (apex::find_apex_model_dir(), apex_install_dir()) {
+        (Some(active), Some(user_dir)) => active == user_dir,
+        _ => false,
+    }
+}
+
+/// Total disk footprint in bytes of the installed `NeuroEdit-Apex v3` model pack.
+pub fn apex_installed_bytes() -> u64 {
+    let Some(dir) = apex::find_apex_model_dir() else { return 0 };
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Unload the spell worker (releasing mmap handles) and delete the user-installed
+/// `NeuroEdit-Apex v3` model pack.
+pub fn remove_apex_model() -> io::Result<()> {
+    unload();
+    let Some(dir) = apex_install_dir() else {
+        return Ok(());
+    };
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+fn check_local(options: &Options, text: &str, skip: &[Range<usize>]) -> Vec<Issue> {
     if text.trim().is_empty() {
         return Vec::new();
     }
     let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_none_or(|(loaded, _)| *loaded != options.language) {
+        *guard = None;
         *guard = Some((options.language.clone(), load(&options.language)));
     }
     let Some((_, engine)) = guard.as_mut() else { return Vec::new() };
     let mut issues = match engine {
-        Engine::Harper { linter, dictionary } => harper_issues(linter, dictionary, options.grammar, text),
+        Engine::Apex(apex) => apex.check(options.grammar, text),
+        Engine::Neural(neural) => neural.check(options.grammar, text),
         Engine::Hunspell(dictionary) => hunspell_issues(dictionary, text),
         Engine::Missing => Vec::new(),
     };
@@ -351,110 +590,68 @@ pub fn check(options: &Options, text: &str, skip: &[Range<usize>]) -> Vec<Issue>
     issues
 }
 
-/// Spelling suggestions for one word, for a language without built-in
-/// ones (Hunspell's take a few milliseconds a word).
-pub fn suggest(language: &str, word: &str) -> Vec<Fix> {
+fn suggest_local(language: &str, word: &str) -> Vec<Fix> {
     let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((loaded, Engine::Hunspell(dictionary))) = guard.as_mut() else { return Vec::new() };
+    let Some((loaded, engine)) = guard.as_mut() else { return Vec::new() };
     if loaded != language {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    dictionary.suggest(word, &mut out);
-    out.into_iter()
-        .take(6)
-        .map(|word| Fix { label: word.clone(), replacement: word })
-        .collect()
-}
-
-fn category(kind: LintKind) -> &'static str {
-    match kind {
-        LintKind::Spelling => "Spelling",
-        LintKind::Typo => "Typo",
-        LintKind::Agreement | LintKind::Grammar | LintKind::BoundaryError => "Grammar",
-        LintKind::Capitalization => "Capitalization",
-        LintKind::Punctuation | LintKind::Formatting => "Punctuation",
-        LintKind::Eggcorn | LintKind::Malapropism | LintKind::WordChoice => "Word choice",
-        LintKind::Redundancy | LintKind::Repetition => "Repetition",
-        LintKind::Readability | LintKind::Enhancement | LintKind::Style => "Style",
-        LintKind::Regionalism | LintKind::Nonstandard | LintKind::Usage => "Usage",
-        _ => "Grammar",
+    match engine {
+        Engine::Apex(apex) => apex.suggest(word),
+        Engine::Neural(neural) => neural.suggest(word),
+        Engine::Hunspell(dictionary) => {
+            let mut out = Vec::new();
+            dictionary.suggest(word, &mut out);
+            out.into_iter()
+                .take(6)
+                .map(|word| Fix { label: word.clone(), replacement: word })
+                .collect()
+        }
+        Engine::Missing => Vec::new(),
     }
 }
 
-fn harper_issues(linter: &mut LintGroup, dictionary: &Arc<FstDictionary>, grammar: bool, text: &str) -> Vec<Issue> {
-    let document = Document::new(text, &PlainEnglish, dictionary.as_ref());
-    let mut lints = linter.lint(&document);
-    if !grammar {
-        lints.retain(|lint| lint.lint_kind == LintKind::Spelling);
+/// What is wrong with `text`. Problems overlapping `skip` (code, links,
+/// formulas and other source that isn't prose) are left out.
+pub fn check(options: &Options, text: &str, skip: &[Range<usize>]) -> Vec<Issue> {
+    if text.trim().is_empty() {
+        return Vec::new();
     }
-    // Harper's rules can flag the same words twice ("teh" is a misspelling
-    // and a typo for "the"); a misspelling wins, then the higher priority.
-    lints.sort_by_key(|lint| (lint.lint_kind != LintKind::Spelling, lint.priority, lint.span.start));
-
-    // Harper counts in chars; the editor in UTF-8 bytes.
-    let mut byte_at: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-    byte_at.push(text.len());
-    let chars: Vec<char> = text.chars().collect();
-
-    let mut taken: Vec<Range<usize>> = Vec::new();
-    let mut out = Vec::new();
-    for lint in lints {
-        let (start, end) = (lint.span.start.min(chars.len()), lint.span.end.min(chars.len()));
-        if start >= end {
-            continue;
-        }
-        let range = byte_at[start]..byte_at[end];
-        if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
-            continue;
-        }
-        taken.push(range.clone());
-        let flagged: String = chars[start..end].iter().collect();
-        let mut fixes: Vec<Fix> = Vec::new();
-        for suggestion in &lint.suggestions {
-            let (label, replacement) = match suggestion {
-                Suggestion::ReplaceWith(with) => {
-                    let with: String = with.iter().collect();
-                    (with.trim().to_string(), with)
-                }
-                Suggestion::InsertAfter(add) => {
-                    let joined = format!("{flagged}{}", add.iter().collect::<String>());
-                    (joined.trim().to_string(), joined)
-                }
-                Suggestion::Remove => (format!("Remove “{}”", flagged.trim()), String::new()),
-            };
-            if label.is_empty() && !replacement.is_empty() {
-                continue;
-            }
-            if !fixes.iter().any(|f| f.replacement == replacement) && replacement != flagged {
-                fixes.push(Fix { label, replacement });
-            }
-        }
-        fixes.truncate(6);
-        out.push(Issue {
-            range,
-            kind: if lint.lint_kind == LintKind::Spelling { IssueKind::Spelling } else { IssueKind::Grammar },
-            category: category(lint.lint_kind),
-            message: if lint.lint_kind == LintKind::Spelling {
-                format!("“{}” may be misspelled.", flagged.trim())
-            } else {
-                plain_message(&lint.message)
-            },
-            fixes,
-        });
+    #[cfg(test)]
+    {
+        return check_local(options, text, skip);
     }
-    out.sort_by_key(|issue| issue.range.start);
-    out
+    #[cfg(not(test))]
+    {
+        let req = WorkerRequest::Check {
+            options: options.clone(),
+            text: text.to_string(),
+            skip: skip.to_vec(),
+        };
+        match call_worker(&req) {
+            Some(WorkerResponse::Issues(issues)) => issues,
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// Harper writes its messages in Markdown; the menu shows plain text.
-fn plain_message(message: &str) -> String {
-    message.replace('`', "“").replace("**", "")
-        // Backticks come in pairs; close every second quote.
-        .split('“')
-        .enumerate()
-        .map(|(ix, part)| if ix == 0 { part.to_string() } else if ix % 2 == 1 { format!("“{part}") } else { format!("”{part}") })
-        .collect()
+/// Spelling suggestions for one word.
+pub fn suggest(language: &str, word: &str) -> Vec<Fix> {
+    #[cfg(test)]
+    {
+        return suggest_local(language, word);
+    }
+    #[cfg(not(test))]
+    {
+        let req = WorkerRequest::Suggest {
+            language: language.to_string(),
+            word: word.to_string(),
+        };
+        match call_worker(&req) {
+            Some(WorkerResponse::Fixes(fixes)) => fixes,
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Words that aren't in a Hunspell dictionary. Numbers, words with digits,
@@ -477,7 +674,7 @@ fn hunspell_issues(dictionary: &spellbook::Dictionary, text: &str) -> Vec<Issue>
         out.push(Issue {
             range,
             kind: IssueKind::Spelling,
-            category: "Spelling",
+            category: "Spelling".to_string(),
             message: format!("“{word}” isn't in the dictionary."),
             fixes: Vec::new(),
         });
@@ -569,7 +766,6 @@ mod tests {
 
     #[test]
     fn other_languages_use_system_dictionaries() {
-        // Only where the system has the German dictionary (hunspell-de).
         if !languages().iter().any(|l| l.code == "de_DE") {
             return;
         }
@@ -582,7 +778,42 @@ mod tests {
     }
 
     #[test]
-    fn plain_messages_drop_markdown() {
-        assert_eq!(plain_message("Did you mean `the`?"), "Did you mean “the”?");
+    fn apex_v3_fixes_homophones_grammar_and_preserves_clean_tech() {
+        let opts = english();
+
+        let s0 = "This is a tset of the editor.";
+        let i0 = check(&opts, s0, &[]);
+        println!("s0 issues: {i0:?}");
+        assert!(i0.iter().any(|i| &s0[i.range.clone()] == "tset"), "tset should be flagged: {i0:?}");
+
+        let s1 = "Your going to love this book when you read it.";
+        let i1 = check(&opts, s1, &[]);
+        println!("s1 issues: {i1:?}");
+        assert!(i1.iter().any(|i| i.fixes.iter().any(|f| f.replacement == "You're")), "{i1:?}");
+
+        let s2 = "The new policy will have a huge affect on our budget.";
+        let i2 = check(&opts, s2, &[]);
+        println!("s2 issues: {i2:?}");
+        assert!(i2.iter().any(|i| i.fixes.iter().any(|f| f.replacement == "effect")), "{i2:?}");
+
+        let s3 = "He is much more taller than his younger brother.";
+        let i3 = check(&opts, s3, &[]);
+        println!("s3 issues: {i3:?}");
+        assert!(i3.iter().any(|i| i.fixes.iter().any(|f| f.replacement.is_empty())), "{i3:?}");
+
+        let s4 = "If I would have known earlier, I would help you.";
+        let i4 = check(&opts, s4, &[]);
+        println!("s4 issues: {i4:?}");
+        assert!(i4.iter().any(|i| i.fixes.iter().any(|f| f.replacement.contains("had"))), "{i4:?}");
+
+        let s5 = "Their going to bring they're dog to there friend's house.";
+        let i5 = check(&opts, s5, &[]);
+        println!("s5 issues: {i5:?}");
+        assert!(i5.iter().any(|i| i.fixes.iter().any(|f| f.replacement == "They're")), "{i5:?}");
+
+        let clean = "Kubernetes pods automatically restart when their liveness probe fails.";
+        let ic = check(&opts, clean, &[]);
+        println!("clean issues: {ic:?}");
+        assert!(ic.is_empty(), "clean technical sentence must have 0 issues: {ic:?}");
     }
 }

@@ -2,5 +2,6 @@
 dist/
 packaging/linux/appimagetool
 packaging/linux/runtime-x86_64
+packaging/linux/runtime-aarch64
 *.orig
 *.rej

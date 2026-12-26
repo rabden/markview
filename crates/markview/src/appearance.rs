@@ -34,6 +34,7 @@ use crate::liquid_glass::{self, LiquidGlassButtonState, LiquidGlassSegmentedStat
 use crate::motion::{self, Animator};
 use crate::scrollbar::{self, ScrollbarState};
 use crate::select::{self, Select};
+use crate::spell_download::{self, DownloadStatus};
 use crate::stepper::Stepper;
 use crate::settings::{
     self, CONTENT_WIDTHS, Layout, MD_FONT_SIZES, Settings, UI_SIZES, WindowControlsPosition,
@@ -258,6 +259,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Italic", "ctrl-i"),
             ("Strikethrough", "ctrl-shift-x"),
             ("Inline code", "ctrl-`"),
+            ("Quick fix spelling or grammar", "alt-."),
+            ("Fix all spelling and grammar in paragraph", "alt-shift-."),
             ("Link", "ctrl-shift-k"),
             ("Clear formatting", "ctrl-r"),
             ("Undo", "ctrl-z"),
@@ -380,6 +383,8 @@ pub struct SettingsDialog {
     copy_epoch: Rc<Cell<u64>>,
     /// Cached interface scale for ScrollRailHost, refreshed every render.
     ui_scale: f32,
+    /// True once all Reading tab font families have been registered via ensure_font_family.
+    reading_fonts_loaded: bool,
     _shortcut_sub: Subscription,
     _keystrokes: Subscription,
 }
@@ -506,6 +511,7 @@ impl SettingsDialog {
                 path_copied: Rc::new(Cell::new(false)),
                 copy_epoch: Rc::new(Cell::new(0)),
                 ui_scale: Palette::of(cx).ui_scale(),
+                reading_fonts_loaded: false,
                 _shortcut_sub: shortcut_sub,
                 _keystrokes: keystrokes,
             }
@@ -1487,6 +1493,29 @@ impl SettingsDialog {
         ]
     }
 
+    fn start_model_download(&mut self, cx: &mut Context<Self>) {
+        spell_download::start_download();
+        cx.notify();
+        self.poll_model_download(cx);
+    }
+
+    fn poll_model_download(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                let st = spell_download::status();
+                let busy = st.is_busy();
+                let updated = this.update(cx, |_, cx| cx.notify()).is_ok();
+                if !updated || !busy {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     // -- Writing ------------------------------------------------------------
 
     fn writing_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1638,6 +1667,138 @@ impl SettingsDialog {
                                 .child(grammar),
                         )
                         .into_any_element(),
+                    {
+                        let dl_status = spell_download::status();
+                        let apex_installed = markview_markdown::spell::is_apex_installed();
+                        let apex_removable = markview_markdown::spell::is_apex_removable();
+                        let apex_bytes = markview_markdown::spell::apex_installed_bytes();
+
+                        let (model_help, model_control): (String, AnyElement) = match dl_status {
+                            DownloadStatus::Downloading { downloaded, total } => {
+                                let pct = total
+                                    .filter(|&t| t > 0)
+                                    .map(|t| ((downloaded as f64 / t as f64) * 100.0).min(100.0));
+                                let desc = match (total, pct) {
+                                    (Some(t), Some(pc)) => format!(
+                                        "Downloading NeuroEdit-Apex v3… {} / {} ({pc:.0}%)",
+                                        spell_download::format_mb(downloaded),
+                                        spell_download::format_mb(t),
+                                    ),
+                                    _ => format!(
+                                        "Downloading NeuroEdit-Apex v3… {}",
+                                        spell_download::format_mb(downloaded),
+                                    ),
+                                };
+                                let fill_frac = pct.map(|pc| (pc / 100.0) as f32).unwrap_or(0.15);
+                                let this_cancel = this.clone();
+                                let ctrl = h_flex()
+                                    .items_center()
+                                    .gap(p.ui_px(10.0))
+                                    .child(
+                                        div()
+                                            .w(p.ui_px(110.0))
+                                            .h(p.ui_px(6.0))
+                                            .rounded(p.ui_px(3.0))
+                                            .bg(p.border)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(fill_frac))
+                                                    .rounded(p.ui_px(3.0))
+                                                    .bg(p.accent),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("apex-cancel")
+                                            .label("Cancel")
+                                            .outline()
+                                            .small()
+                                            .on_click(move |_, _, cx| {
+                                                spell_download::cancel_download();
+                                                this_cancel.update(cx, |_, cx| cx.notify());
+                                            }),
+                                    )
+                                    .into_any_element();
+                                (desc, ctrl)
+                            }
+                            DownloadStatus::Verifying => (
+                                "Verifying SHA-256 checksum…".into(),
+                                div()
+                                    .text_size(p.ui_px(12.5))
+                                    .text_color(p.text_muted)
+                                    .child("Verifying…")
+                                    .into_any_element(),
+                            ),
+                            DownloadStatus::Extracting => (
+                                "Unpacking offline AI grammar model…".into(),
+                                div()
+                                    .text_size(p.ui_px(12.5))
+                                    .text_color(p.text_muted)
+                                    .child("Installing…")
+                                    .into_any_element(),
+                            ),
+                            DownloadStatus::Failed(err) => {
+                                let this_retry = this.clone();
+                                (
+                                    format!("Download failed: {err}"),
+                                    Button::new("apex-retry")
+                                        .label("Retry")
+                                        .outline()
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            this_retry.update(cx, |dlg, cx| dlg.start_model_download(cx));
+                                        })
+                                        .into_any_element(),
+                                )
+                            }
+                            DownloadStatus::Idle | DownloadStatus::Installed => {
+                                if apex_installed {
+                                    let desc = format!(
+                                        "NeuroEdit-Apex v3 installed ({} on disk). Runs completely offline.",
+                                        spell_download::format_mb(apex_bytes),
+                                    );
+                                    let ctrl: AnyElement = if apex_removable {
+                                        let this_rm = this.clone();
+                                        Button::new("apex-remove")
+                                            .label("Remove")
+                                            .outline()
+                                            .small()
+                                            .on_click(move |_, _, cx| {
+                                                let _ = markview_markdown::spell::remove_apex_model();
+                                                spell_download::reset_status();
+                                                this_rm.update(cx, |_, cx| cx.notify());
+                                            })
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .text_size(p.ui_px(12.5))
+                                            .text_color(p.text_muted)
+                                            .child("Installed")
+                                            .into_any_element()
+                                    };
+                                    (desc, ctrl)
+                                } else {
+                                    let this_dl = this.clone();
+                                    (
+                                        format!(
+                                            "Optional ~{} MB download from GitHub Releases for offline AI grammar and spelling. Without it, English uses your system dictionary.",
+                                            spell_download::APPROX_DOWNLOAD_MB,
+                                        ),
+                                        Button::new("apex-download")
+                                            .label(format!("Download (~{} MB)", spell_download::APPROX_DOWNLOAD_MB))
+                                            .outline()
+                                            .small()
+                                            .on_click(move |_, _, cx| {
+                                                this_dl.update(cx, |dlg, cx| dlg.start_model_download(cx));
+                                            })
+                                            .into_any_element(),
+                                    )
+                                }
+                            }
+                        };
+                        row("AI grammar model", model_help, model_control, &p).into_any_element()
+                    },
                     row(
                         "Language",
                         "English uses the built-in checker. For other languages, install the system's Hunspell dictionary, such as hunspell-fr.",
@@ -2051,6 +2212,16 @@ impl Render for SettingsDialog {
         self.rail.note_scroll(&self.scroll);
 
         let section = self.section;
+        if section == Section::Reading && !self.reading_fonts_loaded {
+            self.reading_fonts_loaded = true;
+            for (name, _) in fonts::HEADING_FONTS
+                .iter()
+                .chain(fonts::BODY_FONTS.iter())
+                .chain(fonts::CODE_FONTS.iter())
+            {
+                markview_markdown::theme::ensure_font_family(name, cx);
+            }
+        }
         let mut body = match section {
             Section::Appearance => self.appearance_page(window, cx),
             Section::Reading => self.reading_page(window, cx),
@@ -2372,7 +2543,7 @@ fn focus_ring_rounded<E: Styled + ParentElement>(element: E, p: &Palette, radius
 }
 
 /// A setting: title and help on the left, the control on the right.
-fn row(title: &'static str, help: &'static str, control: impl IntoElement, p: &Palette) -> impl IntoElement {
+fn row(title: &'static str, help: impl Into<SharedString>, control: impl IntoElement, p: &Palette) -> impl IntoElement {
     // On a narrow page the control wraps under its title instead of
     // squeezing it.
     h_flex()
@@ -2397,11 +2568,11 @@ fn stacked_row(title: &'static str, help: &'static str, control: impl IntoElemen
         .child(control)
 }
 
-fn label(title: &'static str, help: &'static str, p: &Palette) -> Div {
+fn label(title: &'static str, help: impl Into<SharedString>, p: &Palette) -> Div {
     v_flex()
         .gap(p.ui_px(3.0))
         .child(div().text_size(p.ui_px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title))
-        .child(div().text_size(p.ui_px(12.5)).line_height(p.ui_px(17.5)).text_color(p.text_muted).child(help))
+        .child(div().text_size(p.ui_px(12.5)).line_height(p.ui_px(17.5)).text_color(p.text_muted).child(help.into()))
 }
 
 /// A font setting: the picker's id and name, the fonts offered, the
