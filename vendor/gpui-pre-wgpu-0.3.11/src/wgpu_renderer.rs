@@ -179,6 +179,209 @@ enum InstanceData {
     },
 }
 
+const OFFSCREEN_BLIT_SHADER: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
+    let x = f32((idx << 1u) & 2u);
+    let y = f32(idx & 2u);
+    var out: VsOut;
+    out.pos = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(x, y);
+    return out;
+}
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_sampler: sampler;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(src_tex, src_sampler, in.uv);
+}
+"#;
+
+struct OffscreenBlit {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pipeline: wgpu::RenderPipeline,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl OffscreenBlit {
+    fn new(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("liquid_glass_offscreen_blit_shader"),
+            source: wgpu::ShaderSource::Wgsl(OFFSCREEN_BLIT_SHADER.into()),
+        });
+        let bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("liquid_glass_offscreen_blit_layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("liquid_glass_offscreen_blit_pipeline_layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("liquid_glass_offscreen_blit_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("liquid_glass_offscreen_blit_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let (texture, view, bind_group) =
+            Self::create_target(device, &bind_group_layout, &sampler, width, height, format);
+        Self {
+            texture,
+            view,
+            bind_group,
+            bind_group_layout,
+            sampler,
+            pipeline,
+            width,
+            height,
+            format,
+        }
+    }
+
+    fn create_target(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("liquid_glass_offscreen_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("liquid_glass_offscreen_blit_bind_group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        (texture, view, bind_group)
+    }
+
+    fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self.width == width && self.height == height {
+            return;
+        }
+        let (texture, view, bind_group) = Self::create_target(
+            device,
+            &self.bind_group_layout,
+            &self.sampler,
+            width,
+            height,
+            self.format,
+        );
+        self.texture = texture;
+        self.view = view;
+        self.bind_group = bind_group;
+        self.width = width;
+        self.height = height;
+    }
+
+    fn blit_to(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("liquid_glass_offscreen_blit_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// GPU resources that must be dropped together during device recovery.
 struct WgpuResources {
     device: Arc<wgpu::Device>,
@@ -198,6 +401,7 @@ struct WgpuResources {
     path_msaa_texture: Option<wgpu::Texture>,
     path_msaa_view: Option<wgpu::TextureView>,
     liquid_glass: Option<crate::liquid_glass::LiquidGlassResources>,
+    liquid_glass_offscreen: Option<OffscreenBlit>,
 }
 
 struct CachedTextureBindGroup {
@@ -212,8 +416,27 @@ impl WgpuResources {
         self.path_intermediate_bind_group = None;
         self.path_msaa_texture = None;
         self.path_msaa_view = None;
+        self.liquid_glass_offscreen = None;
         if let Some(liquid_glass) = &mut self.liquid_glass {
             liquid_glass.invalidate_backdrop();
+        }
+    }
+
+    fn ensure_liquid_glass_offscreen(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) {
+        let needs_recreate = match &self.liquid_glass_offscreen {
+            Some(existing) => existing.format != format,
+            None => true,
+        };
+        if needs_recreate {
+            self.liquid_glass_offscreen =
+                Some(OffscreenBlit::new(&self.device, width, height, format));
+        } else if let Some(existing) = &mut self.liquid_glass_offscreen {
+            existing.resize(&self.device, width, height);
         }
     }
 }
@@ -1412,6 +1635,7 @@ impl WgpuRendererCore {
                 path_msaa_texture: None,
                 path_msaa_view: None,
                 liquid_glass: None,
+                liquid_glass_offscreen: None,
             },
             atlas,
             path_globals_offset,
@@ -1566,10 +1790,31 @@ impl WgpuRendererCore {
         frame_view: &wgpu::TextureView,
         clear_color: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex> {
-        if !scene.liquid_glass.is_empty() {
-            let format = self.target_format;
+        let use_offscreen = !scene.liquid_glass.is_empty()
+            && !frame_texture
+                .usage()
+                .contains(wgpu::TextureUsages::COPY_SRC);
+        let offscreen_target = if use_offscreen {
             let width = frame_texture.width();
             let height = frame_texture.height();
+            let format = frame_texture.format();
+            self.resources
+                .ensure_liquid_glass_offscreen(width, height, format);
+            self.resources
+                .liquid_glass_offscreen
+                .as_ref()
+                .map(|o| (o.texture.clone(), o.view.clone()))
+        } else {
+            None
+        };
+        let (target_texture, target_view) = match &offscreen_target {
+            Some((tex, view)) => (tex, view),
+            None => (frame_texture, frame_view),
+        };
+        if !scene.liquid_glass.is_empty() {
+            let format = self.target_format;
+            let width = target_texture.width();
+            let height = target_texture.height();
             let resources = &mut self.resources;
             let liquid_glass = resources.liquid_glass.get_or_insert_with(|| {
                 crate::liquid_glass::LiquidGlassResources::new(&resources.device, format)
@@ -1610,7 +1855,7 @@ impl WgpuRendererCore {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame_view,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear_color),
@@ -1652,7 +1897,7 @@ impl WgpuRendererCore {
                         pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("main_pass_continued"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: frame_view,
+                                view: target_view,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Load,
@@ -1721,15 +1966,15 @@ impl WgpuRendererCore {
                         if let Some(liquid_glass) = &self.resources().liquid_glass {
                             liquid_glass.draw_range(
                                 &mut encoder,
-                                frame_texture,
-                                frame_view,
+                                target_texture,
+                                target_view,
                                 range,
                             );
                         }
                         pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("main_pass_continued"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: frame_view,
+                                view: target_view,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Load,
@@ -1742,6 +1987,12 @@ impl WgpuRendererCore {
                         });
                     }
                 }
+            }
+        }
+
+        if use_offscreen {
+            if let Some(offscreen) = &self.resources().liquid_glass_offscreen {
+                offscreen.blit_to(&mut encoder, frame_view);
             }
         }
 
