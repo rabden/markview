@@ -1109,6 +1109,15 @@ impl Workspace {
                 editor.focus(window, cx);
             });
         }
+        if mode == Mode::Preview {
+            crate::trim_process_memory();
+            window.on_next_frame(|window, _| {
+                crate::trim_process_memory();
+                window.on_next_frame(|_, _| {
+                    crate::trim_process_memory();
+                });
+            });
+        }
         cx.notify();
     }
 

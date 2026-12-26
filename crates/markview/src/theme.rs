@@ -42,6 +42,12 @@ pub fn appearance(
     }
 }
 
+fn cached_spell_languages() -> &'static [markview_markdown::spell::Language] {
+    static LANGUAGES: std::sync::OnceLock<Vec<markview_markdown::spell::Language>> =
+        std::sync::OnceLock::new();
+    LANGUAGES.get_or_init(markview_markdown::spell::languages)
+}
+
 /// Resolve settings against what the system reports and apply them.
 pub fn apply_settings(
     settings: &Settings,
@@ -52,16 +58,25 @@ pub fn apply_settings(
     crate::web::set_enabled(settings.remote_images);
     let language = settings.spell_language();
     let grammar = settings.grammar_check
-        && markview_markdown::spell::languages().iter().any(|l| l.code == language && l.grammar);
+        && cached_spell_languages().iter().any(|l| l.code == language && l.grammar);
     markview_markdown::editor::spell::SpellConfig {
         enabled: settings.spellcheck,
         options: markview_markdown::spell::Options { language, grammar },
     }
     .set(cx);
-    apply(
-        &appearance(settings, system_dark, system_reduced_motion),
-        cx,
-    );
+    let appearance = appearance(settings, system_dark, system_reduced_motion);
+    let cursor_blink = if appearance.reduce_motion {
+        gpui_kit::component::input::CursorBlink::steady()
+    } else {
+        gpui_kit::component::input::CursorBlink::blinking(std::time::Duration::from_millis(500))
+            .with_idle_timeout(std::time::Duration::from_secs(10))
+    };
+    apply(&appearance, cx);
+    if gpui_kit::component::Theme::global(cx).cursor_blink != cursor_blink {
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.cursor_blink = cursor_blink;
+        });
+    }
 }
 
 

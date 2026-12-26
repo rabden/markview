@@ -57,14 +57,13 @@ impl SpellConfig {
     }
 
     /// Change the options; editors re-check only if something changed. The
-    /// engine for a newly chosen language is loaded in the background.
+    /// worker process loads lazily on demand when checking in Edit mode.
     pub fn set(self, cx: &mut App) {
         if cx.try_global::<Self>() == Some(&self) {
             return;
         }
-        if self.enabled {
-            let language = self.options.language.clone();
-            cx.background_executor().spawn(async move { spell::warm(&language) }).detach();
+        if !self.enabled {
+            cx.background_executor().spawn(async move { spell::unload() }).detach();
         }
         cx.set_global(self);
     }
@@ -101,11 +100,15 @@ pub fn clear_dictionary(cx: &mut App) {
     dictionary_changed(cx);
 }
 
-/// How long typing has to pause before the text is checked.
-const SETTLE: Duration = Duration::from_millis(450);
-/// Blocks checked in one go on the background executor; the underlines of
-/// one batch show before the next starts, nearest the screen first.
-const BATCH: usize = 48;
+/// How long typing has to pause before the active block is checked.
+const SETTLE: Duration = Duration::from_millis(500);
+/// Visible or offscreen blocks checked per background batch after the focused
+/// block lands (keeps underlines streaming smoothly without blocking typing).
+const BATCH: usize = 4;
+/// Pause between offscreen spellcheck batches to avoid pegging CPU on long docs.
+const OFF_SCREEN_PAUSE: Duration = Duration::from_millis(40);
+/// Unload the out-of-process spellcheck worker after this much idle time.
+const IDLE_UNLOAD: Duration = Duration::from_secs(45);
 
 struct Checked {
     key: u64,
@@ -122,9 +125,14 @@ pub struct SpellLayer {
     /// Words and problems ignored for this document, until it closes.
     ignored: HashSet<String>,
     task: Option<Task<()>>,
+    /// Timer that unloads the worker subprocess once checks finish and stay idle.
+    idle_unload_task: Option<Task<()>>,
     /// Whether the underlines are up (off in Preview and while checking is
     /// turned off).
-    shown: bool,
+    pub(crate) shown: bool,
+    /// True between a keystroke (`spell_changed`) and the settled check landing,
+    /// so underlines touching the live caret stay quiet while typing a word.
+    typing_active: bool,
 }
 
 fn checks(ty: &str) -> bool {
@@ -170,10 +178,22 @@ impl NotionEditor {
     /// The document changed, or editing was turned on or off: check what
     /// changed once typing settles.
     pub(crate) fn spell_changed(&mut self, cx: &mut Context<Self>) {
+        self.spell.typing_active = true;
+        if let Some(id) = self.focused {
+            self.spell_paint(id, cx);
+        }
         self.spell_schedule(SETTLE, cx);
     }
 
+    fn spell_arm_idle_unload(&mut self, cx: &mut Context<Self>) {
+        self.spell.idle_unload_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(IDLE_UNLOAD).await;
+            cx.background_executor().spawn(async move { spell::unload() }).await;
+        }));
+    }
+
     fn spell_schedule(&mut self, after: Duration, cx: &mut Context<Self>) {
+        self.spell.idle_unload_task = None;
         let config = SpellConfig::of(cx);
         if !config.enabled || !self.editable {
             self.spell.task = None;
@@ -187,11 +207,17 @@ impl NotionEditor {
             if !after.is_zero() {
                 cx.background_executor().timer(after).await;
             }
+            let mut batch_index = 0usize;
             loop {
-                let Ok(jobs) = this.update(cx, |this, cx| this.spell_jobs(&config.options, cx)) else { return };
+                let Ok((jobs, offscreen)) = this.update(cx, |this, cx| this.spell_jobs(&config.options, cx)) else { return };
                 if jobs.is_empty() {
+                    let _ = this.update(cx, |this, cx| this.spell_arm_idle_unload(cx));
                     return;
                 }
+                if offscreen && batch_index > 0 {
+                    cx.background_executor().timer(OFF_SCREEN_PAUSE).await;
+                }
+                batch_index += 1;
                 let options = config.options.clone();
                 let results = cx
                     .background_executor()
@@ -206,10 +232,14 @@ impl NotionEditor {
         }));
     }
 
-    /// The next batch of blocks to check: (block, key, text, ranges to
-    /// skip). The focused block first, then those on screen, then the rest
-    /// in document order.
-    fn spell_jobs(&mut self, options: &Options, cx: &mut Context<Self>) -> Vec<(BlockId, u64, String, Vec<Range<usize>>)> {
+    /// The next batch of blocks to check: ((block, key, text, ranges to
+    /// skip), whether all blocks in the batch are offscreen). The focused
+    /// block first, then those on screen, then the rest in document order.
+    fn spell_jobs(
+        &mut self,
+        options: &Options,
+        cx: &mut Context<Self>,
+    ) -> (Vec<(BlockId, u64, String, Vec<Range<usize>>)>, bool) {
         let live: HashSet<BlockId> = self.blocks.iter().map(|b| b.id).collect();
         self.spell.checked.retain(|id, _| live.contains(id));
         self.spell.collections.retain(|id, _| live.contains(id));
@@ -221,6 +251,7 @@ impl NotionEditor {
             (Some(id) != focused, !self.block_bounds.contains_key(&id), ix)
         });
         let mut jobs = Vec::new();
+        let mut has_priority = false;
         for ix in order {
             let block = &self.blocks[ix];
             if !checks(block.ty.as_str()) {
@@ -230,30 +261,36 @@ impl NotionEditor {
             if self.spell.checked.get(&block.id).is_some_and(|c| c.key == key) {
                 continue;
             }
+            if Some(block.id) == focused || self.block_bounds.contains_key(&block.id) {
+                has_priority = true;
+            }
             let (code, links) = super::atoms::code_and_link_ranges(&block.marks);
             let mut skip = code;
             skip.extend(links);
             skip.extend(block.links.iter().map(|(range, _)| range.clone()));
             skip.extend(self.atom_ranges(block.id, cx));
+            let is_focused_block = Some(block.id) == focused;
             jobs.push((block.id, key, block.text.clone(), skip));
-            if jobs.len() == BATCH {
+            // Check the focused block alone first so its underlines land in ~65-200ms
+            // without waiting on other blocks in the document.
+            if is_focused_block || jobs.len() == BATCH {
                 break;
             }
         }
-        jobs
+        (jobs, !has_priority)
     }
 
     fn spell_land(&mut self, results: Vec<(BlockId, u64, Vec<Issue>)>, cx: &mut Context<Self>) {
         let options = SpellConfig::of(cx).options;
         for (id, key, issues) in results {
-            // A block edited while it was being checked keeps the result
-            // anyway, so the next batch moves on; the edit has its own
-            // check coming.
             let current = self.block(id).map(|b| options.key(&b.text));
             if current.is_none() {
                 continue;
             }
             let fresh = current == Some(key);
+            if fresh && self.focused == Some(id) {
+                self.spell.typing_active = false;
+            }
             self.spell.checked.insert(id, Checked { key, issues });
             if fresh {
                 self.spell_paint(id, cx);
@@ -272,16 +309,23 @@ impl NotionEditor {
     }
 
     /// Draw a block's underlines from its last check.
-    fn spell_paint(&mut self, id: BlockId, cx: &mut Context<Self>) {
+    pub(crate) fn spell_paint(&mut self, id: BlockId, cx: &mut Context<Self>) {
         let Some(block) = self.block(id) else { return };
         let Some(state) = block.state.clone() else { return };
         let text = block.text.clone();
+        let active_cursor = (self.spell.typing_active && self.focused == Some(id))
+            .then(|| state.read(cx).cursor());
         let Some(checked) = self.spell.checked.get(&id) else { return };
         let decorations: Vec<TextDecoration> = checked
             .issues
             .iter()
             .filter(|issue| {
                 let Some(flagged) = text.get(issue.range.clone()) else { return false };
+                if let Some(cur) = active_cursor {
+                    if issue.range.start <= cur && cur <= issue.range.end {
+                        return false;
+                    }
+                }
                 !spell::dictionary::contains(flagged) && !self.spell.ignored.contains(&ignore_key(issue, flagged))
             })
             .map(|issue| {
@@ -310,13 +354,21 @@ impl NotionEditor {
         collection
     }
 
-    /// Take every underline down (Preview, or checking turned off). The
-    /// results are kept, so turning it back on draws them again at once.
+    /// Take every underline down (Preview, or checking turned off). When
+    /// spellcheck is turned off, cached results and decoration collections
+    /// are freed too; when merely switching to Preview they are kept so
+    /// returning to Edit draws them again at once.
     fn spell_clear(&mut self, cx: &mut Context<Self>) {
+        self.spell.idle_unload_task = None;
         self.spell.shown = false;
         for (_, collection) in self.spell.collections.values() {
             collection.clear(cx);
         }
+        if !SpellConfig::of(cx).enabled {
+            self.spell.checked.clear();
+            self.spell.collections.clear();
+        }
+        cx.background_executor().spawn(async move { spell::unload() }).detach();
     }
 
     // ------------------------------------------------------------- the menu
@@ -361,14 +413,24 @@ impl NotionEditor {
         let offset = state.read(cx).cursor();
         let config = SpellConfig::of(cx);
         let issue = (config.enabled && self.editable).then(|| self.issue_at(id, offset, &config.options)).flatten();
+        let mut called_suggest = false;
         let fixes = match &issue {
             Some((issue, flagged)) if issue.fixes.is_empty() && issue.kind == IssueKind::Spelling => {
+                called_suggest = true;
                 spell::suggest(&config.options.language, flagged)
             }
             Some((issue, _)) => issue.fixes.clone(),
             None => Vec::new(),
         };
+        if called_suggest {
+            self.spell_arm_idle_unload(cx);
+        }
         let editable = self.editable;
+        let fixable_count = if config.enabled && self.editable {
+            self.actionable_fixes_in_block(id, &config.options).len()
+        } else {
+            0
+        };
         let has_selection = !state.read(cx).selected_range().is_empty();
         let input_focus = state.read(cx).focus_handle(cx);
         let editor = cx.entity().downgrade();
@@ -376,7 +438,7 @@ impl NotionEditor {
             let mut menu = menu.action_context(input_focus.clone()).min_w(px(200.)).max_w(px(320.));
             if let Some((issue, flagged)) = issue.clone() {
                 let message = issue.message.clone();
-                let category = issue.category;
+                let category = issue.category.clone();
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
                         div()
@@ -389,7 +451,7 @@ impl NotionEditor {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(underline_color(issue.kind, cx))
-                                    .child(category),
+                                    .child(category.clone()),
                             )
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(message.clone()))
                     })
@@ -400,15 +462,49 @@ impl NotionEditor {
                 }
                 for fix in fixes.iter().cloned() {
                     let editor = editor.clone();
-                    let (range, flagged) = (issue.range.clone(), flagged.clone());
+                    let (range, flagged_orig) = (issue.range.clone(), flagged.clone());
+                    let is_grammar = issue.kind == IssueKind::Grammar;
+                    let is_delete = fix.replacement.is_empty();
                     let label = if fix.label.is_empty() { "Remove".to_string() } else { fix.label.clone() };
-                    menu = menu.item(PopupMenuItem::element(move |_, _| div().font_weight(FontWeight::SEMIBOLD).child(label.clone())).on_click(
-                        move |_, window, cx| {
+                    let before_preview = flagged_orig.trim().to_string();
+                    let after_preview = fix.replacement.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            if is_grammar && !is_delete && !before_preview.is_empty() && before_preview != after_preview {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_through()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(before_preview.clone()),
+                                    )
+                                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("→"))
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(after_preview.clone()))
+                            } else {
+                                div().font_weight(FontWeight::SEMIBOLD).child(label.clone())
+                            }
+                        })
+                        .on_click(move |_, window, cx| {
                             let _ = editor.update(cx, |editor, cx| {
-                                editor.apply_spell_fix(id, range.clone(), &flagged, &fix.replacement, window, cx)
+                                editor.apply_spell_fix(id, range.clone(), &flagged_orig, &fix.replacement, window, cx)
                             });
-                        },
-                    ));
+                        }),
+                    );
+                }
+                if fixable_count >= 2 {
+                    let editor = editor.clone();
+                    let label = format!("Fix all in paragraph ({fixable_count})");
+                    menu = menu.item(
+                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            let _ = editor.update(cx, |editor, cx| {
+                                editor.apply_all_spell_fixes_in_block(id, window, cx);
+                            });
+                        }),
+                    );
                 }
                 menu = menu.separator();
                 if issue.kind == IssueKind::Spelling {
@@ -473,6 +569,92 @@ impl NotionEditor {
         self.focus_block(id, Caret::At(caret), window, cx);
         self.spell_schedule(Duration::ZERO, cx);
     }
+
+    /// Collect all non-overlapping, visible issues in a block that have a ready #1 fix.
+    fn actionable_fixes_in_block(&self, id: BlockId, options: &Options) -> Vec<(Range<usize>, String, String)> {
+        let Some(block) = self.block(id) else { return Vec::new() };
+        let Some(checked) = self.spell.checked.get(&id) else { return Vec::new() };
+        if checked.key != options.key(&block.text) {
+            return Vec::new();
+        }
+        let mut out: Vec<(Range<usize>, String, String)> = Vec::new();
+        let mut last_end = 0usize;
+        for issue in &checked.issues {
+            let Some(flagged) = block.text.get(issue.range.clone()) else { continue };
+            if spell::dictionary::contains(flagged) || self.spell.ignored.contains(&ignore_key(issue, flagged)) {
+                continue;
+            }
+            if issue.range.start < last_end {
+                continue;
+            }
+            if let Some(fix) = issue.fixes.first() {
+                last_end = issue.range.end;
+                out.push((issue.range.clone(), flagged.to_string(), fix.replacement.clone()));
+            }
+        }
+        out
+    }
+
+    /// Apply every actionable spelling and grammar fix in `id` as a single atomic Undo step.
+    pub(crate) fn apply_all_spell_fixes_in_block(
+        &mut self,
+        id: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = SpellConfig::of(cx);
+        if !config.enabled || !self.editable {
+            return;
+        }
+        let fixes = self.actionable_fixes_in_block(id, &config.options);
+        if fixes.is_empty() {
+            return;
+        }
+        let Some(ix) = self.index_of(id) else { return };
+        self.record(Step::Structural, cx);
+        let mut last_caret = None;
+        for (range, flagged, replacement) in fixes.into_iter().rev() {
+            if self.blocks[ix].text.get(range.clone()) != Some(flagged.as_str()) {
+                continue;
+            }
+            let caret = range.start + replacement.len();
+            self.edit_block_text(ix, range, &replacement, Some(caret), window, cx);
+            last_caret = Some(caret);
+        }
+        if let Some(caret) = last_caret {
+            self.focus_block(id, Caret::At(caret), window, cx);
+        }
+        self.spell_schedule(Duration::ZERO, cx);
+    }
+
+    /// Keyboard shortcut (`Alt+.`): apply the #1 fix for the underlined issue at the caret.
+    pub(crate) fn quick_fix_spell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = SpellConfig::of(cx);
+        if !config.enabled || !self.editable {
+            return;
+        }
+        let Some(id) = self.focused else { return };
+        let Some(state) = self.block(id).and_then(|b| b.state.clone()) else { return };
+        let offset = state.read(cx).cursor();
+        let Some((issue, flagged)) = self.issue_at(id, offset, &config.options) else { return };
+        let fix = if let Some(f) = issue.fixes.first() {
+            f.replacement.clone()
+        } else if issue.kind == IssueKind::Spelling {
+            let Some(f) = spell::suggest(&config.options.language, &flagged).into_iter().next() else {
+                return;
+            };
+            f.replacement
+        } else {
+            return;
+        };
+        self.apply_spell_fix(id, issue.range, &flagged, &fix, window, cx);
+    }
+
+    /// Keyboard shortcut (`Alt+Shift+.`): apply all spelling & grammar fixes in the focused block.
+    pub(crate) fn fix_all_spell_in_focused_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused else { return };
+        self.apply_all_spell_fixes_in_block(id, window, cx);
+    }
 }
 
 #[cfg(test)]
@@ -489,7 +671,11 @@ mod tests {
         let mut editor = None;
         let content = vec![BlockContent::paragraph(text), BlockContent::new(types::CODE_BLOCK, "let tset = 1;")];
         cx.open_window(size(px(900.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| NotionEditor::with_content(content, window, cx));
+            let view = cx.new(|cx| {
+                let mut ed = NotionEditor::with_content(content, window, cx);
+                ed.ensure_block_state(0, window, cx);
+                ed
+            });
             editor = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -528,7 +714,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| editor.update(cx, |e, cx| e.set_editable(false, window, cx))).unwrap();
         settle(cx);
         assert!(underlined(&editor, 0, cx).is_empty());
-        cx.update_window(window, |_, window, cx| editor.update(cx, |e, cx| e.set_editable(true, window, cx))).unwrap();
+        cx.update_window(window, |_, window, cx| editor.update(cx, |e, cx| { e.set_editable(true, window, cx); e.ensure_block_state(0, window, cx); })).unwrap();
         settle(cx);
         assert_eq!(underlined(&editor, 0, cx), vec![tset..tset + 4]);
 
@@ -561,6 +747,28 @@ mod tests {
         .unwrap();
         settle(cx);
         assert_eq!(editor.read_with(cx, |e, _| e.blocks[0].text.clone()), "We should go.");
+        assert!(underlined(&editor, 0, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn fix_all_in_block_fixes_homophones_and_spelling_in_one_step(cx: &mut TestAppContext) {
+        let text = "Their going to bring they're dog to there friend's house.";
+        let editor = open(text, cx);
+        cx.update(|cx| {
+            SpellConfig { enabled: true, options: Options { language: "en-US".into(), grammar: true } }.set(cx)
+        });
+        settle(cx);
+        let id = editor.read_with(cx, |e, _| e.blocks[0].id);
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| editor.apply_all_spell_fixes_in_block(id, window, cx))
+        })
+        .unwrap();
+        settle(cx);
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.blocks[0].text.clone()),
+            "They're going to bring their dog to their friend's house."
+        );
         assert!(underlined(&editor, 0, cx).is_empty());
     }
 }

@@ -216,6 +216,12 @@ impl NotionEditor {
             .on_action(cx.listener(|this, _: &actions::OpenSlashMenu, window, cx| {
                 this.open_slash_menu(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &actions::QuickFixSpell, window, cx| {
+                this.quick_fix_spell(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::FixAllSpellInBlock, window, cx| {
+                this.fix_all_spell_in_focused_block(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, action: &actions::SetCodeLanguage, window, cx| {
                     this.set_code_language(action.0, window, cx)

@@ -71,6 +71,7 @@ impl InputFit {
     pub fn adopt(&mut self, learned: &InputFit) {
         if !self.learned {
             self.lead = learned.lead;
+            self.inset = self.inset.max(learned.inset);
         }
     }
 

@@ -24,8 +24,23 @@ out="${OUT:-$root/dist}"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/markview/Cargo.toml" | head -1)"
 maintainer="${MAINTAINER:-markview <noreply@example.invalid>}"
 homepage="${HOMEPAGE:-}"
-arch_deb=amd64
-arch_rpm=x86_64
+host_arch="${TARGET_ARCH:-$(uname -m)}"
+case "$host_arch" in
+  x86_64|amd64)
+    arch_deb=amd64
+    arch_rpm=x86_64
+    arch_appimage=x86_64
+    ;;
+  aarch64|arm64)
+    arch_deb=arm64
+    arch_rpm=aarch64
+    arch_appimage=aarch64
+    ;;
+  *)
+    echo "unsupported Linux architecture: $host_arch" >&2
+    exit 1
+    ;;
+esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
@@ -61,6 +76,22 @@ stage_tree() { # $1 = staging root
     | install -Dm644 /dev/stdin "$1/usr/share/metainfo/markview.metainfo.xml"
   install -Dm644 "$root/README.md" "$1/usr/share/doc/markview/README.md"
   install -Dm644 "$root/THIRD_PARTY_NOTICES.md" "$1/usr/share/doc/markview/THIRD_PARTY_NOTICES.md"
+  if [ -n "${SPELL_MODEL_DIR:-}" ] && [ -d "$SPELL_MODEL_DIR" ]; then
+    install -Dm644 "$SPELL_MODEL_DIR/onnx/model_quantized.onnx" "$1/usr/share/markview/models/electra-spell/model_quantized.onnx"
+    install -Dm644 "$SPELL_MODEL_DIR/vocab.txt" "$1/usr/share/markview/models/electra-spell/vocab.txt"
+    install -Dm644 "$SPELL_MODEL_DIR/en_freq_82k.txt" "$1/usr/share/markview/models/electra-spell/en_freq_82k.txt"
+    if [ -f "$SPELL_MODEL_DIR/en_bigram_243k.txt" ]; then
+      install -Dm644 "$SPELL_MODEL_DIR/en_bigram_243k.txt" "$1/usr/share/markview/models/electra-spell/en_bigram_243k.txt"
+    fi
+  fi
+  if [ -n "${ORT_LIB_PATH:-}" ] && [ -f "$ORT_LIB_PATH" ]; then
+    local ort_base
+    ort_base="$(basename "$ORT_LIB_PATH")"
+    install -Dm755 "$ORT_LIB_PATH" "$1/usr/lib64/markview/$ort_base"
+    if [ "$ort_base" != "libonnxruntime.so" ]; then
+      ln -sf "$ort_base" "$1/usr/lib64/markview/libonnxruntime.so"
+    fi
+  fi
   render_icons "$1"
 }
 
@@ -112,7 +143,7 @@ Release:   1
 Summary:   Quick Markdown viewer and Notion-style editor
 License:   MIT
 $( [ -z "$homepage" ] || echo "URL:       $homepage" )
-Requires:  glibc >= $glibc_floor, libgcc, fontconfig, freetype, libxkbcommon, libxkbcommon-x11, libwayland-client, libxcb, vulkan-loader
+Requires:  glibc >= $glibc_floor, libgcc, libstdc++, fontconfig, freetype, libxkbcommon, libxkbcommon-x11, libwayland-client, libxcb, vulkan-loader
 Recommends: mesa-vulkan-drivers
 # gio, which moves deleted files to the Trash.
 Recommends: glib2
@@ -130,6 +161,8 @@ cp -a $rpmroot/stage/usr %{buildroot}/usr
 /usr/share/metainfo/markview.metainfo.xml
 /usr/share/icons/hicolor/*/apps/markview.*
 /usr/share/doc/markview
+$( [ -n "${SPELL_MODEL_DIR:-}" ] && [ -d "${SPELL_MODEL_DIR:-}" ] && echo "/usr/share/markview" )
+$( [ -n "${ORT_LIB_PATH:-}" ] && [ -f "${ORT_LIB_PATH:-}" ] && echo "/usr/lib64/markview" )
 
 %post
 update-desktop-database -q /usr/share/applications 2>/dev/null || :
@@ -154,7 +187,7 @@ if [ "${SKIP_APPIMAGE:-}" = 1 ]; then
 fi
 tool="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 [ -n "$tool" ] || tool="$here/appimagetool"
-runtime="${APPIMAGE_RUNTIME:-$here/runtime-x86_64}"
+runtime="${APPIMAGE_RUNTIME:-$here/runtime-$arch_appimage}"
 if [ ! -x "$tool" ] || [ ! -f "$runtime" ]; then
   echo "appimagetool ($tool) or runtime ($runtime) not found; set SKIP_APPIMAGE=1 to build without the AppImage" >&2
   exit 1
@@ -167,11 +200,14 @@ ln -s usr/share/icons/hicolor/512x512/apps/markview.png "$app/.DirIcon"
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 here="$(dirname "$(readlink -f "$0")")"
+if [ -f "$here/usr/lib64/markview/libonnxruntime.so" ] && [ -z "${ORT_DYLIB_PATH:-}" ]; then
+  export ORT_DYLIB_PATH="$here/usr/lib64/markview/libonnxruntime.so"
+fi
 exec "$here/usr/bin/markview" "$@"
 EOF
 chmod 755 "$app/AppRun"
 # The AppImage bundles no libraries, so it runs on distros with glibc >= the
 # floor printed above, like the packages.
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream --runtime-file "$runtime" \
-  "$app" "$out/markview-$version-x86_64.AppImage" >/dev/null
-echo "built $out/markview-$version-x86_64.AppImage"
+ARCH="$arch_appimage" APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream --runtime-file "$runtime" \
+  "$app" "$out/markview-$version-$arch_appimage.AppImage" >/dev/null
+echo "built $out/markview-$version-$arch_appimage.AppImage"

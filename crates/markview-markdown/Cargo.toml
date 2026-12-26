@@ -42,7 +42,7 @@ emojis = "0.6"
 # Spelling and grammar while editing (src/spell): Harper checks English
 # offline; other languages use the system's Hunspell dictionaries through
 # spellbook. Harper's thesaurus is left out (unused, and large).
-harper-core = { version = "3.0.0", default-features = false, features = ["concurrent"] }
+ort = { version = "2.0.0-rc.11", default-features = false, features = ["load-dynamic", "std"] }
 spellbook = "0.4.2"
 
 # The image card's file dialog lists only images; GPUI's own dialog takes no

@@ -16,6 +16,7 @@ mod liquid_glass;
 mod motion;
 mod select;
 mod settings;
+mod spell_download;
 mod stepper;
 mod theme;
 mod web;
@@ -70,6 +71,10 @@ pub fn trim_process_memory() {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--spell-worker") {
+        markview_markdown::spell::run_worker();
+        return;
+    }
     // Cap software renderer / worker pools before any threads, GPUI, or Mesa init.
     // SAFETY: called at the very start of main() before any threads are spawned.
     unsafe {
