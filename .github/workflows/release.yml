@@ -1,6 +1,5 @@
-# Tests, builds Linux packages (.deb, .rpm, .AppImage) for x86_64 and ARM64
-# plus Mac DMGs (Apple Silicon + Intel), and attaches the optional
-# NeuroEdit-Apex v3 AI grammar model pack to the GitHub Release tab.
+# Tests and builds Linux packages (.deb, .rpm, .AppImage) for x86_64 and ARM64,
+# and attaches the optional NeuroEdit-Apex v3 AI grammar model pack to releases.
 #
 # Trigger by pushing a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`)
 # or via the Actions tab ("Run workflow").
@@ -106,28 +105,8 @@ jobs:
           name: linux-packages-${{ matrix.arch }}
           path: dist/*
 
-  macos:
-    needs: test
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
-      - run: brew install librsvg
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - run: TARGET=${{ matrix.target }} bash packaging/macos/build-dmg.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dmg-${{ matrix.target }}
-          path: dist/*.dmg
-
   release:
-    needs: [linux, macos]
+    needs: linux
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.model_source_url != '')
     runs-on: ubuntu-24.04
     permissions:
