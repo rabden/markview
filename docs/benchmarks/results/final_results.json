@@ -1,0 +1,172 @@
+{
+  "RoBERTa5k_INT4_only": {
+    "wi_500": {
+      "n": 500,
+      "tp": 397,
+      "fp": 329,
+      "fn": 762,
+      "P": 54.68,
+      "R": 34.25,
+      "F0.5": 48.86,
+      "Det_F0.5": 59.19,
+      "p50_ms": 52.3,
+      "p95_ms": 120.11,
+      "total_s": 28.83
+    },
+    "jfleg_748": {
+      "n": 748,
+      "GLEU": 55.97,
+      "total_s": 49.78
+    },
+    "stress": {
+      "oov_typo": "4/8",
+      "grammar_homophone": "7/12",
+      "clean_zero_fp": "9/10",
+      "tech_preserved": "1/1"
+    },
+    "reddit_100": {
+      "n": 100,
+      "p50_ms": 161.55,
+      "p95_ms": 428.21,
+      "max_ms": 638.81
+    }
+  },
+  "NeuroEdit_100_Final": {
+    "wi_500": {
+      "n": 500,
+      "tp": 411,
+      "fp": 340,
+      "fn": 748,
+      "P": 54.73,
+      "R": 35.46,
+      "F0.5": 49.36,
+      "Det_F0.5": 59.93,
+      "p50_ms": 45.93,
+      "p95_ms": 106.64,
+      "total_s": 25.67
+    },
+    "jfleg_748": {
+      "n": 748,
+      "GLEU": 58.11,
+      "total_s": 47.07
+    },
+    "stress": {
+      "oov_typo": "8/8",
+      "grammar_homophone": "7/12",
+      "clean_zero_fp": "9/10",
+      "tech_preserved": "1/1"
+    },
+    "reddit_100": {
+      "n": 100,
+      "p50_ms": 153.23,
+      "p95_ms": 320.31,
+      "max_ms": 695.21
+    }
+  },
+  "T5_Tiny_INT8": {
+    "wi_500": {
+      "n": 500,
+      "tp": 269,
+      "fp": 766,
+      "fn": 890,
+      "P": 25.99,
+      "R": 23.21,
+      "F0.5": 25.38,
+      "Det_F0.5": 36.33,
+      "p50_ms": 39.86,
+      "p95_ms": 109.06,
+      "total_s": 24.11
+    },
+    "jfleg_748": {
+      "n": 748,
+      "GLEU": 48.28,
+      "total_s": 50.54
+    },
+    "stress": {
+      "oov_typo": "7/8",
+      "grammar_homophone": "7/12",
+      "clean_zero_fp": "5/10",
+      "tech_preserved": "0/1"
+    },
+    "reddit_100": {
+      "n": 100,
+      "p50_ms": 231.0,
+      "p95_ms": 573.5,
+      "max_ms": 657.87
+    }
+  },
+  "examples": [
+    {
+      "cat": "oov_typo",
+      "in": "I recieve the package on Wendsday, which was definitly a nice suprise.",
+      "neuroedit": "I received the package on Wednesday, which was definitely a nice surprise.",
+      "t5_tiny": "I received the package on Wednesday, which was definitely a nice surprise."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "The algoritm runs in O(n log n) time on Linux servers with Kubernetes.",
+      "neuroedit": "The algorithm runs in O(n log n) time on Linux servers with Kubernetes.",
+      "t5_tiny": "The algorithm runs in the long time on Linux servers with Kubernetes."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "Please check the enviroment variables before deploying the microservice.",
+      "neuroedit": "Please check the environment variables before deploying the microservice.",
+      "t5_tiny": "Please check the environment variables before deploying the microservice."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "Our goverment announced a new infrastucture plan for public transport.",
+      "neuroedit": "Our government announced a new infrastructure plan for public transport.",
+      "t5_tiny": "Our government announced a new infrastructure plan for public transport."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "She was completly exausted after running the marthon.",
+      "neuroedit": "She was completely exhausted after running the marathon.",
+      "t5_tiny": "She was completely exhausted after running the marathon."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "He gave a brillant presentation about artifical inteligence.",
+      "neuroedit": "He gave a brilliant presentation about artificial intelligence.",
+      "t5_tiny": "He gave a brilliant presentation about the artificial intelligence."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "The resturant serves delicius traditional food at resonable prices.",
+      "neuroedit": "The restaurant serves delicious traditional food at reasonable prices.",
+      "t5_tiny": "The restaurant serves delicious traditional food at reasonable prices."
+    },
+    {
+      "cat": "oov_typo",
+      "in": "I accidentaly deleted the importent document from my lapotp.",
+      "neuroedit": "I accidentally deleted the important document from my laptop.",
+      "t5_tiny": "I accidentally deleted the important document from my laptop."
+    },
+    {
+      "cat": "grammar",
+      "in": "My brother have two cat and he go to school yesterday.",
+      "neuroedit": "My brother has two cats and he went to school yesterday.",
+      "t5_tiny": "My brother had two cats and he went to school yesterday."
+    },
+    {
+      "cat": "grammar",
+      "in": "She don't likes to wake up early on Monday morning.",
+      "neuroedit": "She does like to wake up early on Monday morning.",
+      "t5_tiny": "She doesn't likes to wake up early on Monday morning."
+    },
+    {
+      "cat": "grammar",
+      "in": "There is many reasons why people chooses to live in cities.",
+      "neuroedit": "There are many reasons why people choose to live in cities.",
+      "t5_tiny": "There are many reasons why people choose to live in cities."
+    },
+    {
+      "cat": "grammar",
+      "in": "I have been lived in London since five years.",
+      "neuroedit": "I have been living in London for five years.",
+      "t5_tiny": "I have been living in London since five years."
+    }
+  ]
+}
