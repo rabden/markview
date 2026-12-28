@@ -1,0 +1,456 @@
+{
+  "precision": {
+    "wi_locness_300": {
+      "n": 300,
+      "tp": 229,
+      "fp": 122,
+      "fn": 449,
+      "P": 65.24,
+      "R": 33.78,
+      "F0.5": 55.0,
+      "Det_F0.5": 62.92,
+      "p50_ms": 64.73,
+      "p95_ms": 323.9,
+      "total_s": 30.53
+    },
+    "wi_locness_500": {
+      "n": 500,
+      "tp": 355,
+      "fp": 217,
+      "fn": 804,
+      "P": 62.06,
+      "R": 30.63,
+      "F0.5": 51.49,
+      "Det_F0.5": 59.62,
+      "p50_ms": 65.36,
+      "p95_ms": 316.88,
+      "total_s": 49.67
+    },
+    "jfleg_748": {
+      "n": 748,
+      "GLEU": 55.48,
+      "total_s": 85.9
+    },
+    "stress_30": {
+      "oov_typo": "8/8",
+      "grammar_homophone": "12/12",
+      "clean_zero_fp": "10/10",
+      "tech_preserved": "1/1"
+    },
+    "stress_details": [
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "I recieve the package on Wendsday, which was definitly a nice suprise.",
+        "out": "I received the package on Wednesday, which was definitely a nice surprise."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "The algoritm runs in O(n log n) time on Linux servers with Kubernetes.",
+        "out": "The algorithm runs in O(n log n) time on Linux servers with Kubernetes."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "Please check the enviroment variables before deploying the microservice.",
+        "out": "Please check the environment variables before deploying the microservice."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "Our goverment announced a new infrastucture plan for public transport.",
+        "out": "Our government announced a new infrastructure plan for public transport."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "She was completly exausted after running the marthon.",
+        "out": "She was completely exhausted after running the marathon."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "He gave a brillant presentation about artifical inteligence.",
+        "out": "He gave a brilliant presentation about artificial intelligence."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "The resturant serves delicius traditional food at resonable prices.",
+        "out": "The restaurant serves delicious traditional food at reasonable prices."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "I accidentaly deleted the importent document from my lapotp.",
+        "out": "I accidentally deleted the important document from my laptop."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "My brother have two cat and he go to school yesterday.",
+        "out": "My brother has two cats and he went to school yesterday."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "She don't likes to wake up early on Monday morning.",
+        "out": "She doesn't like to wake up early on Monday morning."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "There is many reasons why people chooses to live in cities.",
+        "out": "There are many reasons why people choose to live in cities."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "I have been lived in London since five years.",
+        "out": "I have been living in London for five years."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "He is much more taller than his younger brother.",
+        "out": "He is much taller than his younger brother."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "If I would have known earlier, I would help you.",
+        "out": "If I had known earlier, I would have helped you."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "Everyone in the office were surprised by the announcement.",
+        "out": "Everyone in the office was surprised by the announcement."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "She suggested me to take a break before the meeting.",
+        "out": "She suggested me take a break before the meeting."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "Their going to bring they're dog to there friend's house.",
+        "out": "They're going to bring their dog to their friend's house."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "The new policy will have a huge affect on our budget.",
+        "out": "The new policy will have a huge effect on our budget."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "This model is faster then the previous version.",
+        "out": "This model is faster than the previous version."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "Your going to love this book when you read it.",
+        "out": "You're going to love this book when you read it."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "We discussed the project timeline and agreed to ship the release on Friday.",
+        "out": "We discussed the project timeline and agreed to ship the release on Friday."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "The function computes a 4-bit quantized matrix multiplication on AVX-512 CPUs.",
+        "out": "The function computes a 4-bit quantized matrix multiplication on AVX-512 CPUs."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Please run `cargo build --release` before pushing your branch to GitHub.",
+        "out": "Please run `cargo build --release` before pushing your branch to GitHub."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Although the weather was cold, we enjoyed walking along the river.",
+        "out": "Although the weather was cold, we enjoyed walking along the river."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "The quarterly revenue increased by 14.2% compared to last year.",
+        "out": "The quarterly revenue increased by 14.2% compared to last year."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Kubernetes pods automatically restart when their liveness probe fails.",
+        "out": "Kubernetes pods automatically restart when their liveness probe fails."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Neither the manager nor the engineers were aware of the outage.",
+        "out": "Neither the manager nor the engineers were aware of the outage."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "She has been working at the research lab since 2021.",
+        "out": "She has been working at the research lab since 2021."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Memory usage remained strictly below 94 MiB throughout the stress test.",
+        "out": "Memory usage remained strictly below 94 MiB throughout the stress test."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Their colour choices were quite bold, yet the overall design felt cohesive.",
+        "out": "Their colour choices were quite bold, yet the overall design felt cohesive."
+      }
+    ],
+    "reddit_100": {
+      "n": 100,
+      "p50_ms": 200.11,
+      "p95_ms": 605.56,
+      "max_ms": 895.16
+    }
+  },
+  "fluency": {
+    "wi_locness_300": {
+      "n": 300,
+      "tp": 269,
+      "fp": 208,
+      "fn": 409,
+      "P": 56.39,
+      "R": 39.68,
+      "F0.5": 52.01,
+      "Det_F0.5": 62.26,
+      "p50_ms": 73.38,
+      "p95_ms": 301.01,
+      "total_s": 32.06
+    },
+    "wi_locness_500": {
+      "n": 500,
+      "tp": 441,
+      "fp": 359,
+      "fn": 718,
+      "P": 55.12,
+      "R": 38.05,
+      "F0.5": 50.58,
+      "Det_F0.5": 60.22,
+      "p50_ms": 70.91,
+      "p95_ms": 318.43,
+      "total_s": 53.01
+    },
+    "jfleg_748": {
+      "n": 748,
+      "GLEU": 57.27,
+      "total_s": 88.78
+    },
+    "stress_30": {
+      "oov_typo": "8/8",
+      "grammar_homophone": "12/12",
+      "clean_zero_fp": "9/10",
+      "tech_preserved": "1/1"
+    },
+    "stress_details": [
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "I recieve the package on Wendsday, which was definitly a nice suprise.",
+        "out": "I received the package on Wednesday, which was definitely a nice surprise."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "The algoritm runs in O(n log n) time on Linux servers with Kubernetes.",
+        "out": "The algorithm runs in O(n log n) time on Linux servers with Kubernetes."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "Please check the enviroment variables before deploying the microservice.",
+        "out": "Please check the environment variables before deploying the microservice."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "Our goverment announced a new infrastucture plan for public transport.",
+        "out": "Our government announced a new infrastructure plan for public transport."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "She was completly exausted after running the marthon.",
+        "out": "She was completely exhausted after running the marathon."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "He gave a brillant presentation about artifical inteligence.",
+        "out": "He gave a brilliant presentation about artificial intelligence."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "The resturant serves delicius traditional food at resonable prices.",
+        "out": "The restaurant serves delicious traditional food at reasonable prices."
+      },
+      {
+        "cat": "oov_typo",
+        "ok": true,
+        "in": "I accidentaly deleted the importent document from my lapotp.",
+        "out": "I accidentally deleted the important document from my laptop."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "My brother have two cat and he go to school yesterday.",
+        "out": "My brother has two cats and he went to school yesterday."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "She don't likes to wake up early on Monday morning.",
+        "out": "She doesn't like to wake up early on Monday morning."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "There is many reasons why people chooses to live in cities.",
+        "out": "There are many reasons why people choose to live in cities."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "I have been lived in London since five years.",
+        "out": "I have been living in London for five years."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "He is much more taller than his younger brother.",
+        "out": "He is much taller than his younger brother."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "If I would have known earlier, I would help you.",
+        "out": "If I had known earlier, I would have helped you."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "Everyone in the office were surprised by the announcement.",
+        "out": "Everyone in the office was surprised by the announcement."
+      },
+      {
+        "cat": "grammar",
+        "ok": true,
+        "in": "She suggested me to take a break before the meeting.",
+        "out": "She suggested me take a break before the meeting."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "Their going to bring they're dog to there friend's house.",
+        "out": "They're going to take their dog to their friend's house."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "The new policy will have a huge affect on our budget.",
+        "out": "The new policy will have a huge effect on our budget."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "This model is faster then the previous version.",
+        "out": "This model is faster than the previous version."
+      },
+      {
+        "cat": "homophone",
+        "ok": true,
+        "in": "Your going to love this book when you read it.",
+        "out": "You're going to love this book when you read it."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "We discussed the project timeline and agreed to ship the release on Friday.",
+        "out": "We discussed the project timeline and agreed to ship the release on Friday."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "The function computes a 4-bit quantized matrix multiplication on AVX-512 CPUs.",
+        "out": "The function computes a 4-bit quantized matrix multiplication on AVX-512 CPUs."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Please run `cargo build --release` before pushing your branch to GitHub.",
+        "out": "Please run `cargo build --release` before pushing your branch to GitHub."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Although the weather was cold, we enjoyed walking along the river.",
+        "out": "Although the weather was cold, we enjoyed walking along the river."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "The quarterly revenue increased by 14.2% compared to last year.",
+        "out": "The quarterly revenue increased by 14.2% compared to last year."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Kubernetes pods automatically restart when their liveness probe fails.",
+        "out": "Kubernetes pods automatically restart when their liveness probe fails."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Neither the manager nor the engineers were aware of the outage.",
+        "out": "Neither the manager nor the engineers were aware of the outage."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "She has been working at the research lab since 2021.",
+        "out": "She has been working at the research lab since 2021."
+      },
+      {
+        "cat": "clean",
+        "ok": false,
+        "in": "Memory usage remained strictly below 94 MiB throughout the stress test.",
+        "out": "memory usage remained strictly below 94 MiB throughout the stress test."
+      },
+      {
+        "cat": "clean",
+        "ok": true,
+        "in": "Their colour choices were quite bold, yet the overall design felt cohesive.",
+        "out": "Their colour choices were quite bold, yet the overall design felt cohesive."
+      }
+    ],
+    "reddit_100": {
+      "n": 100,
+      "p50_ms": 259.73,
+      "p95_ms": 630.4,
+      "max_ms": 1325.35
+    }
+  }
+}
